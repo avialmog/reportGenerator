@@ -24,8 +24,9 @@ public static class ReportServer
         builder.Configuration.AddJsonFile(SettingsName, optional: true, reloadOnChange: true); // הגדרות מקומיות, לא נכנס ל-git
         builder.Configuration.AddEnvironmentVariables().AddCommandLine(options.Args ?? []);
         builder.Configuration["SettingsFile"] = settingsFile;
+        builder.Configuration["Desktop"] = windowKey is null ? "false" : "true";
         builder.Services.AddMemoryCache(o => o.SizeLimit = 500_000); // סך השורות השמורות
-        builder.Services.AddSingleton<SqlServerDatabase>().AddSingleton<ReportStore>().AddSingleton<ReportRunner>();
+        builder.Services.AddSingleton<SqlServerDatabase>().AddSingleton<ReportStore>().AddSingleton<DictionaryStore>().AddSingleton<ReportRunner>();
         builder.Services.ConfigureHttpJsonOptions(o => Json.Configure(o.SerializerOptions));
 
         var app = builder.Build();
@@ -125,6 +126,9 @@ public static class ReportServer
             var run = await runner.RunAsync(r.Report, r.Values, limit, r.RunId, cachedOnly: r.Report.Procedure is not null, ct); // ייצוא לא מריץ פרוצדורה פעם שנייה
             return ExportFile(run.Layout, r.Format, r.FileName ?? r.Report.Name, new ExportOptions(r.Headers, r.Totals, Separator(r.Separator), r.Report.Name));
         });
+
+        app.MapGet("/api/dictionary", (DictionaryStore store, CancellationToken ct) => store.GetAsync(ct));
+        app.MapPut("/api/dictionary", (Descriptions d, DictionaryStore store, CancellationToken ct) => store.SaveAsync(d, ct));
 
         app.MapGet("/api/reports", async (ReportStore store, CancellationToken ct) =>
             (await store.ListAsync(ct)).Select(r => new { r.Id, r.Definition.Name, r.Definition.Database, r.SavedAt }));

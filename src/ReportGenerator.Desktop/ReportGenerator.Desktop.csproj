@@ -1,14 +1,23 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <!-- WinExe: בלי חלון שחור של מסוף ב-Windows -->
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <!-- מאפשר לבנות את הפרויקט גם ב-Linux. להריץ אפשר רק ב-Windows. -->
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <OutputType>WinExe</OutputType>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <ApplicationIcon>app.ico</ApplicationIcon>
     <AssemblyName>ReportGenerator</AssemblyName>
-    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- WebView2 מביא גם רכיב של WPF, שגורם לאזהרת גרסאות לא מזיקה -->
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <Product>מחולל דוחות</Product>
+    <Version>1.0.0</Version>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
     <ValidateExecutableReferencesMatchSelfContained>false</ValidateExecutableReferencesMatchSelfContained>
   </PropertyGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
     <ProjectReference Include="../ReportGenerator.Web/ReportGenerator.Web.csproj" />
   </ItemGroup>
 </Project>

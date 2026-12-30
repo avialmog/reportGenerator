@@ -71,7 +71,7 @@ public static class JoinPlanner
 
     private static IEnumerable<Edge> EdgesFrom(DatabaseSchema schema, Dictionary<(string, string), LinkChoice> choices, string table)
     {
-        var neighbours = schema.ForeignKeys.Where(k => k.Child != k.Parent && (k.Child == table || k.Parent == table))
+        var neighbours = schema.KeysOf(table).Where(k => k.Child != k.Parent)
             .Select(k => k.Child == table ? k.Parent : k.Child)
             .Concat(choices.Keys.Where(p => p.Item1 == table || p.Item2 == table).Select(p => p.Item1 == table ? p.Item2 : p.Item1))
             .Distinct().Order(StringComparer.Ordinal);
@@ -96,7 +96,7 @@ public static class JoinPlanner
     }
 
     private static IEnumerable<ForeignKey> KeysBetween(DatabaseSchema schema, string a, string b) =>
-        schema.ForeignKeys.Where(k => (k.Child == a && k.Parent == b) || (k.Child == b && k.Parent == a)).OrderBy(k => k.Name, StringComparer.Ordinal);
+        schema.KeysOf(a).Where(k => (k.Child == a && k.Parent == b) || (k.Child == b && k.Parent == a)).OrderBy(k => k.Name, StringComparer.Ordinal);
 
     private static void Validate(DatabaseSchema schema, LinkChoice c)
     {
@@ -117,16 +117,17 @@ public static class JoinPlanner
     private static List<string> Warnings(List<JoinStep> steps)
     {
         // שתי הסתעפויות נפרדות של "אחד לרבים" מכפילות שורות זו בזו, ואז סכומים יוצאים גדולים מדי
+        // אין בעיה רק כשכל צירופי ה"רבים" נמצאים על מסלול אחד, כלומר כולם בדרך אל העמוק שבהם
         var parent = steps.ToDictionary(s => s.Right, s => s.Left);
-        bool IsAncestor(string a, string of)
-        {
-            for (var at = of; ; at = parent[at]) { if (at == a) return true; if (!parent.ContainsKey(at)) return false; }
-        }
-        var many = steps.Where(s => s.ToMany).ToList();
-        foreach (var (i, a) in many.Index())
-            foreach (var b in many.Skip(i + 1))
-                if (!IsAncestor(a.Right, b.Right) && !IsAncestor(b.Right, a.Right))
-                    return [$"הטבלאות {a.Right} ו-{b.Right} מתחברות בנפרד, ולכל אחת כמה שורות לכל רשומה. השורות מוכפלות זו בזו, וסכומים וספירות עלולים לצאת גבוהים מדי."];
+        var depth = new Dictionary<string, int>();
+        foreach (var s in steps) depth[s.Right] = depth.GetValueOrDefault(s.Left) + 1; // הצעדים מסודרים מהשורש והלאה
+        var many = steps.Where(s => s.ToMany).Select(s => s.Right).ToList();
+        if (many.Count < 2) return [];
+        var deepest = many.MaxBy(t => depth[t])!;
+        var onPath = new HashSet<string>();
+        for (var at = deepest; ; at = parent[at]) { onPath.Add(at); if (!parent.ContainsKey(at)) break; }
+        if (many.FirstOrDefault(t => !onPath.Contains(t)) is { } other)
+            return [$"הטבלאות {other} ו-{deepest} מתחברות בנפרד, ולכל אחת כמה שורות לכל רשומה. השורות מוכפלות זו בזו, וסכומים וספירות עלולים לצאת גבוהים מדי."];
         return [];
     }
 

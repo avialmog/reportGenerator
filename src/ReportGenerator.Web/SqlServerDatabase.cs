@@ -20,17 +20,33 @@ public sealed class SqlServerDatabase(IConfiguration config)
 {
     /// <summary>מנעול לכל מסד בנפרד, כדי ששרת שלא עונה לא יעכב עבודה מול האחרים.</summary>
     private sealed class Entry { public readonly SemaphoreSlim Lock = new(1, 1); public DatabaseSchema? Schema; }
-    private readonly ConcurrentDictionary<string, Entry> _entries = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, Entry> _entries = new();
+
+    /// <summary>מזהה פנימי בלבד: אם פרטי החיבור השתנו, תוצאות ומבנה מהחיבור הקודם לא בשימוש. לא לרשום ביומן, כי יש בו סיסמה.</summary>
+    public string Identity(string name) => name + "\n" + config.GetConnectionString(name);
+
+    /// <summary>בודק פרטי חיבור, ומחזיר את שמות המסדים שהחשבון יכול לפתוח.</summary>
+    public static async Task<IReadOnlyList<string>> TestAsync(string connectionString, CancellationToken ct)
+    {
+        await using DbConnection db = new SqlConnection(connectionString);
+        await db.OpenAsync(ct);
+        await using var cmd = db.CreateCommand();
+        cmd.CommandText = "SELECT name FROM sys.databases WHERE HAS_DBACCESS(name) = 1 ORDER BY name";
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        var names = new List<string>();
+        while (await reader.ReadAsync(ct)) names.Add(reader.GetString(0));
+        return names;
+    }
 
     /// <summary>שמות המסדים. ברירת המחדל ראשונה.</summary>
     public IReadOnlyList<string> Names => config.GetSection("ConnectionStrings").GetChildren().Where(c => !string.IsNullOrWhiteSpace(c.Value)).Select(c => c.Key)
-        .OrderByDescending(n => n.Equals("Default", StringComparison.OrdinalIgnoreCase)).ThenBy(n => n, StringComparer.CurrentCulture).ToList();
+        .OrderByDescending(n => n.Equals(config["Reports:DefaultDatabase"], StringComparison.OrdinalIgnoreCase)).ThenByDescending(n => n.Equals("Default", StringComparison.OrdinalIgnoreCase)).ThenBy(n => n, StringComparer.CurrentCulture).ToList();
 
     /// <summary>מאמת שם של מסד. שם ריק הוא מסד ברירת המחדל.</summary>
     public string Resolve(string? name)
     {
         var names = Names;
-        if (names.Count == 0) throw new ReportException($"לא הוגדר חיבור למסד נתונים. מוסיפים אותו תחת ConnectionStrings בקובץ {config["SettingsFile"] ?? "appsettings.Local.json"}, שומרים ולוחצים על רענון.");
+        if (names.Count == 0) throw new ReportException(config.GetValue("Desktop", false) ? "לא הוגדר חיבור למסד נתונים. מוסיפים אותו בתפריט חיבורים." : $"לא הוגדר חיבור למסד נתונים. מוסיפים אותו תחת ConnectionStrings בקובץ {config["SettingsFile"] ?? "appsettings.Local.json"}, שומרים ולוחצים על רענון.");
         if (string.IsNullOrWhiteSpace(name)) return names[0];
         return names.FirstOrDefault(n => n.Equals(name, StringComparison.OrdinalIgnoreCase)) ?? throw new ReportException($"מסד הנתונים {name} לא מוגדר בשרת הזה. יש לבחור מסד אחר.");
     }
@@ -38,7 +54,7 @@ public sealed class SqlServerDatabase(IConfiguration config)
     public async Task<DatabaseSchema> GetSchemaAsync(string? database, bool refresh, CancellationToken ct)
     {
         var name = Resolve(database);
-        var entry = _entries.GetOrAdd(name, _ => new Entry());
+        var entry = _entries.GetOrAdd(Identity(name), _ => new Entry());
         if (!refresh && entry.Schema is { } ready) return ready;
         await entry.Lock.WaitAsync(ct);
         try
@@ -212,7 +228,8 @@ public sealed class SqlServerDatabase(IConfiguration config)
     private async Task<List<Table>> ReadTablesAsync(DbConnection db, CancellationToken ct)
     {
         var rows = await ReadAsync(db, """
-            SELECT s.name, o.name, RTRIM(o.type), c.name, ty.name, CAST(CASE WHEN pk.column_id IS NULL THEN 0 ELSE 1 END AS bit)
+            SELECT s.name, o.name, RTRIM(o.type), c.name, ty.name, CAST(CASE WHEN pk.column_id IS NULL THEN 0 ELSE 1 END AS bit),
+                CAST(td.value AS nvarchar(200)), CAST(cd.value AS nvarchar(200))
             FROM sys.objects AS o
             JOIN sys.schemas AS s ON s.schema_id = o.schema_id
             JOIN sys.columns AS c ON c.object_id = o.object_id
@@ -223,13 +240,15 @@ public sealed class SqlServerDatabase(IConfiguration config)
                 JOIN sys.indexes AS i ON i.object_id = ic.object_id AND i.index_id = ic.index_id
                 WHERE i.is_primary_key = 1
             ) AS pk ON pk.object_id = c.object_id AND pk.column_id = c.column_id
+            LEFT JOIN sys.extended_properties AS td ON td.class = 1 AND td.major_id = o.object_id AND td.minor_id = 0 AND td.name = 'MS_Description'
+            LEFT JOIN sys.extended_properties AS cd ON cd.class = 1 AND cd.major_id = o.object_id AND cd.minor_id = c.column_id AND cd.name = 'MS_Description'
             WHERE o.type IN ('U', 'V') AND o.is_ms_shipped = 0
             ORDER BY s.name, o.name, c.column_id
             """, ct);
         return rows.GroupBy(r => (Schema: (string)r[0]!, Name: (string)r[1]!, IsView: (string)r[2]! == "V"))
             .Select(g => new Table(g.Key.Schema, g.Key.Name, g.Key.IsView, g
                 .Where(r => SqlTypes.KindOf((string)r[4]!) is not null)
-                .Select(r => new Column((string)r[3]!, (string)r[4]!, SqlTypes.KindOf((string)r[4]!)!.Value, (bool)r[5]!)).ToList()))
+                .Select(r => new Column((string)r[3]!, (string)r[4]!, SqlTypes.KindOf((string)r[4]!)!.Value, (bool)r[5]!, r[7] as string)).ToList(), g.First()[6] as string))
             .Where(t => t.Columns.Count > 0).ToList();
     }
 

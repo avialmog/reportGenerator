@@ -2,10 +2,10 @@ namespace ReportGenerator.Core;
 
 public enum FieldKind { Text, Integer, Decimal, Date, Boolean, Other }
 
-public sealed record Column(string Name, string SqlType, FieldKind Kind, bool IsKey);
+public sealed record Column(string Name, string SqlType, FieldKind Kind, bool IsKey, string? Description = null);
 
 /// <summary>טבלה או תצוגה. Id הוא "סכמה.שם" וכך מזהים אותה בכל מקום.</summary>
-public sealed record Table(string Schema, string Name, bool IsView, IReadOnlyList<Column> Columns)
+public sealed record Table(string Schema, string Name, bool IsView, IReadOnlyList<Column> Columns, string? Description = null)
 {
     public string Id => $"{Schema}.{Name}";
 }
@@ -25,10 +25,14 @@ public sealed record Procedure(string Schema, string Name, IReadOnlyList<Procedu
 public sealed class DatabaseSchema(IReadOnlyList<Table> tables, IReadOnlyList<ForeignKey> foreignKeys, IReadOnlyList<Procedure>? procedures = null)
 {
     private readonly Dictionary<string, Table> _byId = tables.ToDictionary(t => t.Id);
+    private readonly ILookup<string, ForeignKey> _keys = foreignKeys.SelectMany(k => new[] { k.Child, k.Parent }.Distinct().Select(t => (Table: t, Key: k))).ToLookup(x => x.Table, x => x.Key);
 
     public IReadOnlyList<Table> Tables { get; } = tables;
     public IReadOnlyList<ForeignKey> ForeignKeys { get; } = foreignKeys;
     public IReadOnlyList<Procedure> Procedures { get; } = procedures ?? [];
+
+    /// <summary>המפתחות שיוצאים מהטבלה או מגיעים אליה.</summary>
+    public IEnumerable<ForeignKey> KeysOf(string table) => _keys[table];
 
     public Procedure GetProcedure(string id) =>
         Procedures.FirstOrDefault(p => p.Id == id) ?? throw new ReportException($"הפרוצדורה {id} לא קיימת, או שאין הרשאה להריץ אותה.");

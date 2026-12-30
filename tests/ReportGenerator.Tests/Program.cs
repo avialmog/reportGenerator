@@ -74,6 +74,15 @@ await Sync("אזהרה כששורות מוכפלות", () =>
     Equal(0, JoinPlanner.Plan(schema, new(null, [F("Customers", "Name"), F("Orders", "OrderId"), F("OrderLines", "LineTotal")])).Warnings.Count);
 });
 
+await Sync("אלפי טבלאות בזמן סביר", () =>
+{
+    var tables = Enumerable.Range(0, 4000).Select(i => new Table("dbo", $"T{i}", false, [Col("Id", "int", true), Col("ParentId", "int")])).ToList();
+    var big = new DatabaseSchema(tables, Enumerable.Range(1, 3999).Select(i => Key($"FK{i}", $"T{i}", $"T{i - 1}", "ParentId", "Id")).ToList());
+    var clock = System.Diagnostics.Stopwatch.StartNew();
+    Equal(3000, JoinPlanner.Plan(big, new(null, [F("T100", "Id"), F("T3100", "Id")])).Steps.Count);
+    if (clock.Elapsed.TotalSeconds > 5) throw new Exception($"לקח {clock.Elapsed.TotalSeconds:0.0} שניות");
+});
+
 // ---- SQL ----
 await Sync("שמות עטופים וערכים עוברים כפרמטרים", () =>
 {
@@ -241,6 +250,38 @@ await Test("דוחות נשמרים בדיסק כ-JSON ונקלטים מקובץ
     finally { Directory.Delete(folder, true); }
 });
 
+await Test("מילון תיאורים", async () =>
+{
+    var folder = Directory.CreateTempSubdirectory().FullName;
+    try
+    {
+        var store = new DictionaryStore(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Reports:Dictionary"] = Path.Combine(folder, "d.json") }).Build(), new FakeEnvironment());
+        Equal(0, (await store.GetAsync(default)).Fields.Count);
+        await store.SaveAsync(new(new Dictionary<string, string> { ["dbo.Orders"] = " הזמנות " }, new Dictionary<string, string> { ["City"] = "עיר\nמגורים", ["Empty"] = " " }, new Dictionary<string, string> { ["dbo.Orders"] = "מכירות" }), default);
+        var d = await store.GetAsync(default); Equal("הזמנות", d.Tables["dbo.Orders"]); Equal("עיר מגורים", d.Fields.Single().Value); Equal("מכירות", d.Topics!["dbo.orders"]);
+        File.WriteAllText(Path.Combine(folder, "d.json"), "{\"fields\":{\"A\":\"א\"}}"); Equal(0, (await store.GetAsync(default)).Tables.Count); // חלק חסר בקובץ שנערך ביד
+    }
+    finally { Directory.Delete(folder, true); }
+});
+await Sync("חיבורים של תוכנת Windows", () =>
+{
+    var folder = Directory.CreateTempSubdirectory().FullName;
+    try
+    {
+        var store = new ConnectionStore(folder, s => Convert.ToBase64String(Encoding.UTF8.GetBytes(s)), s => Encoding.UTF8.GetString(Convert.FromBase64String(s)));
+        store.Save([new("א", "srv", "One"), new("ב", "srv", "Two", false, "u", store.Protect("a;b'\"="), true, true), new("ג", "srv", "", false, "u", "לא מוצפן")]);
+        if (File.ReadAllText(Path.Combine(folder, "connections.json")).Contains("a;b")) throw new Exception("הסיסמה נשמרה גלויה");
+        var config = new ConfigurationBuilder().AddInMemoryCollection().Build(); config["ConnectionStrings:ישן"] = "x";
+        Contains("להזין אותה מחדש", store.Apply(config, ["ישן"]).Single());
+        var d = new SqlServerDatabase(config); Equal("ב,א", string.Join(",", d.Names));
+        var parsed = new DbConnectionStringBuilder { ConnectionString = config.GetConnectionString("ב") }; Equal("a;b'\"=", (string)parsed["Password"]); Equal("Two", (string)parsed["Initial Catalog"]);
+        Contains("Integrated Security=True", config.GetConnectionString("א")!);
+        Throws("שני חיבורים", () => store.Save([new("x", "s", ""), new("X", "s", "")])); Throws("חסר שם המשתמש".Replace("המשתמש", "משתמש"), () => store.Save([new("x", "s", "", false)]));
+        Equal(3, store.Load().Count);
+    }
+    finally { Directory.Delete(folder, true); }
+});
+
 // ---- מול SQL Server אמיתי ----
 if (Environment.GetEnvironmentVariable("REPORT_TEST_CONNECTION") is { Length: > 0 } connection)
 {
@@ -256,7 +297,8 @@ if (Environment.GetEnvironmentVariable("REPORT_TEST_CONNECTION") is { Length: > 
     var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["ConnectionStrings:Default"] = connection + ";Initial Catalog=ReportDemo" }).Build();
     var database = new SqlServerDatabase(config);
     var real = await database.GetSchemaAsync(null, false, default);
-    await Sync("קריאת המבנה", () => { Equal(8, real.Tables.Count); Equal(7, real.ForeignKeys.Count); Equal(3, real.Procedures.Single().Parameters.Count); Equal(true, real.GetColumn("dbo.Orders", "OrderId").IsKey); });
+    await Test("בדיקת חיבור", async () => Equal(true, (await SqlServerDatabase.TestAsync(connection, default)).Contains("ReportDemo")));
+    await Sync("קריאת המבנה", () => { Equal(8, real.Tables.Count); Equal(7, real.ForeignKeys.Count); Equal(3, real.Procedures.Single().Parameters.Count); Equal(true, real.GetColumn("dbo.Orders", "OrderId").IsKey); Equal("עיר מגורים", real.GetColumn("dbo.Customers", "City").Description); });
     async Task<ReportResult> Query(ReportDefinition r, int limit = 100) => await database.QueryAsync(null, SqlBuilder.Build(real, r, JoinPlanner.Plan(real, r), limit + 1), limit, default);
     await Test("דוח עם צירוף, סיכום, קיבוץ ומיון", async () =>
     {

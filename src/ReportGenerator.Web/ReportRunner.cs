@@ -27,6 +27,7 @@ public sealed class ReportRunner(SqlServerDatabase database, IConfiguration conf
     {
         report = report with { Fields = report.Fields ?? [] };
         var name = database.Resolve(report.Database);
+        var identity = database.Identity(name);
         var schema = await database.GetSchemaAsync(name, false, ct);
         var resolved = ParameterResolver.Resolve(report, values);
         var cached = runId is not null && cache.TryGetValue(runId, out CachedRun? hit) ? hit : null;
@@ -35,7 +36,7 @@ public sealed class ReportRunner(SqlServerDatabase database, IConfiguration conf
         {
             var procedure = schema.GetProcedure(call.Id);
             var arguments = ParameterResolver.BindArguments(procedure, call, resolved);
-            var signature = $"{name}\nexec {procedure.Id}" + JsonSerializer.Serialize(arguments.Select(a => new { a.Parameter.Name, Value = a.Value?.ToString() }));
+            var signature = $"{identity}\nexec {procedure.Id}" + JsonSerializer.Serialize(arguments.Select(a => new { a.Parameter.Name, Value = a.Value?.ToString() }));
             if (cached?.Signature != signature)
             {
                 if (cachedOnly) throw new StaleResultException();
@@ -51,7 +52,7 @@ public sealed class ReportRunner(SqlServerDatabase database, IConfiguration conf
         if (report.Sql is not null)
         {
             var parameters = QueryParameters(report, resolved);
-            var signature = $"{name}\nsql {limit}\n{report.Sql}\n" + JsonSerializer.Serialize(parameters.Select(p => new { p.Name, Value = p.Value?.ToString() }));
+            var signature = $"{identity}\nsql {limit}\n{report.Sql}\n" + JsonSerializer.Serialize(parameters.Select(p => new { p.Name, Value = p.Value?.ToString() }));
             if (cached?.Signature != signature)
             {
                 if (cachedOnly) throw new StaleResultException();
@@ -66,7 +67,7 @@ public sealed class ReportRunner(SqlServerDatabase database, IConfiguration conf
         var filtered = ParameterResolver.ApplyToFilters(report, resolved);
         var plan = JoinPlanner.Plan(schema, filtered);
         var query = SqlBuilder.Build(schema, filtered, plan, limit + 1); // שורה נוספת, כדי לדעת אם יש עוד
-        var key = name + "\n" + query.Sql + JsonSerializer.Serialize(query.Parameters);
+        var key = identity + "\n" + query.Sql + JsonSerializer.Serialize(query.Parameters);
         if (cached?.Signature != key)
         {
             if (cachedOnly) throw new StaleResultException();

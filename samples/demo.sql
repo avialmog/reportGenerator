@@ -26,6 +26,8 @@ INSERT dbo.OrderLines VALUES (101, 1, 1, 2, 1700.00), (101, 2, 2, 8, 2564.00), (
 INSERT dbo.Payments VALUES (1, 101, 2000.00, '2026-10-06'), (2, 101, 2264.00, '2026-11-01'), (3, 103, 2489.00, '2026-11-20');
 INSERT dbo.CityRegions VALUES (N'חיפה', N'צפון'), (N'תל אביב', N'מרכז'), (N'באר שבע', N'דרום');
 GO
+EXEC sys.sp_addextendedproperty N'MS_Description', N'עיר מגורים', N'SCHEMA', N'dbo', N'TABLE', N'Customers', N'COLUMN', N'City';
+GO
 CREATE PROCEDURE dbo.SalesByCustomer @FromDate date, @MinTotal decimal(12, 2) = NULL, @RowsFound int = 0 OUTPUT
 AS
 BEGIN

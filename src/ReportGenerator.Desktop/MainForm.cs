@@ -1,0 +1,160 @@
+using System.Diagnostics;
+using System.Drawing;
+using System.Security.Cryptography;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
+using ReportGenerator.Web;
+
+namespace ReportGenerator.Desktop;
+
+/// <summary>החלון הראשי: תפריט של Windows ומתחתיו ממשק הדוחות, שמגיע משרת פנימי שרץ בתוך התוכנה.</summary>
+internal sealed class MainForm : Form
+{
+    private readonly string _folder;
+    private readonly ConnectionStore _connections;
+    private readonly bool _interactive;
+    private readonly string _key = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+    private readonly WebView2 _view = new() { Dock = DockStyle.Fill };
+    private readonly TaskCompletionSource _ready = new();
+    private WebApplication? _server;
+    private bool _closing;
+
+    /// <summary>מסתיים כשהממשק נטען, או נכשל עם השגיאה.</summary>
+    public Task Ready => _ready.Task;
+    public WebView2 View => _view;
+
+    public MainForm(string folder, ConnectionStore connections, bool interactive = true)
+    {
+        (_folder, _connections, _interactive) = (folder, connections, interactive);
+        Text = Program.Title;
+        Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+        ClientSize = new Size(1400, 900);
+        MinimumSize = new Size(700, 500);
+        StartPosition = FormStartPosition.CenterScreen;
+
+        // רק התפריט מימין לשמאל. היפוך של כל החלון היה הופך גם את ציור הדף, שכבר מסודר מימין לשמאל בעצמו.
+        var menu = new MenuStrip { RightToLeft = RightToLeft.Yes, Dock = DockStyle.Top };
+        menu.Items.Add(Menu("קובץ", Item("דוח חדש", "Ctrl+Alt+N", () => Click("new")), Item("פתיחה והעלאה…", "Ctrl+O", () => Click("open")), Item("שמירה", "Ctrl+S", () => Click("save")),
+            new ToolStripSeparator(), Item("ייצוא…", "Ctrl+E", () => Click("export")), new ToolStripSeparator(), Item("יציאה", "Alt+F4", Close)));
+        menu.Items.Add(Menu("דוח", Item("הרצה", "F5", () => Click("run")), Item("קריאה מחדש של מבנה המסד", null, () => Click("refresh"))));
+        menu.Items.Add(Menu("חיבורים", Item("מסדי נתונים…", null, EditConnections)));
+        menu.Items.Add(Menu("עזרה", Item("פתיחת תיקיית הדוחות", null, OpenReportsFolder), Item("אודות", null, () => MessageBox.Show(this, $"{Program.Title}\n{Application.ProductVersion.Split('+')[0]}", Program.Title))));
+        Controls.Add(_view);
+        Controls.Add(menu);
+        MainMenuStrip = menu;
+    }
+
+    protected override async void OnLoad(EventArgs e)
+    {
+        base.OnLoad(e);
+        try
+        {
+            _server = ReportServer.Build(new WebApplicationOptions { ContentRootPath = _folder, ApplicationName = typeof(ReportServer).Assembly.GetName().Name }, _key);
+            var problems = _connections.Apply(_server.Configuration, []);
+            _server.Urls.Clear();
+            _server.Urls.Add("http://127.0.0.1:0"); // פורט פנוי כלשהו, רק במחשב הזה
+            await _server.StartAsync();
+
+            var environment = await CoreWebView2Environment.CreateAsync(null, Path.Combine(_folder, "WebView2"));
+            await _view.EnsureCoreWebView2Async(environment);
+            var core = _view.CoreWebView2;
+            core.Settings.AreDevToolsEnabled = false;
+            core.Settings.IsStatusBarEnabled = false;
+            core.Settings.AreBrowserAcceleratorKeysEnabled = false; // F5 מריץ את הדוח ולא טוען מחדש את הדף
+            core.DownloadStarting += ChooseFile;
+            core.DocumentTitleChanged += (_, _) => Text = core.DocumentTitle;
+            core.NavigationCompleted += (_, n) =>
+            {
+                if (n.IsSuccess) _ready.TrySetResult(); else _ready.TrySetException(new InvalidOperationException($"הממשק לא נטען ({n.WebErrorStatus})."));
+            };
+            core.Navigate($"{_server.Urls.First()}/?window={_key}");
+            await Ready;
+
+            if (problems.Count > 0 && _interactive) Program.ShowError(this, string.Join("\n", problems));
+            if (_interactive && _connections.Load().Count == 0 && _server.Configuration.GetSection("ConnectionStrings").GetChildren().All(c => string.IsNullOrWhiteSpace(c.Value))) EditConnections();
+        }
+        catch (Exception x)
+        {
+            _ready.TrySetException(x);
+            if (!_interactive) return;
+            Program.ShowError(this, x is WebView2RuntimeNotFoundException
+                ? "כדי להפעיל את התוכנה צריך להתקין את Microsoft Edge WebView2 Runtime. מורידים אותו מהאתר של Microsoft:\nhttps://developer.microsoft.com/microsoft-edge/webview2"
+                : "התוכנה לא הצליחה להיפתח.\n" + x.Message);
+            _closing = true;
+            Close();
+        }
+    }
+
+    private void EditConnections()
+    {
+        if (_server is null) return;
+        var before = _connections.Load().Select(c => c.Name).ToList();
+        using var form = new ConnectionsForm(_connections);
+        if (form.ShowDialog(this) != DialogResult.OK) return;
+        var problems = _connections.Apply(_server.Configuration, before.Except(_connections.Load().Select(c => c.Name), StringComparer.OrdinalIgnoreCase));
+        if (problems.Count > 0) Program.ShowError(this, string.Join("\n", problems));
+        Click("refresh");
+    }
+
+    private void OpenReportsFolder()
+    {
+        var path = Path.Combine(_folder, _server?.Configuration["Reports:Folder"] ?? "App_Data/reports");
+        Directory.CreateDirectory(path);
+        Process.Start(new ProcessStartInfo(Path.GetFullPath(path)) { UseShellExecute = true })?.Dispose();
+    }
+
+    /// <summary>במקום חלון ההורדות של הדפדפן, חלון שמירה רגיל של Windows.</summary>
+    private void ChooseFile(object? sender, CoreWebView2DownloadStartingEventArgs e)
+    {
+        e.Handled = true;
+        var deferral = e.GetDeferral();
+        // חלון שנפתח מתוך האירוע עצמו היה תוקע את הממשק, ולכן הוא נפתח מיד אחריו
+        BeginInvoke(() =>
+        {
+            using (deferral)
+            {
+                var extension = Path.GetExtension(e.ResultFilePath);
+                using var dialog = new SaveFileDialog { FileName = Path.GetFileName(e.ResultFilePath), DefaultExt = extension, Filter = $"{extension}|*{extension}|כל הקבצים|*.*", OverwritePrompt = true };
+                if (dialog.ShowDialog(this) == DialogResult.OK) e.ResultFilePath = dialog.FileName; else e.Cancel = true;
+            }
+        });
+    }
+
+    protected override async void OnFormClosing(FormClosingEventArgs e)
+    {
+        base.OnFormClosing(e);
+        // כש-Windows נכבה לא מעכבים אותו
+        if (_closing || e.Cancel || e.CloseReason == CloseReason.WindowsShutDown) return;
+        e.Cancel = true;
+        try
+        {
+            if (_interactive && _view.CoreWebView2 is { } core)
+            {
+                var state = await core.ExecuteScriptAsync("typeof closingState === 'function' ? closingState() : ''");
+                if (state == "\"running\"" && !Program.Confirm(this, "דוח עדיין רץ. סגירת התוכנה תעצור אותו. לסגור?")) return;
+                if (state == "\"unsaved\"" && !Program.Confirm(this, "יש שינויים שלא נשמרו. לסגור בלי לשמור?")) return;
+            }
+        }
+        catch (InvalidOperationException) { } // הדף כבר לא פעיל, ואין מה לשאול
+        _closing = true;
+        Enabled = false;
+        if (_server is not null)
+        {
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            try { await _server.StopAsync(limit.Token); } catch (OperationCanceledException) { }
+        }
+        Close();
+    }
+
+    /// <summary>פקודות התפריט לוחצות על הכפתורים של הממשק, כך שיש להן התנהגות אחת.</summary>
+    private async void Click(string button)
+    {
+        if (_view.CoreWebView2 is { } core) await core.ExecuteScriptAsync($"document.getElementById('{button}')?.click()");
+    }
+
+    private static ToolStripMenuItem Menu(string text, params ToolStripItem[] items) => new(text, null, items);
+
+    // הקיצורים עצמם מטופלים בדף, כי שם נמצא הסמן. כאן הם רק מוצגים.
+    private static ToolStripMenuItem Item(string text, string? shortcut, Action action) => new(text, null, (_, _) => action()) { ShortcutKeyDisplayString = shortcut };
+}

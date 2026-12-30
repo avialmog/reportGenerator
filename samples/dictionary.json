@@ -1,0 +1,49 @@
+{
+  "tables": {
+    "dbo.Categories": "קטגוריות",
+    "dbo.CityRegions": "אזורים לפי עיר",
+    "dbo.Customers": "לקוחות",
+    "dbo.Employees": "עובדים",
+    "dbo.OrderLines": "שורות הזמנה",
+    "dbo.Orders": "הזמנות",
+    "dbo.Payments": "תשלומים",
+    "dbo.Products": "מוצרים"
+  },
+  "fields": {
+    "Amount": "סכום",
+    "ApprovedBy": "אושר על ידי",
+    "CategoryId": "מספר קטגוריה",
+    "CategoryName": "קטגוריה",
+    "City": "עיר",
+    "CityName": "עיר",
+    "CreatedBy": "נוצר על ידי",
+    "CustomerId": "מספר לקוח",
+    "CustomerName": "שם הלקוח",
+    "dbo.Customers.Name": "שם הלקוח",
+    "EmployeeId": "מספר עובד",
+    "FullName": "שם מלא",
+    "IsActive": "פעיל",
+    "LineNumber": "מספר שורה",
+    "LineTotal": "סכום שורה",
+    "OrderDate": "תאריך הזמנה",
+    "OrderId": "מספר הזמנה",
+    "PaidAt": "תאריך תשלום",
+    "PaymentId": "מספר תשלום",
+    "Price": "מחיר",
+    "ProductId": "מספר מוצר",
+    "ProductName": "שם המוצר",
+    "Quantity": "כמות",
+    "Region": "אזור",
+    "Total": "סה״כ"
+  },
+  "topics": {
+    "dbo.Customers": "לקוחות",
+    "dbo.CityRegions": "לקוחות",
+    "dbo.Orders": "מכירות",
+    "dbo.OrderLines": "מכירות",
+    "dbo.Payments": "מכירות",
+    "dbo.Products": "מוצרים",
+    "dbo.Categories": "מוצרים",
+    "dbo.Employees": "עובדים"
+  }
+}

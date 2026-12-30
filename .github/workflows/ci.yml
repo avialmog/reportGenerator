@@ -45,15 +45,27 @@ jobs:
       with:
         dotnet-version: 10.0.x
     - run: dotnet publish src/ReportGenerator.Desktop -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:DebugType=none -o out
-    - name: The window opens and stays open
+    - name: Install WebView2 if it is missing
       shell: pwsh
       run: |
-        $app = Start-Process out/ReportGenerator.exe -PassThru
-        Start-Sleep 20
-        if ($app.HasExited) { throw "The program closed, exit code $($app.ExitCode)" }
-        $window = Get-CimInstance Win32_Process -Filter "Name = 'msedge.exe'" | Where-Object { $_.CommandLine -like '*--app=http://127.0.0.1*' }
-        if (-not $window) { throw "No program window was found" }
-        Stop-Process -Id $app.Id -Force
+        $key = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+        if (-not (Test-Path $key)) {
+          Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile webview2.exe
+          Start-Process ./webview2.exe -ArgumentList '/silent /install' -Wait
+        }
+    - name: Open the windows and check them
+      shell: pwsh
+      run: |
+        $env:REPORT_GENERATOR_DATA = "$env:RUNNER_TEMP\data"
+        $app = Start-Process out/ReportGenerator.exe -ArgumentList '--self-test','screens' -PassThru
+        if (-not $app.WaitForExit(120000)) { $app.Kill(); throw 'The program did not close' }
+        if (Test-Path screens/result.txt) { Get-Content screens/result.txt }
+        if ($app.ExitCode -ne 0) { throw "Exit code $($app.ExitCode)" }
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: Windows-screenshots
+        path: screens
     - uses: actions/upload-artifact@v4
       with:
         name: ReportGenerator-Windows
