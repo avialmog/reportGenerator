@@ -41,7 +41,7 @@ public static class Combiner
     }
     private static bool Same(ReportParameter a, ReportParameter b) => a.Name.Equals(b.Name, StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>פרוצדורה יכולה לשנות נתונים, ולכן דוח שיש בו פרוצדורה לא רץ פעם שנייה בלי שהתבקש.</summary>
+    /// <summary>פרוצדורה יכולה להיות כבדה, ולכן דוח שיש בו פרוצדורה לא רץ פעם שנייה בלי שהתבקש.</summary>
     public static bool HasProcedure(ReportDefinition report) => report.Procedure is not null || (report.Combine?.Parts ?? []).Any(p => p.Report.Procedure is not null);
 
     /// <summary>העמודות של התוצאה המאוחדת. השמות והעיצוב מגיעים מהשאילתה הראשונה.</summary>

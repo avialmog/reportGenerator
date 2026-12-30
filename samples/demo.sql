@@ -46,3 +46,12 @@ BEGIN
     SET @RowsFound = @@ROWCOUNT;
 END
 GO
+-- פרוצדורה שמשנה נתונים. היא כאן כדי להראות שהמחולל חוסם אותה.
+CREATE PROCEDURE dbo.MoveOrdersToToday @CustomerId int
+AS
+BEGIN
+    SET NOCOUNT ON;
+    UPDATE dbo.Orders SET OrderDate = SYSDATETIME() WHERE CustomerId = @CustomerId;
+    SELECT OrderId, OrderDate FROM dbo.Orders WHERE CustomerId = @CustomerId;
+END
+GO

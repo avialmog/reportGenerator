@@ -256,7 +256,7 @@ public static class ReportServer
         app.MapGet("/api/v1/reports", async (ReportStore store, CancellationToken ct) => (await store.ListAsync(ct)).Select(Describe));
         app.MapGet("/api/v1/reports/{id:guid}", async (Guid id, ReportStore store, CancellationToken ct) => Describe(await store.GetAsync(id, ct)));
 
-        // ב-GET הפרמטרים מגיעים בכתובת. פרוצדורה יכולה לשנות נתונים, ולכן היא רצה רק ב-POST.
+        // ב-GET הפרמטרים מגיעים בכתובת. פרוצדורה רצה רק ב-POST, כדי שפתיחה של קישור לא תפעיל אותה.
         app.MapGet("/api/v1/reports/{id:guid}/run", async (Guid id, string? format, string? database, HttpRequest request, ReportStore store, ReportRunner runner, CancellationToken ct) =>
         {
             var saved = await store.GetAsync(id, ct);

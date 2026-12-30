@@ -98,6 +98,37 @@ await Test("התקדמות של בקשה", async () =>
     Equal(null, RunProgress.Find(id)); RunProgress.Row();
 });
 
+await Test("רצות רק פרוצדורות שלא משנות נתונים", async () =>
+{
+    static string? Reason(string body, string head = "@x int = 1") => ProcedureGuard.Read($"-- UPDATE t\nCREATE OR ALTER PROC dbo.p {head} AS\n{body}").Reason;
+    foreach (var ok in new[]
+    {
+        "SELECT 'DELETE FROM t', [update] FROM t -- DROP TABLE t", "BEGIN SET NOCOUNT ON; SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED; SELECT 1 END",
+        "CREATE TABLE #a (Id int); INSERT INTO #a SELECT Id FROM t; INSERT #a VALUES (1); CREATE CLUSTERED INDEX ix ON #a (Id); ALTER TABLE #a DROP COLUMN Id; TRUNCATE TABLE #a; DROP TABLE IF EXISTS #a, #b",
+        "DECLARE @t TABLE (a int); INSERT TOP (5) INTO @t SELECT 1; UPDATE @t SET a = 2; DELETE FROM @t; SELECT * INTO #z FROM t",
+        "UPDATE x SET a = (SELECT MAX(b) FROM t WHERE t.i = x.i) FROM t2 AS y JOIN #a AS x ON x.i = y.i WHERE x.i > 1", "DELETE x FROM #a x JOIN t ON t.i = x.i",
+        "SELECT * FROM a INNER MERGE JOIN b ON a.i = b.i", "DECLARE c CURSOR FOR SELECT a FROM t; OPEN c; FETCH NEXT FROM c INTO @x; CLOSE c",
+    }) Equal(null, Reason(ok));
+    foreach (var (bad, why) in new[]
+    {
+        ("UPDATE dbo.Orders SET a = 1", "UPDATE dbo.Orders"), ("UPDATE x SET a = 1 FROM dbo.Orders AS x JOIN #a ON 1 = 1", "UPDATE x"), ("UPDATE x SET a = 1 SELECT * FROM #a x", "UPDATE x"), ("UPDATE x SET a = 1; SELECT * FROM #a x", "UPDATE x"),
+        ("UPDATE x SET a = 1 WHERE i IN (1) SELECT * FROM #a x", "UPDATE x"), ("UPDATE dbo.x SET a = 1 FROM #a x", "dbo.x"), ("DELETE TOP (1) FROM [dbo].[Or ders]", "DELETE dbo.Or ders"), ("INSERT Orders VALUES (1)", "INSERT Orders"), ("INSERT INTO ##g VALUES (1)", "##g"),
+        ("SELECT * INTO dbo.New FROM t", "INTO dbo.New"), ("INSERT #a OUTPUT inserted.i INTO dbo.Log SELECT 1", "INTO dbo.Log"), ("MERGE dbo.t USING #a ON 1 = 1 WHEN MATCHED THEN DELETE;", "MERGE dbo.t"), ("TRUNCATE TABLE t", "TRUNCATE t"), ("DROP TABLE #a, t", "DROP t"),
+        ("CREATE TABLE t (a int)", "CREATE t"), ("CREATE INDEX i ON t (a)", "CREATE"), ("ALTER TABLE t ADD b int", "ALTER t"), ("EXEC('DELETE t')", "דינמי"), ("EXEC sp_executesql N'x'", "דינמי"), ("EXEC sys.sp_executesql N'x'", "דינמי"), ("EXEC @p", "דינמי"), ("EXEC other.dbo.p", "מסד או בשרת אחר"), ("EXEC other..p", "מסד או בשרת אחר"),
+        ("BEGIN TRAN; SELECT 1; COMMIT", "טרנזקציה"), ("ROLLBACK", "אי אפשר לנתח"), ("SELECT NEXT VALUE FOR s", "מונה"), ("sp_rename 'a', 'b'", "אי אפשר לנתח"), ("SELECT * FROM OPENROWSET(BULK 'x', SINGLE_CLOB) x", "OPENROWSET"), ("EXECUTE AS LOGIN = 'sa'; SELECT 1", "EXECUTE AS"), ("SELECT 'x", "לנתח"),
+    }) Contains(why, Reason(bad) ?? "(מותר)");
+    Contains("UPDATE t", Reason("UPDATE t SET a = 1", "(@x AS int, @y int) WITH EXECUTE AS OWNER") ?? "(מותר)"); Equal(null, Reason("SELECT 1", "(@x AS int) WITH RECOMPILE, EXECUTE AS OWNER"));
+
+    var code = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+    {
+        ["r.a"] = "CREATE PROC r.a AS EXEC @rc = B; EXEC [dbo].[c] 1", ["r.b"] = "CREATE PROC r.b AS EXEC a; SELECT 1", ["dbo.c"] = "CREATE PROC dbo.c AS SELECT 1", ["dbo.b"] = "CREATE PROC dbo.b AS DELETE t",
+        ["dbo.d"] = "CREATE PROC dbo.d AS EXEC b", ["dbo.e"] = "CREATE PROC dbo.e AS EXEC xp_cmdshell 'x'", ["dbo.f"] = null,
+    };
+    Task<string?> Check(string s, string n) => ProcedureGuard.CheckAsync(s, n, (x, y) => Task.FromResult((code.TryGetValue($"{x}.{y}", out var c), c)));
+    Equal(null, await Check("r", "a")); Contains("dbo.b", await Check("dbo", "d") ?? ""); Contains("xp_cmdshell", await Check("dbo", "e") ?? ""); Contains("VIEW DEFINITION", await Check("dbo", "f") ?? "");
+    Throws("חסומה", () => new DatabaseSchema([], [], [new("dbo", "x", [], "סיבה")]).GetProcedure("dbo.x"));
+});
+
 // ---- קישורים ----
 await Sync("טבלאות ביניים מתווספות לבד", () =>
 {
@@ -597,6 +628,9 @@ if (Environment.GetEnvironmentVariable("REPORT_TEST_CONNECTION") is { Length: > 
         var p = real.GetProcedure("dbo.SalesByCustomer");
         var o = await database.ExecuteAsync(null, p, ParameterResolver.BindArguments(p, new(p.Id, [new("@FromDate", Value: "2026-11-01"), new("@MinTotal", ArgumentMode.Null)]), new Dictionary<string, string?>()), 100, default);
         Equal(3, o.Result.Rows.Count); Equal(3, Convert.ToInt32(o.Outputs["@RowsFound"])); Equal("CustomerName", o.Result.Columns[0].Header);
+        Equal(null, p.Blocked); Throws("UPDATE dbo.Orders", () => real.GetProcedure("dbo.MoveOrdersToToday"));
+        // גם אם המבנה השמור ישן, הבדיקה שלפני ההרצה עוצרת אותה
+        try { await database.ExecuteAsync(null, new("dbo", "MoveOrdersToToday", []), [], 100, default); throw new Exception("הפרוצדורה לא נחסמה"); } catch (ReportException e) { Contains("חסומה", e.Message); }
     });
 }
 else Console.WriteLine("הבדיקות מול SQL Server דולגו: REPORT_TEST_CONNECTION לא מוגדר.");

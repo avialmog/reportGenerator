@@ -21,7 +21,7 @@ public sealed record SavedLink(string Left, string Right, IReadOnlyList<ColumnPa
 
 /// <summary>Kind הוא null כשסוג הפרמטר לא נתמך, למשל פרמטר מסוג טבלה.</summary>
 public sealed record ProcedureParameter(string Name, string SqlType, FieldKind? Kind, bool IsOutput, byte Precision = 0, byte Scale = 0);
-public sealed record Procedure(string Schema, string Name, IReadOnlyList<ProcedureParameter> Parameters)
+public sealed record Procedure(string Schema, string Name, IReadOnlyList<ProcedureParameter> Parameters, string? Blocked = null)
 {
     public string Id => $"{Schema}.{Name}";
 }
@@ -81,8 +81,12 @@ public sealed class DatabaseSchema(IReadOnlyList<Table> tables, IReadOnlyList<Fo
     /// <summary>המפתחות שיוצאים מהטבלה או מגיעים אליה.</summary>
     public IEnumerable<ForeignKey> KeysOf(string table) => _keys[table];
 
-    public Procedure GetProcedure(string id) =>
-        Procedures.FirstOrDefault(p => p.Id == id) ?? throw new ReportException($"הפרוצדורה {id} לא קיימת, או שאין הרשאה להריץ אותה.");
+    public Procedure GetProcedure(string id)
+    {
+        var p = Procedures.FirstOrDefault(p => p.Id == id) ?? throw new ReportException($"הפרוצדורה {id} לא קיימת, או שאין הרשאה להריץ אותה.");
+        return p.Blocked is null ? p : throw BlockedError(p.Id, p.Blocked);
+    }
+    public static ReportException BlockedError(string id, string reason) => new($"הפרוצדורה {id} חסומה, כי מהדוח אפשר להריץ רק פרוצדורות שקוראות נתונים. הסיבה: {reason}.");
 
     public Table GetTable(string id) =>
         _byId.TryGetValue(id, out var t) ? t : throw new ReportException($"הטבלה {id} לא קיימת במסד הנתונים.");

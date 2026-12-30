@@ -60,8 +60,8 @@ public static class SqlGuard
         return true;
     }
 
-    /// <summary>מפרק למילים וסימנים, ומדלג על הערות, מחרוזות ושמות בסוגריים מרובעים או במירכאות.</summary>
-    private static IEnumerable<(string Token, int Line)> Tokens(string s)
+    /// <summary>מפרק למילים וסימנים, ומדלג על הערות. מחרוזות, ושמות בסוגריים מרובעים או במירכאות, מסומנים ב-\0 בתחילתם.</summary>
+    internal static IEnumerable<(string Token, int Line)> Tokens(string s)
     {
         var line = 1;
         for (var i = 0; i < s.Length;)
@@ -85,7 +85,7 @@ public static class SqlGuard
             }
             else if (c is '\'' or '"' or '[')
             {
-                var close = c == '[' ? ']' : c;
+                var close = c == '[' ? ']' : c; var opened = i;
                 for (i++; ; i++)
                 {
                     if (i >= s.Length) throw new ReportException($"שורה {start}: חסר {close} שסוגר את מה שנפתח.");
@@ -94,7 +94,7 @@ public static class SqlGuard
                     if (i + 1 < s.Length && s[i + 1] == close) { i++; continue; } // סימן כפול הוא חלק מהטקסט
                     i++; break;
                 }
-                yield return ("\0", start);
+                yield return ("\0" + s[opened..i], start);
             }
             else if (IsWord(c))
             {

@@ -117,9 +117,10 @@ function drawTree() {
   if (report.combine) return $("tree").replaceChildren(hint("הטבלאות מוצגות כאן כשעורכים אחת מהשאילתות שבשילוב."));
   const q = $("search").value.trim().toLowerCase();
   if (source === "procedures") {
-    const list = schema.procedures.filter(p => p.id.toLowerCase().includes(q));
+    const found = schema.procedures.filter(p => p.id.toLowerCase().includes(q)), list = found.filter(p => !p.blocked), blocked = found.filter(p => p.blocked);
     $("tree").replaceChildren(el("div", { className: "procs" }, ...list.map(p => button(p.id, () => pickProcedure(p), { ariaPressed: String(report.procedure?.id === p.id) }))),
-      ...(list.length ? [] : [el("p", { className: "hint", textContent: "לא נמצאו פרוצדורות שיש הרשאה להריץ." })]));
+      ...(list.length ? [] : [el("p", { className: "hint", textContent: "לא נמצאו פרוצדורות שמותר להריץ." })]),
+      blocked.length ? lazyDetails("keys", [`חסומות (${blocked.length})`], q !== "" && !list.length, () => [hint("אפשר להריץ רק פרוצדורות שקוראות נתונים."), ...blocked.map(p => el("p", { className: "type" }, el("strong", { textContent: p.id, dir: "ltr" }), `: ${p.blocked}.`))], () => {}) : "");
     return;
   }
   const used = new Set(report.fields.map(f => f.table)), near = new Set();
@@ -596,6 +597,7 @@ function parameterInput(p, value, onchange) {
 function procedurePanel() {
   const p = schema.procedures.find(x => x.id === report.procedure.id);
   if (!p) return [el("p", { className: "notice error", textContent: `הפרוצדורה ${report.procedure.id} לא נמצאה, או שאין הרשאה להריץ אותה.` })];
+  if (p.blocked) return [el("p", { className: "notice error", textContent: `הפרוצדורה ${p.id} חסומה, כי מהדוח אפשר להריץ רק פרוצדורות שקוראות נתונים. הסיבה: ${p.blocked}.` })];
   const out = [el("p", { className: "hint" }, "הפרוצדורה ", el("strong", { textContent: p.id }), ". ערך ריק בשדה שאינו טקסט נשלח כ-NULL.")];
   if (!p.parameters.length) out.push(hint("הפרוצדורה לא מקבלת ערכים."));
   for (const a of p.parameters) {
@@ -859,7 +861,7 @@ async function work(text, action, total = 0) {
   try { return await action(control.signal, { "X-Progress-Id": id }, control.progress); }
   finally { clearInterval(timer); if (running === control) { running = null; $("status").hidden = true; $("run").disabled = false; $("export").disabled = $("letters").disabled = !last; if (isSeparate()) $("letters").disabled = true; } }
 }
-$("cancel").onclick = () => { if (!procedures().length || confirm("ביטול עלול לעצור את הפרוצדורה באמצע. לבטל?")) running?.abort(); };
+$("cancel").onclick = () => running?.abort();
 
 function startRun() {
   showError("");
@@ -876,7 +878,7 @@ function startRun() {
     return el("div", { className: "f" }, el("span", { textContent: `${p.label || p.name}${p.required || end.required ? " *" : ""}` }), el("div", { className: "row range" }, "מ", parameterInput({ ...p, label: `${p.label || p.name} מ` }, valueOf(p), v => values[p.name] = v), "עד", parameterInput(end, valueOf(end), v => values[end.name] = v)), p.hint ? el("span", { className: "type", textContent: p.hint }) : null);
   }, single = p => el("div", { className: "f" }, el("span", { textContent: `${p.label || p.name}${p.required ? " *" : ""}${found.includes(p.name) ? ` (פרמטר חדש, ${KINDS[p.kind]})` : ""}` }), parameterInput(p, valueOf(p), v => values[p.name] = v), p.hint ? el("span", { className: "type", textContent: p.hint }) : null);
   const inputs = groups.map(([category, list]) => groups.length > 1 || category !== NO_CATEGORY ? el("fieldset", {}, el("legend", { textContent: category }), ...list.map(one).filter(Boolean)) : el("div", { className: "form" }, ...list.map(one).filter(Boolean)));
-  dialog("הרצת הדוח", report.procedure ? "הרצת הפרוצדורה" : "הרצה", [report.parameters.length && !procs.length ? hint("ערך ריק: התנאי שלו לא מופעל.") : null, ...inputs, procs.length ? el("p", { className: "notice", textContent: `${procs.length > 1 ? "ירוצו הפרוצדורות" : "תורץ הפרוצדורה"} ${procs.join(", ")}. פרוצדורה יכולה גם לשנות נתונים במסד.` }) : null], () => {
+  dialog("הרצת הדוח", report.procedure ? "הרצת הפרוצדורה" : "הרצה", [report.parameters.length && !procs.length ? hint("ערך ריק: התנאי שלו לא מופעל.") : null, ...inputs, procs.length ? el("p", { className: "notice", textContent: `${procs.length > 1 ? "ירוצו הפרוצדורות" : "תורץ הפרוצדורה"} ${procs.join(", ")}. רצות רק פרוצדורות שקוראות נתונים.` }) : null], () => {
     const missing = report.parameters.find(p => p.required && !valueOf(p)); if (missing) throw new Error(`יש להזין ערך עבור ${missing.label || missing.name}.`);
     guard(execute)(); // לא ממתינים: הדיאלוג נסגר וההרצה ממשיכה ברקע
   });
@@ -1273,7 +1275,7 @@ $("users").onclick = guard(async () => {
     const drawPick = () => pick.replaceChildren(select([["", "בחירת טבלה"], ...visible().map(t => [t.id, tableName(t.id) + (p.hiddenFields.some(h => h.toLowerCase().startsWith(t.id.toLowerCase() + ".")) ? " *" : "")])], "", drawFields, "טבלה לבחירת שדות")); pick.onfocusin = null; drawPick();
     profileBox.replaceChildren(head, el("strong", { textContent: "נושאים מותרים" }), topics.length ? checks(topics, p.topics) : hint("עוד אין נושאים. מגדירים אותם במילון."), el("div", { className: "row", style: "margin-top:8px" }, el("strong", { textContent: "טבלאות נוספות" }), q), extra,
       el("div", { className: "row", style: "margin-top:8px" }, el("strong", { textContent: "שדות מותרים בטבלה" }), pick, button("עדכון הרשימה", () => { drawPick(); fields.replaceChildren(); }, { className: "small", title: "אחרי שינוי בנושאים או בטבלאות" })), fields,
-      ...(schema.procedures.length ? [el("strong", { textContent: "פרוצדורות מותרות" }), checks(schema.procedures.map(x => x.id), p.procedures)] : []), check("לאפשר שאילתות חופשיות (עוקף את כל ההגבלות שלמעלה)", sql));
+      ...(schema.procedures.length ? [el("strong", { textContent: "פרוצדורות מותרות" }), checks(schema.procedures.filter(x => !x.blocked).map(x => x.id), p.procedures)] : []), check("לאפשר שאילתות חופשיות (עוקף את כל ההגבלות שלמעלה)", sql));
   };
   drawUsers(); drawProfile();
   dialog("משתמשים והרשאות", "שמירה", [me.usersEnabled ? null : hint("כרגע אין כניסה עם סיסמה. אחרי שמירת המנהל הראשון, כל מי שפותח את האתר יצטרך להיכנס."), el("strong", { textContent: "משתמשים" }), userRows, el("strong", { textContent: "פרופילים" }), profileBox], async () => {

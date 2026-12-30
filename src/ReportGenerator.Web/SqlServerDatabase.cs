@@ -158,8 +158,11 @@ public sealed class SqlServerDatabase(IConfiguration config, DictionaryStore? di
     public async Task<ProcedureOutcome> ExecuteAsync(string? database, Procedure procedure, IReadOnlyList<BoundArgument> arguments, int limit, CancellationToken ct)
     {
         await using var db = await OpenAsync(database, ct);
+        // הקוד נבדק שוב, כי ייתכן שהפרוצדורה השתנתה מאז שהמבנה נקרא. הטרנזקציה לא מאושרת לעולם, כך ששום שינוי לא נשמר.
+        if (await ProcedureGuard.CheckAsync(procedure.Schema, procedure.Name, async (s, n) => await DefinitionAsync(db, s, n, ct)) is { } reason) throw DatabaseSchema.BlockedError(procedure.Id, reason);
+        await using var transaction = await db.BeginTransactionAsync(ct);
         await using var cmd = Command(db, $"{SqlBuilder.Quote(procedure.Schema)}.{SqlBuilder.Quote(procedure.Name)}");
-        cmd.CommandType = CommandType.StoredProcedure;
+        cmd.Transaction = transaction; cmd.CommandType = CommandType.StoredProcedure;
         var outputs = new List<DbParameter>();
         foreach (var a in arguments)
         {
@@ -323,12 +326,26 @@ public sealed class SqlServerDatabase(IConfiguration config, DictionaryStore? di
               AND HAS_PERMS_BY_NAME(QUOTENAME(s.name) + '.' + QUOTENAME(p.name), 'OBJECT', 'EXECUTE') = 1
             ORDER BY s.name, p.name, a.parameter_id
             """, ct);
-        return rows.GroupBy(r => (Schema: (string)r[0]!, Name: (string)r[1]!))
+        // גם פרוצדורות שאין הרשאה להריץ ישירות, כי פרוצדורה אחרת יכולה להפעיל אותן
+        var code = (await ReadAsync(db, "SELECT s.name, p.name, m.definition FROM sys.procedures AS p JOIN sys.schemas AS s ON s.schema_id = p.schema_id LEFT JOIN sys.sql_modules AS m ON m.object_id = p.object_id WHERE p.is_ms_shipped = 0", ct))
+            .DistinctBy(r => $"{r[0]}.{r[1]}".ToLowerInvariant()).ToDictionary(r => $"{r[0]}.{r[1]}", r => r[2] as string, StringComparer.OrdinalIgnoreCase);
+        var procedures = rows.GroupBy(r => (Schema: (string)r[0]!, Name: (string)r[1]!))
             .Select(g => new Procedure(g.Key.Schema, g.Key.Name, g.Where(r => r[2] is not null).Select(r =>
             {
                 var type = r[3] as string ?? "טבלה";
                 return new ProcedureParameter((string)r[2]!, type, SqlTypes.KindOf(type), (bool)r[4]!, (byte)r[5]!, (byte)r[6]!);
             }).ToList())).ToList();
+        for (var i = 0; i < procedures.Count; i++)
+            procedures[i] = procedures[i] with { Blocked = await ProcedureGuard.CheckAsync(procedures[i].Schema, procedures[i].Name, (s, n) => Task.FromResult((code.TryGetValue($"{s}.{n}", out var text), text))) };
+        return procedures;
+    }
+
+    private async Task<(bool, string?)> DefinitionAsync(DbConnection db, string schema, string name, CancellationToken ct)
+    {
+        await using var cmd = Command(db, "SELECT m.definition FROM sys.procedures AS p JOIN sys.schemas AS s ON s.schema_id = p.schema_id LEFT JOIN sys.sql_modules AS m ON m.object_id = p.object_id WHERE s.name = @schema AND p.name = @name");
+        AddParameter(cmd, "@schema", schema, "nvarchar"); AddParameter(cmd, "@name", name, "nvarchar");
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        return await reader.ReadAsync(ct) ? (true, reader.IsDBNull(0) ? null : reader.GetString(0)) : (false, null);
     }
 
     private async Task<List<object?[]>> ReadAsync(DbConnection db, string sql, CancellationToken ct)
