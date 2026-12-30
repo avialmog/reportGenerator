@@ -33,12 +33,13 @@
       <div id="panel"></div>
     </section>
     <section class="card result" id="result">
-      <div class="row resultBar"><strong class="grow">תוצאות</strong><button id="wide" class="small" aria-pressed="false" title="Esc ליציאה">מסך מלא</button></div>
+      <div class="row resultBar"><strong class="grow">תוצאות</strong><label class="group db">תצוגה <select id="viewAs"><option value="table">טבלה</option><option value="json">JSON</option><option value="xml">XML</option></select></label><button id="wide" class="small" aria-pressed="false" title="Esc ליציאה">מסך מלא</button></div>
       <div id="stale" class="notice" hidden>הדוח השתנה מאז ההרצה האחרונה. <button id="rerun">הרצה מחדש</button></div>
       <div id="used" class="row" hidden><span id="usedText"></span><button id="changeValues" class="small">שינוי ערכים והרצה</button></div>
       <div id="views" class="tabs" role="tablist" hidden></div>
       <div id="messages"></div>
       <div id="output"><p class="hint">בוחרים שדות מהרשימה שבצד ולוחצים על הרצה.</p></div>
+      <pre id="rawOutput" dir="ltr" tabindex="0" aria-label="התוצאה כטקסט" hidden></pre>
       <details id="sqlBox" hidden><summary>השאילתה שרצה</summary><pre id="sql" dir="ltr"></pre></details>
     </section>
   </main>

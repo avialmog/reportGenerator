@@ -50,8 +50,8 @@ public sealed partial class ReportRunner(SqlServerDatabase database, IConfigurat
                     outcome.MoreResultSets ? ["הפרוצדורה החזירה כמה טבלאות תוצאה. מוצגת הראשונה."] : []);
                 runId = Store(cached);
             }
-            var matched = cached.Raw.MatchByName(report.Fields);
-            var layout = LayoutBuilder.Build(matched, report, sortRows: true);
+            var matched = LayoutBuilder.Sort(cached.Raw.MatchByName(report.Fields), report);
+            var layout = LayoutBuilder.Build(matched, report, sortRows: false);
             return new RunOutcome(runId!, layout, null, cached.Warnings, cached.Outputs, cached.Raw.Columns, matched, cached.At);
         }
 
@@ -67,8 +67,8 @@ public sealed partial class ReportRunner(SqlServerDatabase database, IConfigurat
                 cached = new CachedRun(signature, await database.QueryTextAsync(name, report.Sql, parameters, limit, ct), new Dictionary<string, object?>(), []);
                 runId = Store(cached);
             }
-            var matched = cached.Raw.MatchByName(report.Fields);
-            var layout = LayoutBuilder.Build(matched, report, sortRows: true);
+            var matched = LayoutBuilder.Sort(cached.Raw.MatchByName(report.Fields), report);
+            var layout = LayoutBuilder.Build(matched, report, sortRows: false);
             return new RunOutcome(runId!, layout, report.Sql, cached.Warnings, cached.Outputs, cached.Raw.Columns, matched, cached.At);
         }
 

@@ -53,8 +53,8 @@ public sealed partial class ReportRunner
                 runId = Store(cached);
             }
         }
-        var matched = cached.Raw.MatchByName(report.Fields);
-        return new RunOutcome(runId!, LayoutBuilder.Build(matched, report, sortRows: true), sql, cached.Warnings, cached.Outputs, cached.Raw.Columns, matched, cached.At);
+        var matched = LayoutBuilder.Sort(cached.Raw.MatchByName(report.Fields), report);
+        return new RunOutcome(runId!, LayoutBuilder.Build(matched, report, sortRows: false), sql, cached.Warnings, cached.Outputs, cached.Raw.Columns, matched, cached.At);
     }
 
     private async Task<(long? Rows, bool Exact)> CountCombinedAsync(UserAccess access, ReportDefinition report, IReadOnlyDictionary<string, string?>? values, CancellationToken ct)

@@ -6,11 +6,11 @@ using ReportGenerator.Core;
 
 namespace ReportGenerator.Web;
 
-/// <summary>Values: ערכים לפרמטרים. תאריך יכול להיות יחסי, כמו monthStart, ואז הוא מחושב בכל ריצה. פרמטר שחסר כאן מקבל את ברירת המחדל שלו. Format: ‏xlsx,‏ csv או letters.</summary>
-public sealed record Schedule(Guid Id, string? Name, Guid ReportId, ScheduleTime When, string Format = "xlsx", string? Database = null, IReadOnlyDictionary<string, string?>? Values = null, bool Enabled = true, int Keep = 30, string? Owner = null);
+/// <summary>Values: ערכים לפרמטרים. תאריך יכול להיות יחסי, כמו monthStart, ואז הוא מחושב בכל ריצה. פרמטר שחסר כאן מקבל את ברירת המחדל שלו. Format: ‏xlsx,‏ csv,‏ json,‏ xml או letters.</summary>
+public sealed record Schedule(Guid Id, string? Name, Guid ReportId, ScheduleTime When, string Format = "xlsx", string? Database = null, IReadOnlyDictionary<string, string?>? Values = null, bool Enabled = true, int Keep = 30, string? Owner = null, MailSettings? Mail = null);
 
 /// <summary>מה קרה בריצה האחרונה, ומתי הבאה. Files הם הקבצים שהתזמון יצר, מהחדש לישן. הזמנים ב-UTC.</summary>
-public sealed record ScheduleState(DateTime? Due = null, DateTime? LastAt = null, string? Error = null, string? Note = null, long Rows = 0, IReadOnlyList<string>? Files = null);
+public sealed record ScheduleState(DateTime? Due = null, DateTime? LastAt = null, string? Error = null, string? Note = null, long Rows = 0, IReadOnlyList<string>? Files = null, int Sent = 0);
 public sealed record ScheduleEntry(Schedule Schedule, ScheduleState State);
 
 /// <summary>התזמונים, בקובץ JSON אחד, והקבצים שנוצרו: תיקייה לכל תזמון.</summary>
@@ -92,7 +92,7 @@ public sealed class ScheduleStore
 }
 
 /// <summary>מריץ את הדוחות המתוזמנים כשמגיע הזמן שלהם. ריצה שהוחמצה כי השרת היה כבוי מתבצעת פעם אחת אחרי ההפעלה.</summary>
-public sealed class Scheduler(ScheduleStore store, ReportStore reports, UserStore users, ReportRunner runner, LetterMaker letters, IConfiguration config, ILogger<Scheduler> log) : BackgroundService
+public sealed class Scheduler(ScheduleStore store, ReportStore reports, UserStore users, ReportRunner runner, LetterMaker letters, Mailer mailer, IConfiguration config, ILogger<Scheduler> log) : BackgroundService
 {
     private readonly ConcurrentDictionary<Guid, Task> _running = new();
     private readonly SemaphoreSlim _slots = new(2); // כדי שתזמונים רבים באותה שעה לא יעמיסו על המסד
@@ -144,8 +144,18 @@ public sealed class Scheduler(ScheduleStore store, ReportStore reports, UserStor
             try
             {
                 var (file, rows, truncated) = await CreateAsync(entry.Schedule, _stopping.Token);
-                store.AddFile(entry, file, DateTime.Now);
-                store.Update(id, e => e.State with { LastAt = DateTime.UtcNow, Error = null, Rows = rows, Note = truncated ? $"הדוח ארוך מהמותר, ובקובץ יש רק {runner.ExportRows:N0} השורות הראשונות." : null });
+                var name = store.AddFile(entry, file, DateTime.Now); var sent = 0; string? error = null;
+                var note = truncated ? $"הדוח ארוך מהמותר, ובקובץ יש רק {runner.ExportRows:N0} השורות הראשונות." : null;
+                if (entry.Schedule.Mail is { } mail && (rows > 0 || !mail.OnlyWithRows))
+                    try
+                    {
+                        var body = $"הדוח {entry.Schedule.Name} הופק בתאריך {DateTime.Now.ToString("dd/MM/yyyy HH:mm", CultureInfo.InvariantCulture)}, ובו {rows:N0} שורות.{(note is null ? "" : "\r\n" + note)}";
+                        if (!await mailer.SendAsync(mail, entry.Schedule.Name!, body, name, file, _stopping.Token)) note = $"{note} הקובץ גדול מדי למייל, ולכן נשלחה הודעה בלעדיו.".Trim();
+                        sent = mail.To.Count;
+                    }
+                    // הקובץ כבר נשמר, ולכן תקלה בשליחה לא מבטלת את הריצה
+                    catch (ReportException e) { error = "הקובץ נשמר, אבל המייל לא נשלח. " + e.Message; log.LogWarning(e, "שליחת הדוח המתוזמן {Name} במייל נכשלה", entry.Schedule.Name); }
+                store.Update(id, e => e.State with { LastAt = DateTime.UtcNow, Error = error, Rows = rows, Note = note, Sent = sent });
             }
             finally { _slots.Release(); }
         }
@@ -157,7 +167,7 @@ public sealed class Scheduler(ScheduleStore store, ReportStore reports, UserStor
                 IOException or UnauthorizedAccessException => "לא ניתן לשמור את הקובץ: " + e.Message, _ => "אירעה שגיאה לא צפויה. הפרטים נרשמו ביומן.",
             };
             log.LogWarning(e, "הדוח המתוזמן {Name} נכשל", entry.Schedule.Name);
-            store.Update(id, x => x.State with { LastAt = DateTime.UtcNow, Error = message, Note = null });
+            store.Update(id, x => x.State with { LastAt = DateTime.UtcNow, Error = message, Note = null, Sent = 0 });
         }
     }
 
@@ -188,7 +198,7 @@ public sealed class Scheduler(ScheduleStore store, ReportStore reports, UserStor
         ReportDefinition report;
         try { report = (await reports.GetAsync(s.ReportId, ct)).Definition; } catch (KeyNotFoundException) { throw new ReportException("הדוח שהתזמון מריץ נמחק."); }
         if (!string.IsNullOrWhiteSpace(s.Database)) report = report with { Database = s.Database };
-        if (s.Format is not ("xlsx" or "csv" or "letters")) throw new ReportException("סוג הקובץ לא מוכר.");
+        if (s.Format is not ("xlsx" or "csv" or "json" or "xml" or "letters")) throw new ReportException("סוג הקובץ לא מוכר.");
         if (s.Format == "letters" && report.Letter is null) throw new ReportException("לדוח הזה לא הוגדרו מכתבים.");
         var parameters = Combiner.Parameters(report);
         if (s.Values?.Keys.FirstOrDefault(k => !parameters.Any(p => p.Name.Equals(k, StringComparison.OrdinalIgnoreCase))) is { } unknown) throw new ReportException($"לדוח אין פרמטר בשם {unknown}.");

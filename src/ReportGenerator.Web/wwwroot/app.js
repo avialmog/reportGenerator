@@ -948,7 +948,7 @@ function drawResult(r, used, counted = last?.counted, rows = last?.rows) {
     if (last === run) drawResult(more, run.values, counted, schema.printRows);
   }));
   $("output").replaceChildren(headingBlock(headingOf(r.at, r.by)), resultBody(r));
-  $("sql").textContent = r.sql || ""; $("sqlBox").hidden = !r.sql;
+  $("sql").textContent = r.sql || ""; $("sqlBox").hidden = !r.sql; applyView();
 }
 /** שורת הסיכום שמעל התוצאה: כמה רשומות, ועם אילו ערכים הדוח רץ */
 function drawUsed(used, counted) {
@@ -959,7 +959,21 @@ function drawUsed(used, counted) {
   last.summary = report.parameters.filter(p => p.name in used).map(p => `${title2(p)}: \u2068${show(p, used[p.name])}\u2069`).join("  |  ");
   $("used").hidden = !last.summary && !total; $("usedText").textContent = [total, last.summary].filter(Boolean).join("  |  "); $("changeValues").hidden = !report.parameters.length;
 }
-function clearResult() { last = null; running?.abort(); $("export").disabled = $("letters").disabled = true; $("used").hidden = $("stale").hidden = $("sqlBox").hidden = $("views").hidden = true; $("messages").replaceChildren(); $("output").replaceChildren(hint("אחרי ההרצה הדוח יופיע כאן.")); }
+function clearResult() { last = null; running?.abort(); $("export").disabled = $("letters").disabled = true; $("used").hidden = $("stale").hidden = $("sqlBox").hidden = $("views").hidden = true; $("messages").replaceChildren(); $("output").replaceChildren(hint("אחרי ההרצה הדוח יופיע כאן.")); applyView(); }
+
+// ---- התוצאה כ-JSON או כ-XML ----
+let rawSeq = 0;
+/** כל שם וערך בעברית מוצג בכיוון שלו, אחרת הסדר על המסך של שם, נקודתיים ותאריך מתבלבל */
+const isolated = (text, as) => text.split(as === "json" ? /("(?:[^"\\]|\\.)*")/ : /([^<>\/="\n]+)/).map(t => /[\u0590-\u08ff]/.test(t) ? el("bdi", { textContent: t }) : t);
+/** מציג את מה שמופיע בטבלה כטקסט. הטקסט נוצר בשרת מהתוצאה ששמורה שם, באותו קוד של הייצוא. */
+async function applyView() {
+  const as = $("viewAs").value, seq = ++rawSeq, run = last; $("output").hidden = as !== "table" && !!last; $("rawOutput").hidden = as === "table" || !last;
+  if (as === "table" || !last || last.parts?.some(p => !p.result && !p.error)) return;
+  $("rawOutput").textContent = "טוען…";
+  try { const text = await (await call("/api/export", { report: toServer(), format: as, values: run.values, runId: run.runId, runIds: run.parts?.map(p => p.result?.runId || null), rows: run.rows, previewOnly: true })).text(); if (seq === rawSeq && last === run) $("rawOutput").replaceChildren(...isolated(text, as)); }
+  catch (e) { if (seq === rawSeq) $("rawOutput").textContent = e.message; }
+}
+$("viewAs").onchange = applyView;
 
 // ---- התקדמות ----
 /** כמה שורות צפויות: לא יותר ממה שמותר להביא */
@@ -1077,21 +1091,21 @@ function drawSeparate() {
     const run = last, r = await work("מביא עוד שורות,", (signal, headers) => json("/api/run", { report: p.body, values: run.values, runId: p.result.runId, cachedOnly: !!p.body.procedure, rows: schema.printRows }, { signal, headers }));
     if (last === run) { p.result = r; p.rows = schema.printRows; drawSeparate(); }
   }), resultBody(p.result)])]));
-  const sql = shownParts.filter(p => p.result?.sql).map(p => `-- ${p.name}\n${p.result.sql}`).join("\n\n"); $("sql").textContent = sql; $("sqlBox").hidden = !sql;
+  const sql = shownParts.filter(p => p.result?.sql).map(p => `-- ${p.name}\n${p.result.sql}`).join("\n\n"); $("sql").textContent = sql; $("sqlBox").hidden = !sql; applyView();
 }
 
 // ---- תזמון ----
 const WEEK = ["א", "ב", "ג", "ד", "ה", "ו", "ש"];
-let scheduleTimer;
+let scheduleTimer, canMail = false;
 async function schedulesDialog() {
   let data = await json("/api/schedules"); const body = el("div"), failed = el("p", { className: "notice error", hidden: true });
-  const act = f => async () => { failed.hidden = true; try { await f(); } catch (e) { failed.textContent = e.message; failed.hidden = false; } };
+  canMail = data.canMail; const act = f => async () => { failed.hidden = true; try { await f(); } catch (e) { failed.textContent = e.message; failed.hidden = false; } };
   const reload = async () => { data = await json("/api/schedules"); draw(); };
   const draw = () => {
     body.replaceChildren(...(data.items.length ? data.items.map(x => el("div", { className: "item schedule" }, el("div", { className: "grow" }, el("strong", { textContent: x.schedule.name }), x.schedule.enabled ? null : el("span", { className: "badge", textContent: "מושהה" }), x.running ? el("span", { className: "badge", textContent: "רץ עכשיו…" }) : null,
         el("div", { className: "type", textContent: [x.report === null ? "הדוח נמחק" : `הדוח: ${x.report}`, x.text, me.isAdmin && x.schedule.owner].filter(Boolean).join("  |  ") }),
-        el("div", { className: "type", textContent: [x.next && `הריצה הבאה: ${x.next}`, x.last && !x.error && `הריצה האחרונה: ${x.last}, ${x.rows.toLocaleString("en")} שורות`].filter(Boolean).join("  |  ") }),
-        x.error ? el("p", { className: "notice error", textContent: `הריצה ב-${x.last} נכשלה. ${x.error}` }) : null, x.note ? el("p", { className: "notice", textContent: x.note }) : null,
+        el("div", { className: "type", textContent: [x.next && `הריצה הבאה: ${x.next}`, x.last && !x.error && `הריצה האחרונה: ${x.last}, ${x.rows.toLocaleString("en")} שורות${x.sent ? `, נשלח ל-${x.sent} נמענים` : ""}`].filter(Boolean).join("  |  ") }),
+        x.error ? el("p", { className: "notice error", textContent: `הריצה ב-${x.last}: ${x.error}` }) : null, x.note ? el("p", { className: "notice", textContent: x.note }) : null,
         x.files.length ? lazyDetails("keys", [`קבצים (${x.files.length})`], false, () => x.files.map(f => el("div", {}, el("a", { href: `/api/schedules/${x.schedule.id}/files/${encodeURIComponent(f)}`, download: f, textContent: f }))), () => {}) : null),
       el("span", { className: "icons" }, button("הרצה עכשיו", act(async () => { await call(`/api/schedules/${x.schedule.id}/run`, {}); await reload(); }), { disabled: x.running }), button("עריכה", act(() => scheduleDialog(x.schedule))),
         button(x.schedule.enabled ? "השהיה" : "הפעלה", act(async () => { await call("/api/schedules", { ...x.schedule, enabled: !x.schedule.enabled }); await reload(); })),
@@ -1106,7 +1120,7 @@ async function scheduleDialog(s) {
   const x = s ? structuredClone(s) : { reportId: list.some(r => r.id === report.id) ? report.id : list[0].id, name: "", format: "xlsx", keep: 30, enabled: true, values: {}, when: { frequency: "daily", time: "08:00" } };
   x.values ||= {}; x.when = { days: [0, 1, 2, 3, 4], day: 1, every: 1, ...Object.fromEntries(Object.entries(x.when).filter(([, v]) => v !== null)) };
   const title = el("input", { value: x.name, maxLength: 80, required: true }), time = el("input", { type: "time", value: x.when.time, required: true }), keep = el("input", { type: "number", min: 1, max: 1000, value: x.keep }), day = el("input", { type: "number", min: 1, max: 31, value: x.when.day }), every = el("input", { type: "number", min: 1, max: 23, value: x.when.every });
-  const when = el("div", { className: "form" }), params = el("div", { className: "form" }), kind = el("div"); let named = !!s; title.oninput = () => named = true;
+  const when = el("div", { className: "form" }), params = el("div", { className: "form" }), kind = el("div"); const mail = { to: el("textarea", { rows: 2, dir: "ltr", value: (x.mail?.to || []).join("\n"), placeholder: "name@example.com" }), subject: el("input", { value: x.mail?.subject || "", placeholder: "כשהשדה ריק, מופיע שם התזמון", maxLength: 150 }), text: el("textarea", { rows: 2, value: x.mail?.text || "", maxLength: 2000 }), only: el("input", { type: "checkbox", checked: !!x.mail?.onlyWithRows }) }; let named = !!s; title.oninput = () => named = true;
   const drawWhen = () => { const f = x.when.frequency; when.replaceChildren(...[
     f === "weekly" ? el("div", { className: "row" }, "בימים", ...WEEK.map((d, i) => { const c = el("input", { type: "checkbox", checked: x.when.days.includes(i) }); c.onchange = () => x.when.days = c.checked ? [...x.when.days, i] : x.when.days.filter(v => v !== i); return el("label", {}, c, ` ${d}`); })) : null,
     f === "monthly" ? labeled("היום בחודש (31 הוא היום האחרון בכל חודש)", day) : null, f === "hourly" ? labeled("כל כמה שעות", every) : null, labeled(f === "hourly" ? "החל מהשעה" : "בשעה", time)].filter(Boolean)); };
@@ -1118,7 +1132,7 @@ async function scheduleDialog(s) {
     x.values = Object.fromEntries(Object.entries(x.values).filter(([k]) => all.some(p => p.name.toLowerCase() === k.toLowerCase())));
     if (!named) title.value = d.name;
     if (x.format === "letters" && !d.letter) x.format = "xlsx";
-    kind.replaceChildren(labeled("סוג הקובץ", select([["xlsx", "Excel (xlsx)"], ["csv", d.combine?.mode === "separate" ? "CSV, קובץ לכל שאילתה בתוך ZIP" : "CSV"], ...(d.letter ? [["letters", "מכתבים, לפי ההגדרות ששמורות בדוח"]] : [])], x.format, v => x.format = v)));
+    kind.replaceChildren(labeled("סוג הקובץ", select([["xlsx", "Excel (xlsx)"], ["csv", d.combine?.mode === "separate" ? "CSV, קובץ לכל שאילתה בתוך ZIP" : "CSV"], ["json", "JSON"], ["xml", "XML"], ...(d.letter ? [["letters", "מכתבים, לפי ההגדרות ששמורות בדוח"]] : [])], x.format, v => x.format = v)));
     params.replaceChildren(...(all.length ? [el("strong", { textContent: "ערכים לפרמטרים" })] : []), ...all.map(p => {
       const box = el("div", { className: "f" }), choices = relative(p);
       const draw = () => {
@@ -1131,8 +1145,9 @@ async function scheduleDialog(s) {
   };
   await loadReport(); drawWhen();
   dialog(s ? "עריכת תזמון" : "תזמון חדש", "שמירה", [labeled("הדוח", select(list.map(r => [r.id, r.name]), x.reportId, async v => { x.reportId = v; try { await loadReport(); } catch (e) { params.replaceChildren(el("p", { className: "notice error", textContent: e.message })); } })), labeled("שם התזמון, וגם שם הקובץ", title),
-    labeled("תדירות", select([["daily", "כל יום"], ["weekly", "ימים בשבוע"], ["monthly", "פעם בחודש"], ["hourly", "כל כמה שעות"]], x.when.frequency, v => { x.when.frequency = v; drawWhen(); })), when, kind, labeled("כמה קבצים לשמור (הישנים נמחקים)", keep), params, hint("הדוח רץ בגרסה השמורה שלו, ובהרשאות של מי שיצר את התזמון.")], async () => {
-    await call("/api/schedules", { ...x, name: title.value.trim(), keep: Number(keep.value), when: { frequency: x.when.frequency, time: time.value.slice(0, 5), days: x.when.frequency === "weekly" ? x.when.days : null, day: Number(day.value) || 1, every: Number(every.value) || 1 } });
+    labeled("תדירות", select([["daily", "כל יום"], ["weekly", "ימים בשבוע"], ["monthly", "פעם בחודש"], ["hourly", "כל כמה שעות"]], x.when.frequency, v => { x.when.frequency = v; drawWhen(); })), when, kind, labeled("כמה קבצים לשמור (הישנים נמחקים)", keep), params, ...(canMail || x.mail ? [el("fieldset", {}, el("legend", { textContent: "שליחה במייל" }), labeled("אל, כתובת בכל שורה. ריק: לא נשלח מייל", mail.to), labeled("נושא", mail.subject), labeled("טקסט", mail.text), check("לא לשלוח כשהדוח ריק", mail.only))] : [hint("אפשר גם לשלוח את הקובץ במייל, אחרי שמנהל מגדיר שרת מייל תחת Smtp בקובץ ההגדרות.")]), hint("הדוח רץ בגרסה השמורה שלו, ובהרשאות של מי שיצר את התזמון.")], async () => {
+    const to = mail.to.value.split(/[\s,;]+/).filter(Boolean);
+    await call("/api/schedules", { ...x, mail: to.length ? { to, subject: mail.subject.value.trim() || null, text: mail.text.value.trim() || null, onlyWithRows: mail.only.checked } : null, name: title.value.trim(), keep: Number(keep.value), when: { frequency: x.when.frequency, time: time.value.slice(0, 5), days: x.when.frequency === "weekly" ? x.when.days : null, day: Number(day.value) || 1, every: Number(every.value) || 1 } });
     setTimeout(guard(schedulesDialog)); // אחרי שהדיאלוג נסגר חוזרים לרשימה
   });
 }
@@ -1151,12 +1166,13 @@ function exportDialog() {
   let format = "xlsx", scope = "all", separator = ",", orientation = "portrait";
   const extra = el("div", { className: "form" }), limit = el("p", { className: "hint" });
   const draw = () => {
-    extra.replaceChildren(...(format === "csv" ? [labeled("מפריד בין השדות", select([[",", "פסיק"], [";", "נקודה-פסיק"], ["tab", "טאב"]], separator, v => separator = v))] : []),
+    if (format === "json" || format === "xml") extra.replaceChildren(hint("כל שורות הנתונים, בלי קבוצות, סיכומים ועיצוב." + (isSeparate() ? " כל השאילתות בקובץ אחד." : "")));
+    else extra.replaceChildren(...(format === "csv" ? [labeled("מפריד בין השדות", select([[",", "פסיק"], [";", "נקודה-פסיק"], ["tab", "טאב"]], separator, v => separator = v))] : []),
       ...(format === "pdf" ? [labeled("כיוון הדף", select([["portrait", "לאורך"], ["landscape", "לרוחב"]], orientation, v => orientation = v)), hint("ייפתח חלון ההדפסה של הדפדפן. בוחרים בו \"שמירה כ-PDF\".")] : [check("שורת כותרות", x.headers), check("קבוצות, סיכומי ביניים וסיכום כללי", x.totals), format === "xlsx" ? check("כותרת הדוח, תאריך ההפקה ושם המשתמש, ומספרי דפים בהדפסה", x.heading) : null, isSeparate() ? hint(format === "xlsx" ? "כל שאילתה בגיליון נפרד." : "כל שאילתה בקובץ נפרד, בתוך קובץ ZIP אחד.") : null].filter(Boolean)));
     limit.textContent = `עד ${(format === "pdf" ? schema.printRows : schema.exportRows).toLocaleString("en")} שורות.`;
   };
   draw();
-  dialog("ייצוא הדוח", "ייצוא", [labeled("סוג הקובץ", select([["xlsx", "Excel (xlsx)"], ["csv", "CSV"], ["pdf", "PDF / הדפסה"]], format, v => { format = v; draw(); })), labeled("שם הקובץ", x.file),
+  dialog("ייצוא הדוח", "ייצוא", [labeled("סוג הקובץ", select([["xlsx", "Excel (xlsx)"], ["csv", "CSV"], ["json", "JSON"], ["xml", "XML"], ["pdf", "PDF / הדפסה"]], format, v => { format = v; draw(); })), labeled("שם הקובץ", x.file),
     labeled("אילו שורות", select([["all", "כל הדוח"], ["preview", "רק מה שמוצג על המסך"]], scope, v => scope = v)), limit, extra], () => {
     const body = { report: toServer(), values: last.values, runId: last.runId, runIds: last.parts?.map(p => p.result?.runId || null), rows: last.rows };
     guard(async () => {
@@ -1480,7 +1496,7 @@ $("open").onclick = guard(async () => {
 $("api").onclick = () => {
   if (!report.id) return dialog("הפעלה דרך API", null, [hint("קודם שומרים את הדוח. אחרי השמירה תופיע כאן הכתובת להפעלתו.")], null, "סגירה");
   const url = `${location.origin}/api/v1/reports/${report.id}/run?format=json`, other = databases.length > 1 ? "&database=" + encodeURIComponent(database) : "", params = Object.fromEntries(report.parameters.map(p => [p.name, p.default || ""]));
-  dialog("הפעלה דרך API", null, [hint("format יכול להיות json, xlsx או csv. המפתח מוגדר בשרת, תחת Api:Keys. הדוגמה היא של הגרסה השמורה."),
+  dialog("הפעלה דרך API", null, [hint("format יכול להיות json (עם קבוצות וסיכומים), rows (JSON של השורות בלבד), xml, xlsx או csv. המפתח מוגדר בשרת, תחת Api:Keys. הדוגמה היא של הגרסה השמורה."),
     el("pre", { dir: "ltr", textContent: `curl -X POST "${url}${other}" \\\n  -H "X-Api-Key: YOUR_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '${JSON.stringify({ parameters: params })}'` })], null, "סגירה");
 };
 

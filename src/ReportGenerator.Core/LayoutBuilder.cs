@@ -113,6 +113,13 @@ public static class LayoutBuilder
         return values.Sum(Convert.ToDouble);
     }
 
+    /// <summary>השורות בסדר שהדוח מבקש, לתוצאה שלא מוינה במסד.</summary>
+    public static ReportResult Sort(ReportResult result, ReportDefinition report)
+    {
+        Validate(result, report.Groups ?? [], report.Totals ?? []);
+        return result with { Rows = Sorted(result.Rows, report.Groups ?? [], report.Sorts ?? []) };
+    }
+
     private static List<object?[]> Sorted(IReadOnlyList<object?[]> rows, IReadOnlyList<GroupLevel> groups, IReadOnlyList<ReportSort> sorts)
     {
         var keys = groups.Select(g => new ReportSort(g.Field, g.Descending)).Concat(sorts).DistinctBy(s => s.Field).ToList();

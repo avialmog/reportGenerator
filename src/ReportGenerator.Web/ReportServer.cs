@@ -30,7 +30,7 @@ public static class ReportServer
         builder.Configuration["SettingsFile"] = settingsFile;
         builder.Configuration["Desktop"] = windowKey is null ? "false" : "true";
         builder.Services.AddMemoryCache(o => o.SizeLimit = 500_000); // סך השורות השמורות
-        builder.Services.AddSingleton<SqlServerDatabase>().AddSingleton<ReportStore>().AddSingleton<DictionaryStore>().AddSingleton<UserStore>().AddSingleton<TemplateStore>().AddSingleton<PdfConverter>().AddSingleton<LetterMaker>().AddSingleton<ReportRunner>().AddSingleton<ScheduleStore>().AddSingleton<Scheduler>();
+        builder.Services.AddSingleton<SqlServerDatabase>().AddSingleton<ReportStore>().AddSingleton<DictionaryStore>().AddSingleton<UserStore>().AddSingleton<TemplateStore>().AddSingleton<PdfConverter>().AddSingleton<LetterMaker>().AddSingleton<ReportRunner>().AddSingleton<ScheduleStore>().AddSingleton<Scheduler>().AddSingleton<Mailer>();
         builder.Services.AddHostedService(s => s.GetRequiredService<Scheduler>());
         builder.Services.ConfigureHttpJsonOptions(o => Json.Configure(o.SerializerOptions));
 
@@ -266,13 +266,14 @@ public static class ReportServer
         app.MapDelete("/api/reports/{id:guid}", async (Guid id, HttpContext c, ReportStore store, CancellationToken ct) => { await store.DeleteAsync(id, ct, Me(c)); return Results.NoContent(); });
 
         // ---- תזמון ----
-        app.MapGet("/api/schedules", async (HttpContext c, ScheduleStore store, Scheduler scheduler, ReportStore reports, CancellationToken ct) =>
+        app.MapGet("/api/schedules", async (HttpContext c, ScheduleStore store, Scheduler scheduler, Mailer mailer, ReportStore reports, CancellationToken ct) =>
         {
             var names = (await reports.ListAsync(ct)).ToDictionary(r => r.Id, r => r.Definition.Name);
-            return new { scheduler.Enabled, Now = Local(DateTime.UtcNow), Items = store.For(Me(c)).OrderBy(e => e.State.Due ?? DateTime.MaxValue).ThenBy(e => e.Schedule.Name).Select(e => ScheduleView(e, scheduler, names.GetValueOrDefault(e.Schedule.ReportId))) };
+            return new { scheduler.Enabled, CanMail = mailer.Enabled, Now = Local(DateTime.UtcNow), Items = store.For(Me(c)).OrderBy(e => e.State.Due ?? DateTime.MaxValue).ThenBy(e => e.Schedule.Name).Select(e => ScheduleView(e, scheduler, names.GetValueOrDefault(e.Schedule.ReportId))) };
         });
-        app.MapPost("/api/schedules", async (Schedule s, HttpContext c, ScheduleStore store, Scheduler scheduler, CancellationToken ct) =>
+        app.MapPost("/api/schedules", async (Schedule s, HttpContext c, ScheduleStore store, Scheduler scheduler, Mailer mailer, CancellationToken ct) =>
         {
+            if (s.Mail is not null && s.Enabled) mailer.Check(s.Mail);
             var report = await scheduler.PrepareAsync(s, ct); // תזמון עם טעות לא נשמר, במקום להיכשל בלילה
             return ScheduleView(store.Save(s with { Name = s.Name!.Trim() }, Me(c)), scheduler, report.Name);
         });
@@ -307,7 +308,7 @@ public static class ReportServer
         static string? Local(DateTime? utc) => utc is { } t ? DateTime.SpecifyKind(t, DateTimeKind.Utc).ToLocalTime().ToString("dd/MM/yyyy HH:mm", System.Globalization.CultureInfo.InvariantCulture) : null;
         static object ScheduleView(ScheduleEntry e, Scheduler scheduler, string? report) => new
         {
-            e.Schedule, Report = report, Text = e.Schedule.When.Describe(), Running = scheduler.IsRunning(e.Schedule.Id), Next = Local(e.State.Due), Last = Local(e.State.LastAt), e.State.Error, e.State.Note, e.State.Rows, Files = e.State.Files ?? [],
+            e.Schedule, Report = report, Text = e.Schedule.When.Describe(), Running = scheduler.IsRunning(e.Schedule.Id), Next = Local(e.State.Due), Last = Local(e.State.LastAt), e.State.Error, e.State.Note, e.State.Rows, e.State.Sent, Files = e.State.Files ?? [],
         };
 
         static ReportDefinition Prepare(SavedReport saved, string? database, IReadOnlyDictionary<string, string?>? values, out IReadOnlyDictionary<string, string?>? checkedValues)
@@ -324,14 +325,13 @@ public static class ReportServer
         static async Task<IResult> RunSaved(SavedReport saved, string? format, string? database, IReadOnlyDictionary<string, string?>? values, ReportRunner runner, CancellationToken ct)
         {
             var kind = (format ?? "json").ToLowerInvariant();
-            if (kind is not ("json" or "csv" or "xlsx")) throw new ReportException("format יכול להיות json, csv או xlsx.");
-
+            if (kind is not ("json" or "rows" or "xml" or "csv" or "xlsx")) throw new ReportException("format יכול להיות json, rows, xml, csv או xlsx.");
             var report = Prepare(saved, database, values, out var checkedValues);
             var separate = report.Combine?.Mode == CombineMode.Separate;
             var runs = separate ? await runner.RunSeparateAsync(UserAccess.Full, report, checkedValues, runner.ExportRows, null, false, ct)
                 : [(report.Name, await runner.RunAsync(UserAccess.Full, report, checkedValues, runner.ExportRows, null, false, ct))];
             // כותרות נכנסות לקובץ רק אם נקבעו בדוח, כדי לא לשנות קבצים שתוכנה אחרת כבר קוראת
-            if (kind != "json") return ExportFile(runs, kind, report.Name, new ExportOptions(SheetName: report.Name), report.Page is null ? null : ReportHeading.Of(report, runs.Min(r => r.Run.At), null));
+            if (kind != "json") return ExportFile(runs, kind == "rows" ? "json" : kind, report.Name, new ExportOptions(SheetName: report.Name), report.Page is null ? null : ReportHeading.Of(report, runs.Min(r => r.Run.At), null));
             if (separate) return Results.Ok(new { saved.Id, saved.Definition.Name, Results = runs.Select(r => new { r.Name, r.Run.Layout.Truncated, r.Run.Warnings, r.Run.Outputs, Columns = Columns(r.Run), Rows = Rows(r.Run) }) });
             var run = runs[0].Run;
             return Results.Ok(new { saved.Id, saved.Definition.Name, report.Database, run.Layout.Truncated, run.Warnings, run.Outputs, Columns = Columns(run), Rows = Rows(run) });

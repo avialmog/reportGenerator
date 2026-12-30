@@ -153,6 +153,39 @@ await Sync("סינון שורות לפי עובד", () =>
     var withProcedure = new DatabaseSchema([], [], [new("dbo", "x", [])]); Equal(0, user.Filter(withProcedure, new Dictionary<string, string>()).Procedures.Count); Equal(1, (user with { Rows = null }).Filter(withProcedure, new Dictionary<string, string>()).Procedures.Count);
 });
 
+await Sync("JSON ו-XML", () =>
+{
+    var r = new ReportResult([Out("שם לקוח", FieldKind.Text), Out("סכום", FieldKind.Decimal), Out("סכום", FieldKind.Date), Out("1<x>", FieldKind.Boolean), Out("סמוי", FieldKind.Text, new(Hidden: true))],
+        [["א \"ב\" <&>\u0001", 12.5m, new DateTime(2026, 12, 30), true, "x"], [null, null, new DateTime(2026, 12, 30, 8, 5, 0), false, "x"]], false);
+    string Write(Action<Stream> w) { var m = new MemoryStream(); w(m); return Encoding.UTF8.GetString(m.ToArray()); }
+    var json = JsonDocument.Parse(Write(m => DataExporter.Json(m, [("a", r)]))).RootElement; Equal(2, json.GetArrayLength()); Equal(12.5m, json[0].GetProperty("סכום").GetDecimal()); Equal("2026-12-30", json[0].GetProperty("סכום (2)").GetString()); Equal("2026-12-30T08:05:00", json[1].GetProperty("סכום (2)").GetString()); Equal(JsonValueKind.Null, json[1].GetProperty("שם לקוח").ValueKind); Equal(false, json[0].TryGetProperty("סמוי", out _));
+    Equal(2, JsonDocument.Parse(Write(m => DataExporter.Json(m, [("a", r), ("a", r)]))).RootElement.GetProperty("a (2)").GetArrayLength());
+    var xml = XDocument.Parse(Write(m => DataExporter.Xml(m, "דוח", [("a", r)]))).Root!; Equal("דוח", xml.Attribute("name")!.Value); Equal("א \"ב\" <&>", xml.Element("row")!.Element("שם_לקוח")!.Value); Equal("2026-12-30", xml.Element("row")!.Element("סכום_2")!.Value); Equal("true", xml.Element("row")!.Elements().Last().Value); Equal(false, xml.Elements("row").Last().Elements("שם_לקוח").Any());
+    Equal("a,b", string.Join(",", XDocument.Parse(Write(m => DataExporter.Xml(m, null, [("a", r), ("b", r)]))).Root!.Elements("query").Select(q => q.Attribute("name")!.Value)));
+});
+await Test("שליחת מייל", async () =>
+{
+    // שרת SMTP קטן שרק קולט הודעה אחת
+    using var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0); listener.Start(); var received = new StringBuilder();
+    var server = Task.Run(async () =>
+    {
+        using var c = await listener.AcceptTcpClientAsync(); using var s = c.GetStream(); using var r = new StreamReader(s); using var w = new StreamWriter(s) { AutoFlush = true, NewLine = "\r\n" };
+        await w.WriteLineAsync("220 test"); var data = false;
+        while (await r.ReadLineAsync() is { } line)
+        {
+            received.AppendLine(line);
+            if (data) { if (line == ".") { data = false; await w.WriteLineAsync("250 ok"); } continue; }
+            if (line == "DATA") data = true; await w.WriteLineAsync(line == "DATA" ? "354 go" : line == "QUIT" ? "221 bye" : "250 ok"); if (line == "QUIT") break;
+        }
+    });
+    var settings = new Dictionary<string, string?> { ["Smtp:Host"] = "127.0.0.1", ["Smtp:Port"] = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port.ToString(), ["Smtp:Ssl"] = "false", ["Smtp:From"] = "reports@example.com", ["Smtp:AllowedDomains:0"] = "example.com" };
+    var mailer = new Mailer(new ConfigurationBuilder().AddInMemoryCollection(settings).Build());
+    Equal(true, await mailer.SendAsync(new(["a@example.com", "b@example.com"], "נושא\r\nBcc: x@evil.com"), "דוח", "גוף ההודעה", "דוח.xlsx", new([1, 2, 3], "x", "application/octet-stream"), default)); await server.WaitAsync(TimeSpan.FromSeconds(10));
+    var text = received.ToString(); Contains("RCPT TO:<a@example.com>", text); Contains("RCPT TO:<b@example.com>", text); Contains("AQID", text); Equal(false, text.Contains("\nBcc:")); Contains(Convert.ToBase64String(Encoding.UTF8.GetBytes("גוף ההודעה")), text);
+    Throws("לא תקינה", () => mailer.Check(new(["a@example.com, b@example.com"]))); Throws("לא תקינה", () => mailer.Check(new(["x"]))); Throws("רק לכתובות של", () => mailer.Check(new(["a@evil.com"]))); Throws("לפחות כתובת", () => mailer.Check(new([])));
+    Throws("לא הוגדרה", () => new Mailer(new ConfigurationBuilder().Build()).Check(new(["a@example.com"])));
+});
+
 // ---- תזמון ----
 await Sync("מתי הריצה הבאה", () =>
 {

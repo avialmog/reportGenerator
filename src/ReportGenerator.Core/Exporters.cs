@@ -219,7 +219,7 @@ public static class XlsxExporter
     }
 
     /// <summary>תווי בקרה ותווים קטועים אסורים ב-XML והיו מפילים את כל הקובץ.</summary>
-    private static string Clean(string s)
+    internal static string Clean(string s)
     {
         var b = new StringBuilder(s.Length);
         for (var i = 0; i < s.Length; i++)

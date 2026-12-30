@@ -23,6 +23,12 @@ public static class ExportFiles
             case "xlsx":
                 XlsxExporter.Write(stream, runs.Count == 1 ? [(options.SheetName, runs[0].Run.Layout)] : runs.Select(r => (r.Name, r.Run.Layout)).ToList(), options, heading);
                 return new(stream.ToArray(), clean + ".xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+            case "json":
+                DataExporter.Json(stream, runs.Select(r => (r.Name, r.Run.Raw)).ToList());
+                return new(stream.ToArray(), clean + ".json", "application/json; charset=utf-8");
+            case "xml":
+                DataExporter.Xml(stream, name, runs.Select(r => (r.Name, r.Run.Raw)).ToList());
+                return new(stream.ToArray(), clean + ".xml", "application/xml; charset=utf-8");
             default: throw new ReportException("סוג הקובץ לא מוכר.");
         }
     }
