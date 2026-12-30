@@ -23,6 +23,8 @@ jobs:
     - uses: actions/setup-dotnet@v5
       with:
         dotnet-version: 10.0.x
+    - name: Install LibreOffice, for the Word to PDF test
+      run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends libreoffice-writer fonts-liberation
     - run: dotnet build -c Release
     - name: Wait for SQL Server
       run: |

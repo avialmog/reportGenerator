@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace ReportGenerator.Core;
@@ -46,6 +47,15 @@ public static partial class ParameterResolver
             if (p.Name.ToLowerInvariant() is "format" or "database") throw new ReportException($"השם {p.Name} שמור לשימוש ה-API. יש לבחור שם אחר לפרמטר.");
             // ערך ריק שהוזן במפורש נשאר ריק, כדי שאפשר יהיה לנקות ברירת מחדל
             var value = supplied is not null && supplied.TryGetValue(p.Name, out var given) ? given : p.Default;
+            if (p.Multiple)
+            {
+                var list = List(value); if (list.Count > MaxValues) throw new ReportException($"אפשר לבחור עד {MaxValues:N0} ערכים.");
+                var about = string.IsNullOrWhiteSpace(p.Label) ? p.Name : p.Label;
+                if (list.Count == 0 && p.Required) throw new ReportException($"יש לבחור לפחות ערך אחד ל-{about}.");
+                foreach (var v in list) Check(p, v, about, today ?? DateTime.Today);
+                if (!values.TryAdd(p.Name, list.Count == 0 ? null : JsonSerializer.Serialize(list, Plain))) throw new ReportException($"יש שני פרמטרים בשם {p.Name}.");
+                continue;
+            }
             if (p.Kind is FieldKind.Date or FieldKind.Month && value is not null) value = RelativeDate(value, today ?? DateTime.Today);
             if (string.IsNullOrEmpty(value)) value = null;
             var label = string.IsNullOrWhiteSpace(p.Label) ? p.Name : p.Label;
@@ -54,7 +64,7 @@ public static partial class ParameterResolver
             // ב-SQL אין הבדל בין אותיות גדולות לקטנות בשמות פרמטרים
             if (!values.TryAdd(p.Name, value)) throw new ReportException($"יש שני פרמטרים בשם {p.Name}.");
         }
-        foreach (var end in (report.Parameters ?? []).Where(p => p.RangeStart is not null))
+        foreach (var end in (report.Parameters ?? []).Where(p => p.RangeStart is not null && !p.Multiple))
         {
             var start = report.Parameters!.FirstOrDefault(p => p.Name == end.RangeStart);
             if (start is null || start.Kind != end.Kind || values[start.Name] is not { } from || values[end.Name] is not { } to) continue;
@@ -63,6 +73,22 @@ public static partial class ParameterResolver
             if (wrong) throw new ReportException($"בטווח {start.Label ?? start.Name}: ערך ההתחלה גדול מערך הסיום.");
         }
         return values;
+    }
+
+    public const int MaxValues = 1000;
+    private static readonly JsonSerializerOptions Plain = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+
+    /// <summary>הערכים של פרמטר עם בחירה מרובה. ערך שאינו מערך נחשב לערך יחיד.</summary>
+    public static IReadOnlyList<string> List(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return [];
+        if (value.TrimStart()[0] != '[') return [value];
+        try
+        {
+            using var d = JsonDocument.Parse(value);
+            return d.RootElement.EnumerateArray().Select(e => e.ValueKind == JsonValueKind.String ? e.GetString()! : e.ValueKind is JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False ? e.GetRawText() : throw new ReportException("רשימת הערכים לא תקינה.")).Where(v => v.Length > 0).Distinct().ToList();
+        }
+        catch (JsonException) { return [value]; } // טקסט רגיל שמתחיל בסוגר מרובע
     }
 
     /// <summary>המאפיינים של הפרמטר נבדקים כאן ולא רק במסך, ולכן הם תקפים גם ב-API.</summary>
@@ -99,7 +125,7 @@ public static partial class ParameterResolver
     public static ReportDefinition ApplyToFilters(ReportDefinition report, IReadOnlyDictionary<string, string?> values) => report with
     {
         Filters = (report.Filters ?? [])
-            .Select(f => f.Parameter is null || f.Operator is FilterOperator.IsEmpty or FilterOperator.IsNotEmpty ? f : f with { Value = Lookup(values, f.Parameter), ValueKind = report.Parameters!.First(p => p.Name.Equals(f.Parameter, StringComparison.OrdinalIgnoreCase)).Kind switch { FieldKind.Date => FieldKind.Date, FieldKind.Month => FieldKind.Month, _ => (FieldKind?)null } })
+            .Select(f => f.Parameter is null || f.Operator is FilterOperator.IsEmpty or FilterOperator.IsNotEmpty ? f : f with { Value = Lookup(values, f.Parameter), ValueKind = report.Parameters!.First(p => p.Name.Equals(f.Parameter, StringComparison.OrdinalIgnoreCase)).Kind switch { FieldKind.Date => FieldKind.Date, FieldKind.Month => FieldKind.Month, _ => (FieldKind?)null }, Values = report.Parameters!.First(p => p.Name.Equals(f.Parameter, StringComparison.OrdinalIgnoreCase)).Multiple ? List(Lookup(values, f.Parameter)) : null })
             .Where(f => f.Parameter is null || f.Value is not null || f.Operator is FilterOperator.IsEmpty or FilterOperator.IsNotEmpty)
             .ToList(),
     };
@@ -120,7 +146,8 @@ public static partial class ParameterResolver
             }
             if (p.Kind is null) throw new ReportException($"סוג הפרמטר {p.Name} ({p.SqlType}) לא נתמך.");
             var text = a.Mode == ArgumentMode.Null ? null : a.Parameter is null ? a.Value : Lookup(values, a.Parameter);
-            if (!string.IsNullOrEmpty(text) && a.Parameter is not null && parameters?.FirstOrDefault(q => q.Name == a.Parameter) is { } source) text = Periods.ForTarget(text, source.Kind, p.Kind.Value);
+            if (!string.IsNullOrEmpty(text) && a.Parameter is not null && parameters?.FirstOrDefault(q => q.Name == a.Parameter) is { Multiple: true }) text = string.Join(",", List(text)); // פרוצדורה מקבלת רשימה מופרדת בפסיקים
+            else if (!string.IsNullOrEmpty(text) && a.Parameter is not null && parameters?.FirstOrDefault(q => q.Name == a.Parameter) is { } source) text = Periods.ForTarget(text, source.Kind, p.Kind.Value);
             // ערך ריק בטקסט הוא מחרוזת ריקה; בכל סוג אחר, או כשפרמטר הדוח ריק, נשלח NULL
             if (text is null || (text.Length == 0 && p.Kind != FieldKind.Text)) bound.Add(new BoundArgument(p, null));
             else bound.Add(new BoundArgument(p, ValueParser.Parse(text, p.Kind.Value, p.SqlType, p.Name)));

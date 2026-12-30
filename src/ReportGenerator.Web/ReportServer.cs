@@ -10,6 +10,7 @@ using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.Extensions.FileProviders;
 using ReportGenerator.Core;
+using ReportGenerator.Core.Letters;
 
 namespace ReportGenerator.Web;
 
@@ -29,7 +30,7 @@ public static class ReportServer
         builder.Configuration["SettingsFile"] = settingsFile;
         builder.Configuration["Desktop"] = windowKey is null ? "false" : "true";
         builder.Services.AddMemoryCache(o => o.SizeLimit = 500_000); // סך השורות השמורות
-        builder.Services.AddSingleton<SqlServerDatabase>().AddSingleton<ReportStore>().AddSingleton<DictionaryStore>().AddSingleton<UserStore>().AddSingleton<ReportRunner>();
+        builder.Services.AddSingleton<SqlServerDatabase>().AddSingleton<ReportStore>().AddSingleton<DictionaryStore>().AddSingleton<UserStore>().AddSingleton<TemplateStore>().AddSingleton<PdfConverter>().AddSingleton<LetterMaker>().AddSingleton<ReportRunner>();
         builder.Services.ConfigureHttpJsonOptions(o => Json.Configure(o.SerializerOptions));
 
         builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme).AddCookie(o =>
@@ -202,6 +203,26 @@ public static class ReportServer
             return ExportFile(run.Layout, r.Format, r.FileName ?? r.Report.Name, new ExportOptions(r.Headers, r.Totals, Separator(r.Separator), r.Report.Name));
         });
 
+        // ---- מכתבים וטפסים ----
+        app.MapGet("/api/templates", (TemplateStore store, PdfConverter converter) => new { Templates = store.List(), CanConvert = converter.Available });
+        app.MapPost("/api/templates", async (string? name, Guid? replace, HttpContext c, TemplateStore store, CancellationToken ct) =>
+        {
+            // הסוג הזה מונע מאתר אחר לשלוח לכאן קובץ מהדפדפן של המשתמש
+            if (c.Request.ContentType != "application/octet-stream") return Results.StatusCode(415);
+            var m = new MemoryStream(); await c.Request.Body.CopyToAsync(m, ct);
+            return Results.Ok(store.Save(name, m.ToArray(), Me(c), replace));
+        }).WithMetadata(new Microsoft.AspNetCore.Mvc.RequestSizeLimitAttribute(25_000_000));
+        app.MapPost("/api/templates/build", (BuildTemplateRequest r, HttpContext c, TemplateStore store) => store.Save(r.Name, WordBuilder.Build(r.Draft), Me(c)));
+        app.MapGet("/api/templates/{id:guid}/file", (Guid id, TemplateStore store) => { var t = store.Get(id); return Results.File(store.Read(t), "application/octet-stream", $"{t.Name}.{t.Kind.ToString().ToLowerInvariant()}"); });
+        app.MapDelete("/api/templates/{id:guid}", (Guid id, HttpContext c, TemplateStore store) => { store.Delete(id, Me(c)); return Results.NoContent(); });
+        app.MapPost("/api/letters", async (LettersRequest r, HttpContext c, ReportRunner runner, LetterMaker maker, CancellationToken ct) =>
+        {
+            var settings = r.Report.Letter ?? throw new ReportException("לא נבחרה תבנית.");
+            var run = await runner.RunAsync(Me(c), r.Report, r.Values, runner.ExportRows, r.RunId, cachedOnly: r.Report.Procedure is not null, ct);
+            var file = await maker.CreateAsync(run.Raw, settings, r.FirstOnly, ct);
+            return Results.File(file.Content, file.ContentType, file.Name);
+        });
+
         app.MapGet("/api/dictionary", async (string? database, HttpContext c, DictionaryStore store, SqlServerDatabase db, CancellationToken ct) =>
         {
             var words = await store.GetAsync(ct);
@@ -233,24 +254,38 @@ public static class ReportServer
         {
             var saved = await store.GetAsync(id, ct);
             if (saved.Definition.Procedure is not null) return Results.Json(new { error = "דוח שמריץ פרוצדורה מופעל רק ב-POST." }, statusCode: 405);
-            return await RunSaved(saved, format, database, request.Query.Where(q => q.Key.ToLowerInvariant() is not ("format" or "database")).ToDictionary(q => q.Key, q => (string?)q.Value.ToString()), runner, ct);
+            return await RunSaved(saved, format, database, request.Query.Where(q => q.Key.ToLowerInvariant() is not ("format" or "database")).ToDictionary(q => q.Key, q => q.Value.Count > 1 ? JsonSerializer.Serialize(q.Value.ToArray()) : (string?)q.Value.ToString()), runner, ct);
+        });
+        app.MapPost("/api/v1/reports/{id:guid}/letters", async (Guid id, string? database, ApiRunRequest? body, ReportStore store, ReportRunner runner, LetterMaker maker, CancellationToken ct) =>
+        {
+            var saved = await store.GetAsync(id, ct); var settings = saved.Definition.Letter ?? throw new ReportException("לדוח הזה לא הוגדרו מכתבים.");
+            var report = Prepare(saved, database, body?.Values(), out var values);
+            var file = await maker.CreateAsync((await runner.RunAsync(UserAccess.Full, report, values, runner.ExportRows, null, false, ct)).Raw, settings, false, ct);
+            return Results.File(file.Content, file.ContentType, file.Name);
         });
         app.MapPost("/api/v1/reports/{id:guid}/run", async (Guid id, string? format, string? database, ApiRunRequest? body, ReportStore store, ReportRunner runner, CancellationToken ct) =>
-            await RunSaved(await store.GetAsync(id, ct), format, database, body?.Parameters, runner, ct));
+            await RunSaved(await store.GetAsync(id, ct), format, database, body?.Values(), runner, ct));
 
         return app;
 
-        static async Task<IResult> RunSaved(SavedReport saved, string? format, string? database, IReadOnlyDictionary<string, string?>? values, ReportRunner runner, CancellationToken ct)
+        static ReportDefinition Prepare(SavedReport saved, string? database, IReadOnlyDictionary<string, string?>? values, out IReadOnlyDictionary<string, string?>? checkedValues)
         {
             var known = (saved.Definition.Parameters ?? []).Select(p => p.Name).ToHashSet();
             // פרמטר עם שגיאת כתיב היה מתעלם מהסינון ומחזיר יותר מדי נתונים
             if (values?.Keys.FirstOrDefault(k => !known.Contains(k)) is { } unknown) throw new ReportException($"לדוח אין פרמטר בשם {unknown}.");
+            checkedValues = values;
+            // אותו דוח יכול לרוץ על מסד אחר מזה שנשמר בו
+            var report = string.IsNullOrWhiteSpace(database) ? saved.Definition : saved.Definition with { Database = database };
+            return report;
+        }
+
+        static async Task<IResult> RunSaved(SavedReport saved, string? format, string? database, IReadOnlyDictionary<string, string?>? values, ReportRunner runner, CancellationToken ct)
+        {
             var kind = (format ?? "json").ToLowerInvariant();
             if (kind is not ("json" or "csv" or "xlsx")) throw new ReportException("format יכול להיות json, csv או xlsx.");
 
-            // אותו דוח יכול לרוץ על מסד אחר מזה שנשמר בו
-            var report = string.IsNullOrWhiteSpace(database) ? saved.Definition : saved.Definition with { Database = database };
-            var run = await runner.RunAsync(UserAccess.Full, report, values, runner.ExportRows, null, false, ct);
+            var report = Prepare(saved, database, values, out var checkedValues);
+            var run = await runner.RunAsync(UserAccess.Full, report, checkedValues, runner.ExportRows, null, false, ct);
             if (kind != "json") return ExportFile(run.Layout, kind, saved.Definition.Name, new ExportOptions(SheetName: saved.Definition.Name));
             return Results.Ok(new
             {
@@ -262,8 +297,8 @@ public static class ReportServer
 
         static object Describe(SavedReport r) => new
         {
-            r.Id, r.Definition.Name, r.Definition.Database, r.SavedAt, Method = r.Definition.Procedure is null ? "GET, POST" : "POST",
-            Parameters = (r.Definition.Parameters ?? []).Select(p => new { p.Name, p.Label, p.Category, p.Hint, p.Kind, p.Default, p.Required, p.Min, p.Max, p.MaxLength, p.Choice?.Options }),
+            r.Id, r.Definition.Name, r.Definition.Database, r.SavedAt, Method = r.Definition.Procedure is null ? "GET, POST" : "POST", Letters = r.Definition.Letter is not null,
+            Parameters = (r.Definition.Parameters ?? []).Select(p => new { p.Name, p.Label, p.Category, p.Hint, p.Kind, p.Default, p.Required, p.Min, p.Max, p.MaxLength, p.Multiple, p.Choice?.Options }),
         };
 
         static object View(RunOutcome run, int limit)
@@ -316,7 +351,14 @@ public sealed record ChoicesRequest(ReportDefinition Report, string Parameter);
 public sealed record RunRequest(ReportDefinition Report, Dictionary<string, string?>? Values = null, string? RunId = null, bool CachedOnly = false, bool ForPrint = false);
 public sealed record ExportRequest(ReportDefinition Report, string Format, Dictionary<string, string?>? Values = null, string? RunId = null,
     string? FileName = null, bool Headers = true, bool Totals = true, bool PreviewOnly = false, string? Separator = null);
-public sealed record ApiRunRequest(Dictionary<string, string?>? Parameters = null);
+public sealed record BuildTemplateRequest(string? Name, LetterDraft Draft);
+public sealed record LettersRequest(ReportDefinition Report, Dictionary<string, string?>? Values = null, string? RunId = null, bool FirstOnly = false);
+
+/// <summary>ערך יכול להיות טקסט, מספר, או מערך כשמותר לבחור כמה ערכים.</summary>
+public sealed record ApiRunRequest(Dictionary<string, JsonElement>? Parameters = null)
+{
+    public Dictionary<string, string?>? Values() => Parameters?.ToDictionary(p => p.Key, p => p.Value.ValueKind switch { JsonValueKind.Null => null, JsonValueKind.String => p.Value.GetString(), _ => p.Value.GetRawText() });
+}
 
 public static class Json
 {

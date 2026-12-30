@@ -97,13 +97,14 @@ public static class SqlBuilder
 
         var alias = new Dictionary<string, string> { [plan.Root] = "t0" };
         foreach (var s in plan.Steps) alias[s.Right] = "t" + alias.Count;
-        var where = (report.Filters ?? []).Select(f => EditableCondition(f, schema.GetColumn(f.Table, f.Column), $"{alias[f.Table]}.{Quote(f.Column)}", report.Parameters?.FirstOrDefault(p => p.Name == f.Parameter)?.Kind)).ToList();
+        var where = (report.Filters ?? []).Select(f => EditableCondition(f, schema.GetColumn(f.Table, f.Column), $"{alias[f.Table]}.{Quote(f.Column)}", report.Parameters?.FirstOrDefault(p => p.Name == f.Parameter))).ToList();
         if (where.Count > 0) lines.Insert(1 + names.Count + 1 + plan.Steps.Count, "WHERE " + string.Join("\n  AND ", where));
         return (string.Join("\n", lines), names);
     }
 
-    private static string EditableCondition(ReportFilter f, Column c, string reference, FieldKind? parameterKind)
+    private static string EditableCondition(ReportFilter f, Column c, string reference, ReportParameter? parameter)
     {
+        var parameterKind = parameter?.Kind;
         if (f.Operator is FilterOperator.IsEmpty or FilterOperator.IsNotEmpty) return Condition(f, c, reference, new() { ["@limit"] = 0 });
         if (f.Parameter is null)
         {
@@ -123,6 +124,11 @@ public static class SqlBuilder
         }
 
         var p = "@" + f.Parameter;
+        if (parameter?.Multiple == true)
+        {
+            if (parameterKind is FieldKind.Date or FieldKind.Month || c.Kind == FieldKind.Date || f.Operator is not (FilterOperator.Equal or FilterOperator.NotEqual)) throw new ReportException($"את הסינון לפי {f.Column}, עם כמה תאריכים, אי אפשר להעביר לעריכה ידנית.");
+            return $"({p} IS NULL OR {reference} {(f.Operator == FilterOperator.NotEqual ? "NOT " : "")}IN (SELECT value FROM OPENJSON({p})))";
+        }
         var month = parameterKind == FieldKind.Month;
         if (c.Kind == FieldKind.Date && month) return $"({p} IS NULL OR {Periods.Condition(reference, f.Operator, p, $"DATEADD(month, 1, {p})", true)})";
         if (parameterKind is FieldKind.Date or FieldKind.Month && c.Kind is FieldKind.Integer or FieldKind.Decimal or FieldKind.Text)
@@ -242,6 +248,16 @@ public static class SqlBuilder
                 : $"{reference} IS {(empty ? "" : "NOT ")}NULL";
         }
         if (string.IsNullOrEmpty(f.Value)) throw new ReportException($"חסר ערך בסינון לפי {f.Column}.");
+
+        if (f.Values is { Count: > 0 } many)
+        {
+            if (f.Operator is not (FilterOperator.Equal or FilterOperator.NotEqual)) throw new ReportException($"בסינון לפי {f.Column}, פרמטר עם כמה ערכים מתאים רק ל\"שווה\" או ל\"שונה\".");
+            var not = f.Operator == FilterOperator.NotEqual;
+            // בתאריכים ובחודשים כל ערך הוא תקופה, ולכן התנאי נכתב לכל ערך בנפרד
+            if (c.Kind == FieldKind.Date || f.ValueKind is not null) return "(" + string.Join(not ? " AND " : " OR ", many.Select(v => Condition(f with { Value = v, Values = null }, c, reference, parameters))) + ")";
+            var names = many.Select(v => { var n = "@p" + (parameters.Count - 1); parameters[n] = ValueParser.Parse(v, c.Kind, c.SqlType, f.Column); return n; }).ToList();
+            return $"{reference} {(not ? "NOT " : "")}IN ({string.Join(", ", names)})";
+        }
 
         string Next(object v) { var n = "@p" + parameters.Keys.Count(k => k != "@limit"); parameters[n] = v; return n; }
         if (PeriodCondition(f, c, reference, Next) is { } period) return period;

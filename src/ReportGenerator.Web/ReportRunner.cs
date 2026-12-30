@@ -5,7 +5,7 @@ using ReportGenerator.Core;
 namespace ReportGenerator.Web;
 
 public sealed record RunOutcome(string RunId, ReportLayout Layout, string? Sql, IReadOnlyList<string> Warnings, IReadOnlyDictionary<string, object?> Outputs,
-    IReadOnlyList<OutputColumn> SourceColumns);
+    IReadOnlyList<OutputColumn> SourceColumns, ReportResult Raw);
 
 public sealed class StaleResultException() : Exception("הדוח השתנה או שהתוצאה כבר לא שמורה. יש להריץ אותו שוב.");
 
@@ -45,8 +45,9 @@ public sealed class ReportRunner(SqlServerDatabase database, IConfiguration conf
                     outcome.MoreResultSets ? ["הפרוצדורה החזירה כמה טבלאות תוצאה. מוצגת הראשונה."] : []);
                 runId = Store(cached);
             }
-            var layout = LayoutBuilder.Build(cached.Raw.MatchByName(report.Fields), report, sortRows: true);
-            return new RunOutcome(runId!, layout, null, cached.Warnings, cached.Outputs, cached.Raw.Columns);
+            var matched = cached.Raw.MatchByName(report.Fields);
+            var layout = LayoutBuilder.Build(matched, report, sortRows: true);
+            return new RunOutcome(runId!, layout, null, cached.Warnings, cached.Outputs, cached.Raw.Columns, matched);
         }
 
         if (report.Sql is not null)
@@ -61,8 +62,9 @@ public sealed class ReportRunner(SqlServerDatabase database, IConfiguration conf
                 cached = new CachedRun(signature, await database.QueryTextAsync(name, report.Sql, parameters, limit, ct), new Dictionary<string, object?>(), []);
                 runId = Store(cached);
             }
-            var layout = LayoutBuilder.Build(cached.Raw.MatchByName(report.Fields), report, sortRows: true);
-            return new RunOutcome(runId!, layout, report.Sql, cached.Warnings, cached.Outputs, cached.Raw.Columns);
+            var matched = cached.Raw.MatchByName(report.Fields);
+            var layout = LayoutBuilder.Build(matched, report, sortRows: true);
+            return new RunOutcome(runId!, layout, report.Sql, cached.Warnings, cached.Outputs, cached.Raw.Columns, matched);
         }
 
         var filtered = ParameterResolver.ApplyToFilters(report, resolved);
@@ -77,7 +79,7 @@ public sealed class ReportRunner(SqlServerDatabase database, IConfiguration conf
         }
         // הכותרות והעיצוב נלקחים מההגדרה הנוכחית ולא מההרצה השמורה
         var raw = cached.Raw with { Columns = query.Columns };
-        return new RunOutcome(runId!, LayoutBuilder.Build(raw, report, sortRows: false), query.Sql, cached.Warnings, cached.Outputs, query.Columns);
+        return new RunOutcome(runId!, LayoutBuilder.Build(raw, report, sortRows: false), query.Sql, cached.Warnings, cached.Outputs, query.Columns, raw);
     }
 
     public int ConfirmRows => config.GetValue("Reports:ConfirmRows", 30_000);
@@ -168,6 +170,7 @@ public sealed class ReportRunner(SqlServerDatabase database, IConfiguration conf
         {
             var p = report.Parameters?.FirstOrDefault(x => x.Name.Equals(used, StringComparison.OrdinalIgnoreCase))
                 ?? throw new ReportException($"הפרמטר @{used} מופיע בשאילתה ולא מוגדר בדוח. יש להוסיף אותו בלשונית הפרמטרים, או ללחוץ על הרצה והוא יתווסף לבד.");
+            if (p.Multiple) return new QueryParameter(p.Name, values[p.Name], "nvarchar"); // בשאילתה: IN (SELECT value FROM OPENJSON(@x))
             var type = QueryParameter.TypeOf(p.Kind);
             return new QueryParameter(p.Name, values[p.Name] is { } v ? ValueParser.Parse(v, p.Kind, type, p.Label ?? p.Name) : null, type);
         }).ToList();

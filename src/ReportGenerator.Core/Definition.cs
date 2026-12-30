@@ -29,14 +29,15 @@ public sealed record LinkChoice(string Left, string Right, string? ForeignKey = 
     IReadOnlyList<ColumnPair>? Columns = null, JoinType Type = JoinType.Left);
 
 /// <summary>ValueKind קובע שהערך הוא תאריך או חודש, גם כשהשדה עצמו מספרי. כשהערך מגיע מפרמטר, הסוג נלקח ממנו.</summary>
-public sealed record ReportFilter(string Table, string Column, FilterOperator Operator, string? Value = null, string? Parameter = null, FieldKind? ValueKind = null);
+public sealed record ReportFilter(string Table, string Column, FilterOperator Operator, string? Value = null, string? Parameter = null, FieldKind? ValueKind = null, IReadOnlyList<string>? Values = null);
 
 /// <summary>
 /// פרמטר של הדוח: ערך שמתבקש בכל הרצה, ומשמש בסינון או כארגומנט של פרוצדורה.
+/// Multiple: אפשר לבחור כמה ערכים, והם נשלחים כמערך JSON, למשל ["1","2"].
 /// RangeStart נמצא בפרמטר ה"עד" של טווח, והוא שם הפרמטר ה"מ" שלו.
 /// </summary>
 public sealed record ReportParameter(string Name, string? Label = null, FieldKind Kind = FieldKind.Text, string? Default = null, bool Required = false,
-    string? Category = null, string? Hint = null, string? Min = null, string? Max = null, int? MaxLength = null, ParameterChoice? Choice = null, string? RangeStart = null);
+    string? Category = null, string? Hint = null, string? Min = null, string? Max = null, int? MaxLength = null, ParameterChoice? Choice = null, string? RangeStart = null, bool Multiple = false);
 
 public sealed record ChoiceOption(string Value, string? Label = null);
 
@@ -44,6 +45,14 @@ public sealed record ChoiceOption(string Value, string? Label = null);
 /// בחירה מרשימה במקום הקלדה. Options: רשימה קבועה, ורק ערך ממנה מתקבל. Table: ערכים מטבלה. Sql: שאילתה שהעמודה הראשונה בה היא הערך והשנייה, אם יש, התיאור.
 /// </summary>
 public sealed record ParameterChoice(IReadOnlyList<ChoiceOption>? Options = null, string? Table = null, string? ValueColumn = null, string? LabelColumn = null, string? Sql = null);
+
+public enum LetterOutput { Docx, Pdf }
+
+/// <summary>
+/// הגדרת המכתבים של הדוח. By הוא מיקום השדה שלפיו מחלקים למכתבים, 1- הוא מכתב לכל שורה, ו-null הוא מכתב אחד לכל הדוח.
+/// Mapping מחבר שדה בתבנית לשדה בדוח; ערך ריק משאיר אותו ריק. Combine: כל המכתבים בקובץ אחד.
+/// </summary>
+public sealed record LetterSettings(Guid TemplateId, int? By = null, IReadOnlyDictionary<string, string>? Mapping = null, LetterOutput Output = LetterOutput.Pdf, bool Combine = true, string? FileName = null);
 
 public enum ArgumentMode { Value, Null, Omit }
 
@@ -79,4 +88,5 @@ public sealed record ReportDefinition(
     IReadOnlyList<GroupLevel>? Groups = null,
     IReadOnlyList<BandItem>? Totals = null,
     string? Database = null,
-    string? Sql = null);
+    string? Sql = null,
+    LetterSettings? Letter = null);

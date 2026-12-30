@@ -9,6 +9,7 @@ using System.Xml.Linq;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Configuration;
 using ReportGenerator.Core;
+using ReportGenerator.Core.Letters;
 using ReportGenerator.Web;
 
 var failed = 0; var passed = 0;
@@ -144,6 +145,54 @@ await Sync("נוסחאות", () =>
     Contains("LEFT JOIN [dbo].[OrderLines]", sql); Contains("GROUP BY t0.[Name]\nORDER BY [c1] DESC", sql);
     Throws("כבר יש סיכום", () => Build(new(null, [new("", "x", Aggregate: Aggregate.Sum, Formula: $"SUM({m})")])));
     Throws("לא קיים", () => Build(new(null, [new("", "x", Formula: "[dbo.Customers.Nope]")])));
+});
+
+// ---- כמה ערכים, מכתבים וטפסים ----
+await Sync("פרמטר עם כמה ערכים", () =>
+{
+    ReportDefinition R(FieldKind kind, string column, FilterOperator op = FilterOperator.Equal) => new(null, [F("Orders", "OrderId")], Filters: [new("dbo.Orders", column, op, Parameter: "x")], Parameters: [new("x", null, kind, Multiple: true)]);
+    ReportQuery Run(ReportDefinition r, string? v) => Build(ParameterResolver.ApplyToFilters(r, ParameterResolver.Resolve(r, new Dictionary<string, string?> { ["x"] = v })));
+    var q = Run(R(FieldKind.Integer, "CustomerId"), "[\"1\",2,\"1\"]"); Contains("WHERE t0.[CustomerId] IN (@p0, @p1)", q.Sql); Equal(2L, (long)q.Parameters["@p1"]);
+    Contains("NOT IN (@p0)", Run(R(FieldKind.Integer, "CustomerId", FilterOperator.NotEqual), "7").Sql); if (Run(R(FieldKind.Integer, "CustomerId"), "[]").Sql.Contains("WHERE")) throw new Exception("רשימה ריקה לא מסננת");
+    Contains("((t0.[OrderDate] >= @p0 AND t0.[OrderDate] < @p1) OR (t0.[OrderDate] >= @p2 AND t0.[OrderDate] < @p3))", Run(R(FieldKind.Month, "OrderDate"), "[\"2026-10\",\"2026-12\"]").Sql);
+    Throws("מספר שלם", () => Run(R(FieldKind.Integer, "CustomerId"), "[\"1\",\"x\"]")); Throws("מתאים רק", () => Run(R(FieldKind.Integer, "CustomerId", FilterOperator.Greater), "[1]"));
+    var r = R(FieldKind.Integer, "CustomerId"); Contains("(@x IS NULL OR t0.[CustomerId] IN (SELECT value FROM OPENJSON(@x)))", SqlBuilder.BuildEditable(schema, r, JoinPlanner.Plan(schema, r)).Sql);
+});
+var mail = new ReportResult([Out("לקוח", FieldKind.Text), Out("הזמנה", FieldKind.Integer), Out("סכום", FieldKind.Decimal)], [["אורן & <בניו>", 1, 10.5m], ["אורן & <בניו>", 2, 20m], ["Galim", 3, 5m]], false);
+await Sync("מכתבי Word ומיזוג", () =>
+{
+    var file = WordBuilder.Build(new("כותרת {{מספר מכתב}}", "לכבוד {{לקוח}}", ["הזמנה", "סכום"], ["סכום"], "סיום {{שונה}}"));
+    var word = new WordTemplate(file); Equal("מספר מכתב,לקוח,שורה:הזמנה,שורה:סכום,סכום:סכום,שונה", string.Join(",", word.Fields()));
+    var data = new LetterData(mail, new Dictionary<string, string> { ["שונה"] = "ספירה:הזמנה" }, DateTime.Today); Equal(0, data.Missing(word.Fields()).Count); Equal("שונה", new LetterData(mail, null, DateTime.Today).Missing(word.Fields()).Single());
+    var letters = LetterData.Letters(mail, 0); Equal(2, letters.Count); Equal(3, LetterData.Letters(mail, -1).Count); Equal(1, LetterData.Letters(mail, null).Count);
+    string Text(byte[] d) { using var z = new ZipArchive(new MemoryStream(d)); using var s = z.GetEntry("word/document.xml")!.Open(); return string.Join("|", XDocument.Load(s).Descendants().Where(e => e.Name.LocalName == "t").Select(e => e.Value)); }
+    Equal("כותרת 1|לכבוד אורן & <בניו>|הזמנה|סכום|1|10.50|2|20.00|סה״כ|30.50||סיום 2", Text(word.Create(data, letters[0])));
+    var all = Text(word.Combine(data, letters)); Contains("סיום 2|כותרת 2|לכבוד Galim|הזמנה|סכום|3|5.00|סה״כ|5.00", all);
+    Throws("docx", () => new WordTemplate("nope"u8.ToArray()));
+});
+await Sync("סדר האותיות ב-PDF", () => { foreach (var (a, b) in new[] { ("שלום abc 123 (x)", "abc 123 (x) םולש"), ("סכום 1,234.50 ₪", "₪ 1,234.50 םוכס"), ("(סניף 5)", "(5 ףינס)"), ("30/12/2026", "30/12/2026"), ("abc", "abc") }) Equal(b, Bidi.Visual(a)); });
+await Sync("טופס PDF: מילוי, חיבור וקריאה חוזרת", () =>
+{
+    // טופס קטן עם שדה טקסט ותיבת סימון, ועם טבלת הפניות שגויה בכוונה
+    var pdf = Encoding.Latin1.GetBytes("""
+        %PDF-1.4
+        1 0 obj <</Type/Catalog/Pages 2 0 R/AcroForm<</Fields[4 0 R 5 0 R]/DA(/Helv 0 Tf 0 g)>>>> endobj
+        2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 300 200]>> endobj
+        3 0 obj <</Type/Page/Parent 2 0 R/Annots[4 0 R 5 0 R]>> endobj
+        4 0 obj <</Type/Annot/Subtype/Widget/FT/Tx/T(name)/Rect[10 100 200 120]/P 3 0 R>> endobj
+        5 0 obj <</Type/Annot/Subtype/Widget/FT/Btn/T(ok)/Rect[10 50 30 70]/P 3 0 R>> endobj
+        trailer <</Root 1 0 R>>
+        startxref
+        99999
+        %%EOF
+        """);
+    var form = new PdfForm(pdf); Equal("name:Text,ok:Check", string.Join(",", form.Fields().Select(f => $"{f.Name}:{f.Kind}")));
+    Throws("אינו קובץ PDF", () => new PdfForm("x"u8.ToArray()));
+    var path = new[] { "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Fonts), "arial.ttf") }.FirstOrDefault(File.Exists); if (path is null) return;
+    var data = new LetterData(mail, new Dictionary<string, string> { ["name"] = "לקוח", ["ok"] = "" }, DateTime.Today); var writer = new PdfWriter(); var font = new FormFont(new TrueTypeFont(File.ReadAllBytes(path)), writer);
+    foreach (var l in LetterData.Letters(mail, 0)) form.Fill(writer, font, n => data.Raw(n, l, 0, out _), n => data.Text(n, l)); font.Finish();
+    var m = new MemoryStream(); writer.Write(m); var again = new PdfFile(m.ToArray()); Equal(2, again.Pages().Count); if (m.Length > 200_000) throw new Exception("הגופן לא צומצם");
+    Throws("אין שדות", () => new PdfForm(m.ToArray())); var merged = new PdfWriter(); merged.AddPages(again); merged.AddPages(again); Equal(4, merged.PageCount);
 });
 
 // ---- שאילתה ערוכה ----
@@ -397,6 +446,15 @@ await Sync("חיבורים של תוכנת Windows", () =>
     finally { Directory.Delete(folder, true); }
 });
 
+await Test("המרה ל-PDF עם LibreOffice", async () =>
+{
+    var converter = new PdfConverter(new ConfigurationBuilder().AddInMemoryCollection().Build(), Microsoft.Extensions.Logging.Abstractions.NullLogger<PdfConverter>.Instance);
+    if (!converter.Available) { Console.WriteLine("בדיקת ההמרה דולגה: LibreOffice לא מותקן."); return; }
+    var word = new WordTemplate(WordBuilder.Build(new(null, "שלום {{לקוח}}", ["סכום"], null, null))); var data = new LetterData(mail, null, DateTime.Today);
+    var files = await converter.ConvertAsync(LetterData.Letters(mail, 0).Select(l => word.Create(data, l)).ToList(), default); Equal(2, files.Count);
+    var writer = new PdfWriter(); foreach (var f in files) writer.AddPages(new PdfFile(f)); var m = new MemoryStream(); writer.Write(m); Equal(2, new PdfFile(m.ToArray()).Pages().Count);
+});
+
 // ---- מול SQL Server אמיתי ----
 if (Environment.GetEnvironmentVariable("REPORT_TEST_CONNECTION") is { Length: > 0 } connection)
 {
@@ -437,6 +495,13 @@ if (Environment.GetEnvironmentVariable("REPORT_TEST_CONNECTION") is { Length: > 
         var r = await Query(new(null, [F("Orders", "OrderId"), .. fields, F("OrderLines", "Quantity", Aggregate.Sum)], Sorts: [new(0)], Filters: [new("dbo.Orders", "OrderId", FilterOperator.Equal, "104")]));
         object? At(string n) => r.Rows[0][r.Columns.ToList().FindIndex(c => c.Header == n)];
         Equal(1, r.Rows.Count); Equal("שלישי", (string)At("weekday")!); Equal(4, Convert.ToInt32(At("quarter"))); Equal(new DateTime(2026, 12, 31), (DateTime)At("monthEnd")!); Equal("נג", (string)At("left")!);
+    });
+    await Test("כמה ערכים על SQL Server", async () =>
+    {
+        var r = new ReportDefinition(null, [F("Orders", "OrderId")], Filters: [new("dbo.Orders", "CustomerId", FilterOperator.Equal, Parameter: "x")], Parameters: [new("x", null, FieldKind.Integer, Multiple: true)]);
+        Equal(3, (await Query(ParameterResolver.ApplyToFilters(r, ParameterResolver.Resolve(r, new Dictionary<string, string?> { ["x"] = "[1,3]" })))).Rows.Count);
+        var (sql, _) = SqlBuilder.BuildEditable(real, r, JoinPlanner.Plan(real, r)); QueryParameter[] p = [new("x", "[\"1\",\"3\"]", "nvarchar")];
+        Equal(null, await database.DescribeAsync(null, sql, p, default)); Equal(3, (await database.QueryTextAsync(null, sql, p, 100, default)).Rows.Count);
     });
     await Test("שדות מחושבים על SQL Server", async () =>
     {
