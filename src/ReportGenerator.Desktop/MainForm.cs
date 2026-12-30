@@ -19,6 +19,8 @@ internal sealed class MainForm : Form
     private readonly TaskCompletionSource _ready = new();
     private WebApplication? _server;
     private bool _closing;
+    private string ServerFile => Path.Combine(_folder, "server.txt");
+    private string _remote = "";
 
     /// <summary>מסתיים כשהממשק נטען, או נכשל עם השגיאה.</summary>
     public Task Ready => _ready.Task;
@@ -38,7 +40,7 @@ internal sealed class MainForm : Form
         menu.Items.Add(Menu("קובץ", Item("דוח חדש", "Ctrl+Alt+N", () => Click("new")), Item("פתיחה והעלאה…", "Ctrl+O", () => Click("open")), Item("שמירה", "Ctrl+S", () => Click("save")),
             new ToolStripSeparator(), Item("ייצוא…", "Ctrl+E", () => Click("export")), new ToolStripSeparator(), Item("יציאה", "Alt+F4", Close)));
         menu.Items.Add(Menu("דוח", Item("הרצה", "F5", () => Click("run")), Item("קריאה מחדש של מבנה המסד", null, () => Click("refresh"))));
-        menu.Items.Add(Menu("חיבורים", Item("מסדי נתונים…", null, EditConnections)));
+        menu.Items.Add(Menu("חיבורים", Item("מסדי נתונים…", null, EditConnections), Item("שרת משותף…", null, EditServer)));
         menu.Items.Add(Menu("עזרה", Item("פתיחת תיקיית הדוחות", null, OpenReportsFolder), Item("אודות", null, () => MessageBox.Show(this, $"{Program.Title}\n{Application.ProductVersion.Split('+')[0]}", Program.Title))));
         Controls.Add(_view);
         Controls.Add(menu);
@@ -50,29 +52,18 @@ internal sealed class MainForm : Form
         base.OnLoad(e);
         try
         {
-            _server = ReportServer.Build(new WebApplicationOptions { ContentRootPath = _folder, ApplicationName = typeof(ReportServer).Assembly.GetName().Name }, _key);
-            var problems = _connections.Apply(_server.Configuration, []);
-            _server.Urls.Clear();
-            _server.Urls.Add("http://127.0.0.1:0"); // פורט פנוי כלשהו, רק במחשב הזה
-            await _server.StartAsync();
+            // בשרת משותף אין שרת פנימי, והתוכנה היא חלון אל הכתובת שלו
+            if (_interactive && File.Exists(ServerFile) && File.ReadAllText(ServerFile).Trim() is { Length: > 0 } remote && ServerForm.IsValid(remote)) _remote = remote;
+            if (_remote.Length == 0) await StartLocalServer();
 
             var environment = await CoreWebView2Environment.CreateAsync(null, Path.Combine(_folder, "WebView2"));
             await _view.EnsureCoreWebView2Async(environment);
-            var core = _view.CoreWebView2;
-            core.Settings.AreDevToolsEnabled = false;
-            core.Settings.IsStatusBarEnabled = false;
-            core.Settings.AreBrowserAcceleratorKeysEnabled = false; // F5 מריץ את הדוח ולא טוען מחדש את הדף
-            core.DownloadStarting += ChooseFile;
-            core.DocumentTitleChanged += (_, _) => Text = core.DocumentTitle;
-            core.NavigationCompleted += (_, n) =>
-            {
-                if (n.IsSuccess) _ready.TrySetResult(); else _ready.TrySetException(new InvalidOperationException($"הממשק לא נטען ({n.WebErrorStatus})."));
-            };
-            core.Navigate($"{_server.Urls.First()}/?window={_key}");
+            SetUp(_view.CoreWebView2);
+            _view.CoreWebView2.Navigate(_remote.Length > 0 ? _remote : $"{_server!.Urls.First()}/?window={_key}");
             await Ready;
 
-            if (problems.Count > 0 && _interactive) Program.ShowError(this, string.Join("\n", problems));
-            if (_interactive && _connections.Load().Count == 0 && _server.Configuration.GetSection("ConnectionStrings").GetChildren().All(c => string.IsNullOrWhiteSpace(c.Value))) EditConnections();
+            if (_problems.Count > 0 && _interactive) Program.ShowError(this, string.Join("\n", _problems));
+            if (_interactive && _server is not null && _connections.Load().Count == 0 && _server.Configuration.GetSection("ConnectionStrings").GetChildren().All(c => string.IsNullOrWhiteSpace(c.Value))) EditConnections();
         }
         catch (Exception x)
         {
@@ -80,15 +71,48 @@ internal sealed class MainForm : Form
             if (!_interactive) return;
             Program.ShowError(this, x is WebView2RuntimeNotFoundException
                 ? "כדי להפעיל את התוכנה צריך להתקין את Microsoft Edge WebView2 Runtime. מורידים אותו מהאתר של Microsoft:\nhttps://developer.microsoft.com/microsoft-edge/webview2"
-                : "התוכנה לא הצליחה להיפתח.\n" + x.Message);
+                : _remote.Length > 0 ? $"אין תקשורת עם השרת המשותף {_remote}.\n{x.Message}" : "התוכנה לא הצליחה להיפתח.\n" + x.Message);
+            if (_remote.Length > 0) { EditServer(); return; }
             _closing = true;
             Close();
         }
     }
 
+    private IReadOnlyList<string> _problems = [];
+
+    private async Task StartLocalServer()
+    {
+        _server = ReportServer.Build(new WebApplicationOptions { ContentRootPath = _folder, ApplicationName = typeof(ReportServer).Assembly.GetName().Name }, _key);
+        _problems = _connections.Apply(_server.Configuration, []);
+        _server.Urls.Clear();
+        _server.Urls.Add("http://127.0.0.1:0"); // פורט פנוי כלשהו, רק במחשב הזה
+        await _server.StartAsync();
+    }
+
+    private void SetUp(CoreWebView2 core)
+    {
+        core.Settings.AreDevToolsEnabled = false;
+        core.Settings.IsStatusBarEnabled = false;
+        core.Settings.AreBrowserAcceleratorKeysEnabled = false; // F5 מריץ את הדוח ולא טוען מחדש את הדף
+        core.DownloadStarting += ChooseFile;
+        core.DocumentTitleChanged += (_, _) => Text = core.DocumentTitle;
+        core.NavigationCompleted += (_, n) =>
+        {
+            if (n.IsSuccess) _ready.TrySetResult(); else _ready.TrySetException(new InvalidOperationException($"הממשק לא נטען ({n.WebErrorStatus})."));
+        };
+    }
+
+    private void EditServer()
+    {
+        using var form = new ServerForm(_remote);
+        if (form.ShowDialog(this) != DialogResult.OK) return;
+        File.WriteAllText(ServerFile, form.Address);
+        Application.Restart();
+    }
+
     private void EditConnections()
     {
-        if (_server is null) return;
+        if (_server is null) { Program.ShowError(this, "בשרת משותף מנהל השרת מגדיר את מסדי הנתונים."); return; }
         var before = _connections.Load().Select(c => c.Name).ToList();
         using var form = new ConnectionsForm(_connections);
         if (form.ShowDialog(this) != DialogResult.OK) return;

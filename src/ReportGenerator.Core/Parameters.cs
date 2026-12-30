@@ -16,8 +16,11 @@ public static class ValueParser
             case FieldKind.Decimal: return decimal.TryParse(v, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint, inv, out var d) ? d : throw Bad("מספר");
             case FieldKind.Date:
                 // הטווח של datetime ב-SQL Server מתחיל ב-1753
-                return DateTime.TryParseExact(v, ["yyyy-MM-dd", "yyyy-MM-ddTHH:mm", "yyyy-MM-ddTHH:mm:ss"], inv, DateTimeStyles.None, out var t)
+                return DateTime.TryParseExact(v, ["yyyy-MM-dd", "yyyy-MM-ddTHH:mm", "yyyy-MM-ddTHH:mm:ss", "yyyyMMdd", "dd/MM/yyyy"], inv, DateTimeStyles.None, out var t)
                     && t.Year is >= 1753 and < 9999 ? t : throw Bad("תאריך");
+            case FieldKind.Month:
+                return DateTime.TryParseExact(v, ["yyyy-MM", "yyyyMM", "MM/yyyy", "M/yyyy", "yyyy-MM-dd"], inv, DateTimeStyles.None, out var m)
+                    && m.Year is >= 1753 and < 9999 ? new DateTime(m.Year, m.Month, 1) : throw Bad("חודש ושנה, למשל 2026-12");
             case FieldKind.Boolean: return v is "true" or "1" ? true : v is "false" or "0" ? false : throw Bad("כן או לא");
             case FieldKind.Other when sqlType == "uniqueidentifier": return Guid.TryParse(v, out var g) ? g : throw Bad("מזהה GUID");
             case FieldKind.Other when sqlType == "time": return TimeSpan.TryParse(v, inv, out var s) ? s : throw Bad("שעה");
@@ -34,7 +37,7 @@ public static partial class ParameterResolver
     [GeneratedRegex(@"^[\p{L}_][\p{L}\p{N}_]*$")] private static partial Regex NamePattern();
 
     /// <summary>ערך לכל פרמטר: מה שהוזן בהרצה, ואם לא הוזן דבר, ברירת המחדל. null פירושו ריק.</summary>
-    public static Dictionary<string, string?> Resolve(ReportDefinition report, IReadOnlyDictionary<string, string?>? supplied)
+    public static Dictionary<string, string?> Resolve(ReportDefinition report, IReadOnlyDictionary<string, string?>? supplied, DateTime? today = null)
     {
         var values = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
         foreach (var p in report.Parameters ?? [])
@@ -43,26 +46,65 @@ public static partial class ParameterResolver
             if (p.Name.ToLowerInvariant() is "format" or "database") throw new ReportException($"השם {p.Name} שמור לשימוש ה-API. יש לבחור שם אחר לפרמטר.");
             // ערך ריק שהוזן במפורש נשאר ריק, כדי שאפשר יהיה לנקות ברירת מחדל
             var value = supplied is not null && supplied.TryGetValue(p.Name, out var given) ? given : p.Default;
+            if (p.Kind is FieldKind.Date or FieldKind.Month && value is not null) value = RelativeDate(value, today ?? DateTime.Today);
             if (string.IsNullOrEmpty(value)) value = null;
             var label = string.IsNullOrWhiteSpace(p.Label) ? p.Name : p.Label;
             if (value is null && p.Required) throw new ReportException($"יש להזין ערך לפרמטר {label}.");
-            if (value is not null) ValueParser.Parse(value, p.Kind, "", label);
+            if (value is not null) Check(p, value, label, today ?? DateTime.Today);
             // ב-SQL אין הבדל בין אותיות גדולות לקטנות בשמות פרמטרים
             if (!values.TryAdd(p.Name, value)) throw new ReportException($"יש שני פרמטרים בשם {p.Name}.");
         }
+        foreach (var end in (report.Parameters ?? []).Where(p => p.RangeStart is not null))
+        {
+            var start = report.Parameters!.FirstOrDefault(p => p.Name == end.RangeStart);
+            if (start is null || start.Kind != end.Kind || values[start.Name] is not { } from || values[end.Name] is not { } to) continue;
+            var (a, b) = (ValueParser.Parse(from, start.Kind, "", start.Name), ValueParser.Parse(to, end.Kind, "", end.Name));
+            var wrong = a is string x ? string.Compare(x, (string)b, StringComparison.CurrentCultureIgnoreCase) > 0 : ((IComparable)a).CompareTo(b) > 0;
+            if (wrong) throw new ReportException($"בטווח {start.Label ?? start.Name}: ערך ההתחלה גדול מערך הסיום.");
+        }
         return values;
+    }
+
+    /// <summary>המאפיינים של הפרמטר נבדקים כאן ולא רק במסך, ולכן הם תקפים גם ב-API.</summary>
+    private static void Check(ReportParameter p, string value, string label, DateTime today)
+    {
+        var parsed = ValueParser.Parse(value, p.Kind, "", label);
+        if (p.Kind is FieldKind.Integer or FieldKind.Decimal or FieldKind.Date or FieldKind.Month)
+        {
+            // רק היום עצמו נבדק, כדי שתאריך אחרון יכלול את כל היום
+            IComparable Comparable(object v) => v is DateTime d ? d.Date : Convert.ToDecimal(v);
+            IComparable? Limit(string? text) => string.IsNullOrEmpty(text) ? null : Comparable(ValueParser.Parse(p.Kind is FieldKind.Date or FieldKind.Month ? RelativeDate(text, today) : text, p.Kind, "", label));
+            string Show(IComparable v) => v is DateTime d ? d.ToString(p.Kind == FieldKind.Month ? "MM/yyyy" : "dd/MM/yyyy", CultureInfo.InvariantCulture) : Convert.ToString(v, CultureInfo.InvariantCulture)!;
+            if (Limit(p.Min) is { } min && Comparable(parsed).CompareTo(min) < 0) throw new ReportException($"{label}: הערך הנמוך ביותר הוא {Show(min)}.");
+            if (Limit(p.Max) is { } max && Comparable(parsed).CompareTo(max) > 0) throw new ReportException($"{label}: הערך הגבוה ביותר הוא {Show(max)}.");
+        }
+        if (p.Kind == FieldKind.Text && p.MaxLength is { } length && value.Length > length) throw new ReportException($"{label}: אפשר להזין עד {length} תווים.");
+        if (p.Choice?.Options is { Count: > 0 } options && options.All(o => o.Value != value)) throw new ReportException($"{label}: יש לבחור ערך מהרשימה.");
+    }
+
+    /// <summary>תאריך יחסי, כדי שדוח שמור או הפעלה דרך ה-API יתאימו תמיד ליום ההרצה.</summary>
+    private static string RelativeDate(string value, DateTime today)
+    {
+        var month = new DateTime(today.Year, today.Month, 1);
+        DateTime? date = value switch
+        {
+            "today" => today, "yesterday" => today.AddDays(-1), "monthStart" => month, "monthEnd" => month.AddMonths(1).AddDays(-1),
+            "lastMonthStart" => month.AddMonths(-1), "lastMonthEnd" => month.AddDays(-1), "yearStart" => new DateTime(today.Year, 1, 1),
+            _ => null,
+        };
+        return date?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? value;
     }
 
     /// <summary>מציב את ערכי הפרמטרים בסינונים. סינון שהפרמטר שלו ריק לא מופעל.</summary>
     public static ReportDefinition ApplyToFilters(ReportDefinition report, IReadOnlyDictionary<string, string?> values) => report with
     {
         Filters = (report.Filters ?? [])
-            .Select(f => f.Parameter is null || f.Operator is FilterOperator.IsEmpty or FilterOperator.IsNotEmpty ? f : f with { Value = Lookup(values, f.Parameter) })
+            .Select(f => f.Parameter is null || f.Operator is FilterOperator.IsEmpty or FilterOperator.IsNotEmpty ? f : f with { Value = Lookup(values, f.Parameter), ValueKind = report.Parameters!.First(p => p.Name.Equals(f.Parameter, StringComparison.OrdinalIgnoreCase)).Kind switch { FieldKind.Date => FieldKind.Date, FieldKind.Month => FieldKind.Month, _ => (FieldKind?)null } })
             .Where(f => f.Parameter is null || f.Value is not null || f.Operator is FilterOperator.IsEmpty or FilterOperator.IsNotEmpty)
             .ToList(),
     };
 
-    public static IReadOnlyList<BoundArgument> BindArguments(Procedure procedure, ProcedureCall call, IReadOnlyDictionary<string, string?> values)
+    public static IReadOnlyList<BoundArgument> BindArguments(Procedure procedure, ProcedureCall call, IReadOnlyDictionary<string, string?> values, IReadOnlyList<ReportParameter>? parameters = null)
     {
         foreach (var a in call.Arguments ?? [])
             if (procedure.Parameters.All(p => p.Name != a.Name)) throw new ReportException($"לפרוצדורה {procedure.Id} אין פרמטר בשם {a.Name}.");
@@ -78,6 +120,7 @@ public static partial class ParameterResolver
             }
             if (p.Kind is null) throw new ReportException($"סוג הפרמטר {p.Name} ({p.SqlType}) לא נתמך.");
             var text = a.Mode == ArgumentMode.Null ? null : a.Parameter is null ? a.Value : Lookup(values, a.Parameter);
+            if (!string.IsNullOrEmpty(text) && a.Parameter is not null && parameters?.FirstOrDefault(q => q.Name == a.Parameter) is { } source) text = Periods.ForTarget(text, source.Kind, p.Kind.Value);
             // ערך ריק בטקסט הוא מחרוזת ריקה; בכל סוג אחר, או כשפרמטר הדוח ריק, נשלח NULL
             if (text is null || (text.Length == 0 && p.Kind != FieldKind.Text)) bound.Add(new BoundArgument(p, null));
             else bound.Add(new BoundArgument(p, ValueParser.Parse(text, p.Kind.Value, p.SqlType, p.Name)));

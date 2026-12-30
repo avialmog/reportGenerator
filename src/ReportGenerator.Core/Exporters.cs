@@ -121,6 +121,8 @@ public static class XlsxExporter
         for (var i = 0; i < row.Length; i++)
         {
             var (v, c) = (row[i], columns[i]);
+            var numberDate = c.Format.NumberDate is { } nd && nd != NumberDate.None ? Periods.Pattern(nd) : null;
+            if (numberDate is not null && Periods.Read(v, c.Format.NumberDate!.Value) is { } period) v = period;
             int Style(string? format) => styles.Id(format, c.Format.Align, bold);
             switch (v)
             {
@@ -128,7 +130,7 @@ public static class XlsxExporter
                 case null: Cell(x, null, null, Style(null)); break;
                 case bool b: Cell(x, b ? "כן" : "לא", "inlineStr", Style(null)); break;
                 case DateTime d when d.Year >= 1901: // Excel לא מכיר תאריכים מוקדמים יותר
-                    var date = c.Format.DateFormat ?? (d.TimeOfDay == TimeSpan.Zero ? "dd/MM/yyyy" : "dd/MM/yyyy HH:mm");
+                    var date = c.Format.DateFormat ?? numberDate ?? (d.TimeOfDay == TimeSpan.Zero ? "dd/MM/yyyy" : "dd/MM/yyyy HH:mm");
                     Cell(x, d.ToOADate().ToString("R", inv), null, Style(date.Replace("MM", "mm").Replace("HH", "hh"))); break;
                 case DateTime d: Cell(x, d.ToString("dd/MM/yyyy", inv), "inlineStr", Style(null)); break;
                 case double n when !double.IsFinite(n): Cell(x, n.ToString(inv), "inlineStr", Style(null)); break;

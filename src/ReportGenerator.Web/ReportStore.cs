@@ -3,31 +3,32 @@ using ReportGenerator.Core;
 
 namespace ReportGenerator.Web;
 
-public sealed record SavedReport(Guid Id, ReportDefinition Definition, DateTime SavedAt);
+public sealed record SavedReport(Guid Id, ReportDefinition Definition, DateTime SavedAt, string? Owner = null);
 
 /// <summary>
 /// שומר כל דוח בדיסק כקובץ JSON בשם "שם הדוח_מזהה.json". נשמרת ההגדרה בלבד, בלי נתונים ובלי מחרוזת חיבור.
 /// </summary>
 public sealed class ReportStore
 {
-    private readonly string _folder;
+    private readonly string _path;
+    /// <summary>התיקייה נוצרת מחדש גם אם נמחקה בזמן שהתוכנה פועלת.</summary>
+    private string Folder => Directory.CreateDirectory(_path).FullName;
     private readonly ILogger<ReportStore> _log;
     private readonly SemaphoreSlim _write = new(1, 1);
 
     public ReportStore(IConfiguration config, IWebHostEnvironment env, ILogger<ReportStore> log)
     {
         _log = log;
-        _folder = Path.Combine(env.ContentRootPath, config["Reports:Folder"] ?? "App_Data/reports");
-        Directory.CreateDirectory(_folder);
+        _path = Path.Combine(env.ContentRootPath, config["Reports:Folder"] ?? "App_Data/reports");
     }
 
     /// <summary>המזהה בסוף שם הקובץ קובע, כך שאפשר למצוא דוח גם אחרי ששמו השתנה.</summary>
-    private string? Find(Guid id) => Directory.EnumerateFiles(_folder, $"*{id:N}.json").FirstOrDefault();
+    private string? Find(Guid id) => Directory.EnumerateFiles(Folder, $"*{id:N}.json").FirstOrDefault();
 
     public async Task<IReadOnlyList<SavedReport>> ListAsync(CancellationToken ct)
     {
         var all = new List<SavedReport>();
-        foreach (var file in Directory.EnumerateFiles(_folder, "*.json"))
+        foreach (var file in Directory.EnumerateFiles(Folder, "*.json"))
         {
             if (IdOf(file) is null) continue;
             try { all.Add(await ReadAsync(file, ct)); }
@@ -39,16 +40,21 @@ public sealed class ReportStore
     public async Task<SavedReport> GetAsync(Guid id, CancellationToken ct) =>
         Find(id) is { } file ? await ReadAsync(file, ct) : throw new KeyNotFoundException("הדוח לא נמצא.");
 
-    public async Task<SavedReport> SaveAsync(Guid? id, ReportDefinition definition, CancellationToken ct)
+    public async Task<SavedReport> SaveAsync(Guid? id, ReportDefinition definition, CancellationToken ct, UserAccess? user = null)
     {
         if (string.IsNullOrWhiteSpace(definition.Name)) throw new ReportException("יש לתת שם לדוח לפני השמירה.");
         await _write.WaitAsync(ct);
-        try { return await WriteAsync(id, definition with { Name = definition.Name.Trim() }, ct); }
+        try
+        {
+            var owner = user?.Name;
+            if (id is { } existing) { var old = await GetAsync(existing, ct); DemandOwner(old, user); owner = old.Owner; }
+            return await WriteAsync(id, definition with { Name = definition.Name.Trim() }, owner, ct);
+        }
         finally { _write.Release(); }
     }
 
     /// <summary>קולט קובץ שהורד מהמערכת, או הגדרת דוח בלבד. תמיד נוצר דוח חדש, ודוח קיים לא נדרס.</summary>
-    public async Task<SavedReport> ImportAsync(JsonElement file, CancellationToken ct)
+    public async Task<SavedReport> ImportAsync(JsonElement file, CancellationToken ct, UserAccess? user = null)
     {
         ReportDefinition? d = null;
         try
@@ -66,12 +72,24 @@ public sealed class ReportStore
             var wanted = string.IsNullOrWhiteSpace(d.Name) ? "דוח" : d.Name.Trim();
             var name = wanted;
             for (var n = 2; names.Contains(name); n++) name = $"{wanted} ({n})";
-            return await WriteAsync(null, d with { Name = name }, ct);
+            return await WriteAsync(null, d with { Name = name }, user?.Name, ct);
         }
         finally { _write.Release(); }
     }
 
-    public void Delete(Guid id) { if (Find(id) is { } file) File.Delete(file); }
+    public async Task DeleteAsync(Guid id, CancellationToken ct, UserAccess? user = null)
+    {
+        if (Find(id) is not { } file) return;
+        if (user is { IsAdmin: false }) DemandOwner(await GetAsync(id, ct), user);
+        File.Delete(file);
+    }
+
+    /// <summary>כל משתמש יכול להריץ דוח שמור, אבל רק מי שיצר אותו, או מנהל, יכול לשנות או למחוק.</summary>
+    private static void DemandOwner(SavedReport report, UserAccess? user)
+    {
+        if (user is null || user.IsAdmin || string.Equals(report.Owner, user.Name, StringComparison.OrdinalIgnoreCase)) return;
+        throw new ReportException("את הדוח הזה יכול לשנות רק מי שיצר אותו. אפשר לשמור עותק: לוחצים על חדש, או מורידים ומעלים את הקובץ.");
+    }
 
     public static string CleanName(string? name)
     {
@@ -80,11 +98,11 @@ public sealed class ReportStore
         return clean.Length == 0 ? "דוח" : clean.Length > 80 ? clean[..80].Trim() : clean;
     }
 
-    private async Task<SavedReport> WriteAsync(Guid? id, ReportDefinition definition, CancellationToken ct)
+    private async Task<SavedReport> WriteAsync(Guid? id, ReportDefinition definition, string? owner, CancellationToken ct)
     {
         var old = id is { } existing ? Find(existing) ?? throw new KeyNotFoundException("הדוח לא נמצא.") : null;
-        var saved = new SavedReport(id ?? Guid.NewGuid(), definition, DateTime.UtcNow);
-        var path = Path.Combine(_folder, $"{CleanName(definition.Name)}_{saved.Id:N}.json");
+        var saved = new SavedReport(id ?? Guid.NewGuid(), definition, DateTime.UtcNow, owner);
+        var path = Path.Combine(Folder, $"{CleanName(definition.Name)}_{saved.Id:N}.json");
         var temp = path + ".tmp"; // כתיבה לקובץ זמני, כדי שתקלה באמצע לא תשאיר דוח חצי כתוב
         await File.WriteAllTextAsync(temp, JsonSerializer.Serialize(saved, Json.Options), ct);
         File.Move(temp, path, true);
@@ -111,7 +129,7 @@ public sealed class ReportStore
         && All(d.Fields, f => f.Table is not null && f.Column is not null && All(f.Functions, x => x.Name is not null))
         && All(d.Links, l => l.Left is not null && l.Right is not null && All(l.Columns, p => p.Left is not null && p.Right is not null))
         && All(d.Filters, f => f.Table is not null && f.Column is not null)
-        && All(d.Parameters, p => p.Name is not null) && All(d.Procedure?.Arguments, a => a.Name is not null)
+        && All(d.Parameters, p => p.Name is not null && All(p.Choice?.Options, o => o.Value is not null)) && All(d.Procedure?.Arguments, a => a.Name is not null)
         && All(d.Sorts, _ => true) && All(d.Totals, _ => true)
         && All(d.Groups, g => All(g.Header, _ => true) && All(g.Footer, _ => true));
 

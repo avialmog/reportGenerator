@@ -14,8 +14,8 @@ public static class JoinPlanner
     public static JoinPlan Plan(DatabaseSchema schema, ReportDefinition report)
     {
         // גם טבלה שמופיעה רק בסינון חייבת להיות מחוברת
-        var wanted = report.Fields.Select(f => f.Table).Concat((report.Filters ?? []).Select(f => f.Table)).Distinct().ToList();
-        if (wanted.Count == 0) throw new ReportException("יש לבחור לפחות שדה אחד.");
+        var wanted = report.Fields.SelectMany(f => f.Formula is null ? [f.Table] : Formula.Tables(schema, f.Formula)).Concat((report.Filters ?? []).Select(f => f.Table)).Distinct().ToList();
+        if (wanted.Count == 0) throw new ReportException("יש לבחור לפחות שדה אחד מטבלה.");
         foreach (var t in wanted) schema.GetTable(t);
 
         var choices = new Dictionary<(string, string), LinkChoice>();
@@ -79,6 +79,7 @@ public static class JoinPlanner
         foreach (var other in neighbours)
         {
             choices.TryGetValue(Pair(table, other), out var choice);
+            if (choice?.Type == JoinType.Cross) { yield return new Edge(other, null, [], true); continue; }
             if (choice?.Columns is { Count: > 0 } manual)
             {
                 var pairs = choice.Left == table ? manual : manual.Select(p => new ColumnPair(p.Right, p.Left)).ToList();
@@ -117,6 +118,8 @@ public static class JoinPlanner
     private static List<string> Warnings(List<JoinStep> steps)
     {
         // שתי הסתעפויות נפרדות של "אחד לרבים" מכפילות שורות זו בזו, ואז סכומים יוצאים גדולים מדי
+        if (steps.FirstOrDefault(s => s.Type == JoinType.Cross) is { } cross)
+            return [$"הטבלה {cross.Right} מחוברת בלי שדות קישור: כל שורה בה מופיעה מול כל השורות של הטבלאות האחרות. זה מתאים רק לטבלה עם מעט שורות."];
         // אין בעיה רק כשכל צירופי ה"רבים" נמצאים על מסלול אחד, כלומר כולם בדרך אל העמוק שבהם
         var parent = steps.ToDictionary(s => s.Right, s => s.Left);
         var depth = new Dictionary<string, int>();

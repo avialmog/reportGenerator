@@ -1,9 +1,12 @@
 using System.Data.Common;
 using System.Net;
+using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.Extensions.FileProviders;
 using ReportGenerator.Core;
@@ -26,21 +29,31 @@ public static class ReportServer
         builder.Configuration["SettingsFile"] = settingsFile;
         builder.Configuration["Desktop"] = windowKey is null ? "false" : "true";
         builder.Services.AddMemoryCache(o => o.SizeLimit = 500_000); // סך השורות השמורות
-        builder.Services.AddSingleton<SqlServerDatabase>().AddSingleton<ReportStore>().AddSingleton<DictionaryStore>().AddSingleton<ReportRunner>();
+        builder.Services.AddSingleton<SqlServerDatabase>().AddSingleton<ReportStore>().AddSingleton<DictionaryStore>().AddSingleton<UserStore>().AddSingleton<ReportRunner>();
         builder.Services.ConfigureHttpJsonOptions(o => Json.Configure(o.SerializerOptions));
 
+        builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme).AddCookie(o =>
+        {
+            (o.Cookie.Name, o.Cookie.HttpOnly, o.Cookie.SameSite) = ("report-user", true, SameSiteMode.Strict);
+            (o.ExpireTimeSpan, o.SlidingExpiration) = (TimeSpan.FromHours(10), true);
+        });
+
         var app = builder.Build();
+        var users = app.Services.GetRequiredService<UserStore>();
+        // בתוכנת Windows המקומית יש משתמש אחד, ולכן אין כניסה. משתמשים מוגדרים רק בשרת משותף.
+        bool UsersEnabled() => windowKey is null && users.Enabled;
 
         app.UseExceptionHandler(new ExceptionHandlerOptions
         {
             // טעות בהגדרת הדוח היא לא תקלה בשרת, ולכן לא נרשמת כשגיאה ביומן
-            SuppressDiagnosticsCallback = c => c.Exception is ReportException or StaleResultException or KeyNotFoundException or OperationCanceledException,
+            SuppressDiagnosticsCallback = c => c.Exception is ReportException or ForbiddenException or StaleResultException or KeyNotFoundException or OperationCanceledException,
             ExceptionHandler = async context =>
         {
             var error = context.Features.Get<IExceptionHandlerFeature>()?.Error;
             var (status, message) = error switch
             {
                 ReportException => (400, error.Message),
+                ForbiddenException => (403, error.Message),
                 StaleResultException => (409, error.Message),
                 KeyNotFoundException => (404, error.Message),
                 BadHttpRequestException or JsonException => (400, "הבקשה לא תקינה."),
@@ -83,66 +96,132 @@ public static class ReportServer
             await next();
         });
 
+        app.UseAuthentication();
+        app.Use(async (context, next) =>
+        {
+            var path = context.Request.Path;
+            var access = !UsersEnabled() || path.StartsWithSegments("/api/v1") ? UserAccess.Full
+                : users.Access(context.User.Identity?.Name, context.User.FindFirstValue("stamp"));
+            if (access is null && path.StartsWithSegments("/api") && path != "/api/me" && path != "/api/login")
+            {
+                context.Response.StatusCode = 401;
+                await context.Response.WriteAsJsonAsync(new { error = "יש להיכנס עם שם משתמש וסיסמה." });
+                return;
+            }
+            context.Items[typeof(UserAccess)] = access;
+            await next();
+        });
+
         // קובצי הממשק נמצאים בתוך ה-DLL, ולכן אותו ממשק זמין גם לאתר וגם לדסקטופ
         var ui = new EmbeddedFileProvider(typeof(ReportServer).Assembly, "ReportGenerator.Web.wwwroot");
         app.UseDefaultFiles(new DefaultFilesOptions { FileProvider = ui });
         app.UseStaticFiles(new StaticFileOptions { FileProvider = ui, OnPrepareResponse = c => c.Context.Response.Headers.CacheControl = "no-cache" });
 
+        static UserAccess Me(HttpContext c) => c.Items[typeof(UserAccess)] as UserAccess ?? throw new InvalidOperationException("הבקשה לא עברה בדיקת משתמש");
+        static void DemandAdmin(HttpContext c) { if (!Me(c).IsAdmin) throw new ForbiddenException(); }
+
+        // ---- משתמשים ----
+        app.MapGet("/api/me", (HttpContext c) =>
+        {
+            var me = c.Items[typeof(UserAccess)] as UserAccess;
+            return new { UsersEnabled = UsersEnabled(), LoggedIn = me is not null, me?.Name, IsAdmin = me?.IsAdmin ?? false, AllowSql = me?.AllowSql ?? false, CanHaveUsers = windowKey is null };
+        });
+        app.MapPost("/api/login", async (LoginRequest r, HttpContext c) =>
+        {
+            if (!UsersEnabled() || users.Login(r.Name, r.Password) is not { } user) return Results.Json(new { error = "שם המשתמש או הסיסמה לא נכונים." }, statusCode: 401);
+            var identity = new ClaimsIdentity([new Claim(ClaimTypes.Name, user.Name), new Claim("stamp", UserStore.Stamp(user))], CookieAuthenticationDefaults.AuthenticationScheme);
+            await c.SignInAsync(new ClaimsPrincipal(identity));
+            return Results.NoContent();
+        });
+        app.MapPost("/api/logout", async (HttpContext c) => { await c.SignOutAsync(); return Results.NoContent(); });
+        app.MapGet("/api/users", (HttpContext c) =>
+        {
+            DemandAdmin(c);
+            return new { Users = users.Data.Users.Select(u => new { u.Name, u.IsAdmin, u.Profile }), users.Data.Profiles };
+        });
+        app.MapPut("/api/users", async (UsersEdit edit, HttpContext c) =>
+        {
+            DemandAdmin(c);
+            if (windowKey is not null) throw new ReportException("משתמשים מוגדרים רק בשרת משותף.");
+            users.Save(edit);
+            // מי שהגדיר את המנהל הראשון, או החליף לעצמו סיסמה, נשאר בפנים
+            var name = Me(c).Name ?? edit.Users.FirstOrDefault(u => u.IsAdmin)?.Name;
+            if (users.Data.Users.FirstOrDefault(u => u.Name.Equals(name?.Trim(), StringComparison.OrdinalIgnoreCase)) is { } self)
+                await c.SignInAsync(new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, self.Name), new Claim("stamp", UserStore.Stamp(self))], CookieAuthenticationDefaults.AuthenticationScheme)));
+            return Results.NoContent();
+        });
+
         // ---- הממשק ----
         app.MapGet("/api/databases", (SqlServerDatabase db) => new { db.Names, Desktop = windowKey is not null, SettingsFile = settingsFile });
 
-        app.MapGet("/api/schema", async (string? database, bool? refresh, SqlServerDatabase db, ReportRunner runner, CancellationToken ct) =>
+        app.MapGet("/api/schema", async (string? database, bool? refresh, bool? all, HttpContext c, SqlServerDatabase db, ReportRunner runner, CancellationToken ct) =>
         {
-            var s = await db.GetSchemaAsync(database, refresh ?? false, ct);
-            return new { s.Tables, s.ForeignKeys, s.Procedures, FieldFormat.DateFormats, Functions = SqlFunctions.All, runner.PreviewRows, runner.PrintRows, runner.ExportRows };
+            var s = await db.GetSchemaAsync(database, refresh ?? false, Me(c), ct, all ?? false);
+            return new { s.Tables, s.ForeignKeys, s.Procedures, FieldFormat.DateFormats, Functions = SqlFunctions.All, FormulaFunctions = Formula.Functions, runner.PreviewRows, runner.PrintRows, runner.ExportRows };
         });
 
-        app.MapPost("/api/plan", async (ReportDefinition report, SqlServerDatabase db, CancellationToken ct) =>
-            JoinPlanner.Plan(await db.GetSchemaAsync(report.Database, false, ct), report));
+        app.MapPost("/api/plan", async (ReportDefinition report, HttpContext c, SqlServerDatabase db, CancellationToken ct) =>
+            JoinPlanner.Plan(await db.GetSchemaAsync(report.Database, false, Me(c), ct), report));
 
         // השאילתה של הדוח בצורה שנוח לקרוא ולערוך
-        app.MapPost("/api/sql", async (ReportDefinition report, SqlServerDatabase db, CancellationToken ct) =>
+        app.MapPost("/api/sql", async (ReportDefinition report, HttpContext c, SqlServerDatabase db, CancellationToken ct) =>
         {
-            var schema = await db.GetSchemaAsync(report.Database, false, ct);
+            var schema = await db.GetSchemaAsync(report.Database, false, Me(c), ct);
             ParameterResolver.Resolve(report with { Parameters = (report.Parameters ?? []).Select(p => p with { Required = false }).ToList() }, null);
             var (sql, columns) = SqlBuilder.BuildEditable(schema, report, JoinPlanner.Plan(schema, report));
             return new { Sql = sql, Columns = columns };
         });
-        app.MapPost("/api/sql/check", async (ReportDefinition report, ReportRunner runner, CancellationToken ct) =>
+        app.MapPost("/api/sql/check", async (ReportDefinition report, HttpContext c, ReportRunner runner, CancellationToken ct) =>
         {
-            await runner.CheckAsync(report, ct);
+            await runner.CheckAsync(Me(c), report, ct);
             return Results.NoContent();
         });
 
-        app.MapPost("/api/run", async (RunRequest r, ReportRunner runner, CancellationToken ct) =>
+        app.MapPost("/api/formula", async (FormulaRequest r, HttpContext c, SqlServerDatabase db, CancellationToken ct) =>
+        {
+            var f = Formula.Compile(await db.GetSchemaAsync(r.Database, false, Me(c), ct), r.Formula ?? "", (_, column) => SqlBuilder.Quote(column));
+            return new { f.Kind, f.IsAggregate };
+        });
+        app.MapPost("/api/count", async (RunRequest r, HttpContext c, ReportRunner runner, CancellationToken ct) =>
+        {
+            var (rows, exact) = await runner.CountAsync(Me(c), r.Report, r.Values, ct);
+            return new { Rows = rows, Exact = exact, Confirm = rows > runner.ConfirmRows, Limit = runner.ConfirmRows };
+        });
+        app.MapPost("/api/choices", (ChoicesRequest r, HttpContext c, ReportRunner runner, CancellationToken ct) => runner.ChoicesAsync(Me(c), r.Report, r.Parameter, ct));
+
+        app.MapPost("/api/run", async (RunRequest r, HttpContext c, ReportRunner runner, CancellationToken ct) =>
         {
             var limit = r.ForPrint ? runner.PrintRows : runner.PreviewRows;
-            return View(await runner.RunAsync(r.Report, r.Values, limit, r.RunId, r.CachedOnly, ct), limit);
+            return View(await runner.RunAsync(Me(c), r.Report, r.Values, limit, r.RunId, r.CachedOnly, ct), limit);
         });
 
-        app.MapPost("/api/export", async (ExportRequest r, ReportRunner runner, CancellationToken ct) =>
+        app.MapPost("/api/export", async (ExportRequest r, HttpContext c, ReportRunner runner, CancellationToken ct) =>
         {
             var limit = r.PreviewOnly ? runner.PreviewRows : runner.ExportRows;
-            var run = await runner.RunAsync(r.Report, r.Values, limit, r.RunId, cachedOnly: r.Report.Procedure is not null, ct); // ייצוא לא מריץ פרוצדורה פעם שנייה
+            var run = await runner.RunAsync(Me(c), r.Report, r.Values, limit, r.RunId, cachedOnly: r.Report.Procedure is not null, ct); // ייצוא לא מריץ פרוצדורה פעם שנייה
             return ExportFile(run.Layout, r.Format, r.FileName ?? r.Report.Name, new ExportOptions(r.Headers, r.Totals, Separator(r.Separator), r.Report.Name));
         });
 
-        app.MapGet("/api/dictionary", (DictionaryStore store, CancellationToken ct) => store.GetAsync(ct));
-        app.MapPut("/api/dictionary", (Descriptions d, DictionaryStore store, CancellationToken ct) => store.SaveAsync(d, ct));
+        app.MapGet("/api/dictionary", async (string? database, HttpContext c, DictionaryStore store, SqlServerDatabase db, CancellationToken ct) =>
+        {
+            var words = await store.GetAsync(ct);
+            return Me(c).IsAdmin ? words : words.For(await db.GetSchemaAsync(database, false, Me(c), ct));
+        });
+        app.MapPut("/api/dictionary", (Descriptions d, HttpContext c, DictionaryStore store, CancellationToken ct) => { DemandAdmin(c); return store.SaveAsync(d, ct); });
 
         app.MapGet("/api/reports", async (ReportStore store, CancellationToken ct) =>
-            (await store.ListAsync(ct)).Select(r => new { r.Id, r.Definition.Name, r.Definition.Database, r.SavedAt }));
+            (await store.ListAsync(ct)).Select(r => new { r.Id, r.Definition.Name, r.Definition.Database, r.SavedAt, r.Owner }));
         app.MapGet("/api/reports/{id:guid}", (Guid id, ReportStore store, CancellationToken ct) => store.GetAsync(id, ct));
         app.MapGet("/api/reports/{id:guid}/file", async (Guid id, ReportStore store, CancellationToken ct) =>
         {
             var saved = await store.GetAsync(id, ct);
             return Results.File(JsonSerializer.SerializeToUtf8Bytes(saved, Json.Options), "application/json", ReportStore.CleanName(saved.Definition.Name) + ".json");
         });
-        app.MapPost("/api/reports/import", (JsonElement file, ReportStore store, CancellationToken ct) => store.ImportAsync(file, ct))
+        app.MapPost("/api/reports/import", (JsonElement file, HttpContext c, ReportStore store, CancellationToken ct) => store.ImportAsync(file, ct, Me(c)))
             .WithMetadata(new Microsoft.AspNetCore.Mvc.RequestSizeLimitAttribute(2_000_000));
-        app.MapPost("/api/reports", (ReportDefinition report, ReportStore store, CancellationToken ct) => store.SaveAsync(null, report, ct));
-        app.MapPut("/api/reports/{id:guid}", (Guid id, ReportDefinition report, ReportStore store, CancellationToken ct) => store.SaveAsync(id, report, ct));
-        app.MapDelete("/api/reports/{id:guid}", (Guid id, ReportStore store) => { store.Delete(id); return Results.NoContent(); });
+        app.MapPost("/api/reports", (ReportDefinition report, HttpContext c, ReportStore store, CancellationToken ct) => store.SaveAsync(null, report, ct, Me(c)));
+        app.MapPut("/api/reports/{id:guid}", (Guid id, ReportDefinition report, HttpContext c, ReportStore store, CancellationToken ct) => store.SaveAsync(id, report, ct, Me(c)));
+        app.MapDelete("/api/reports/{id:guid}", async (Guid id, HttpContext c, ReportStore store, CancellationToken ct) => { await store.DeleteAsync(id, ct, Me(c)); return Results.NoContent(); });
 
         // ---- API חיצוני: הפעלת דוחות שמורים בלבד ----
         app.MapGet("/api/v1/databases", (SqlServerDatabase db) => db.Names);
@@ -171,7 +250,7 @@ public static class ReportServer
 
             // אותו דוח יכול לרוץ על מסד אחר מזה שנשמר בו
             var report = string.IsNullOrWhiteSpace(database) ? saved.Definition : saved.Definition with { Database = database };
-            var run = await runner.RunAsync(report, values, runner.ExportRows, null, false, ct);
+            var run = await runner.RunAsync(UserAccess.Full, report, values, runner.ExportRows, null, false, ct);
             if (kind != "json") return ExportFile(run.Layout, kind, saved.Definition.Name, new ExportOptions(SheetName: saved.Definition.Name));
             return Results.Ok(new
             {
@@ -184,7 +263,7 @@ public static class ReportServer
         static object Describe(SavedReport r) => new
         {
             r.Id, r.Definition.Name, r.Definition.Database, r.SavedAt, Method = r.Definition.Procedure is null ? "GET, POST" : "POST",
-            Parameters = (r.Definition.Parameters ?? []).Select(p => new { p.Name, p.Label, p.Kind, p.Default, p.Required }),
+            Parameters = (r.Definition.Parameters ?? []).Select(p => new { p.Name, p.Label, p.Category, p.Hint, p.Kind, p.Default, p.Required, p.Min, p.Max, p.MaxLength, p.Choice?.Options }),
         };
 
         static object View(RunOutcome run, int limit)
@@ -230,6 +309,10 @@ public static class ReportServer
     }
 }
 
+public sealed class ForbiddenException() : Exception("רק מנהל יכול לעשות את זה.");
+public sealed record LoginRequest(string? Name, string? Password);
+public sealed record FormulaRequest(string? Database, string? Formula);
+public sealed record ChoicesRequest(ReportDefinition Report, string Parameter);
 public sealed record RunRequest(ReportDefinition Report, Dictionary<string, string?>? Values = null, string? RunId = null, bool CachedOnly = false, bool ForPrint = false);
 public sealed record ExportRequest(ReportDefinition Report, string Format, Dictionary<string, string?>? Values = null, string? RunId = null,
     string? FileName = null, bool Headers = true, bool Totals = true, bool PreviewOnly = false, string? Separator = null);

@@ -45,6 +45,8 @@ var schema = new DatabaseSchema(
 ]);
 ReportQuery Build(ReportDefinition r) => SqlBuilder.Build(schema, r, JoinPlanner.Plan(schema, r), 100);
 
+OutputColumn Out(string h, FieldKind k, FieldFormat? f = null) => new(h, k, f ?? new FieldFormat());
+
 // ---- קישורים ----
 await Sync("טבלאות ביניים מתווספות לבד", () =>
 {
@@ -67,6 +69,15 @@ await Sync("טבלה בלי מפתח דורשת קישור ידני", () =>
     var linked = r with { Links = [new("dbo.CityRegions", "dbo.Customers", Columns: [new("CityName", "City")], Type: JoinType.Inner)] };
     Contains("INNER JOIN [dbo].[CityRegions] AS t1 ON t0.[City] = t1.[CityName]", Build(linked).Sql);
     Throws("סוגי הנתונים שונים", () => Build(r with { Links = [new("dbo.Customers", "dbo.CityRegions", Columns: [new("CustomerId", "CityName")])] }));
+});
+await Sync("טבלה בלי קישור, וקישור שמור", () =>
+{
+    var r = new ReportDefinition(null, [F("Customers", "Name"), F("CityRegions", "Region")]);
+    var q = r with { Links = [new("dbo.Customers", "dbo.CityRegions", Type: JoinType.Cross)] };
+    Contains("CROSS JOIN [dbo].[CityRegions] AS t1", Build(q).Sql); Contains("בלי שדות קישור", JoinPlanner.Plan(schema, q).Warnings.Single());
+    var linked = schema.WithLinks([new("dbo.CityRegions", "dbo.Customers", [new("CityName", "City")]), new("dbo.Nope", "dbo.Customers", [new("A", "City")])]);
+    Equal(schema.ForeignKeys.Count + 1, linked.ForeignKeys.Count); Equal("dbo.Customers", linked.ForeignKeys[^1].Child); // CityName הוא מפתח, ולכן CityRegions הוא צד ה"אחד"
+    Equal(false, JoinPlanner.Plan(linked, r).Steps.Single().ToMany);
 });
 await Sync("אזהרה כששורות מוכפלות", () =>
 {
@@ -117,6 +128,24 @@ await Sync("פונקציות על שדות, גם בקיבוץ", () =>
     Throws("מספר שלם", () => Build(new(null, [Fn("Customers", "Name", Aggregate.None, new FieldFunction("left", "3) --"))])));
 });
 
+// ---- שדות מחושבים ----
+await Sync("נוסחאות", () =>
+{
+    string Sql(string f) => Formula.Compile(schema, f, (t, c) => c).Sql; FieldKind Kind(string f) => Formula.Compile(schema, f, (t, c) => c).Kind;
+    const string q = "[dbo.OrderLines.LineNumber]", m = "[dbo.OrderLines.LineTotal]", n = "[dbo.Customers.Name]", d = "[dbo.Orders.OrderDate]";
+    Equal("(CAST(((CAST(LineNumber AS bigint) + 1)) AS bigint) * LineTotal)", Sql($"({q} + 1) * {m}"));
+    Equal("(SUM(LineTotal) * 1.0 / NULLIF(CAST(COUNT_BIG(LineNumber) AS bigint), 0))", Sql($"SUM({m}) / COUNT({q})")); Equal(FieldKind.Decimal, Kind($"{q} / 2")); Equal(FieldKind.Integer, Kind($"{q} * 2 - 1"));
+    Equal("CASE WHEN (LineTotal > 100 AND Name <> N'ד''ר') THEN N'א' ELSE N'ב' END", Sql($"IF({m} > 100 AND {n} != 'ד''ר', 'א', \"ב\")"));
+    Equal("DATEDIFF(day, OrderDate, CAST(GETDATE() AS date))", Sql($"TODAY() - {d}")); Equal(FieldKind.Date, Kind($"{d} + 30")); Contains("OrderDate >= '20261230'", Sql($"{d} >= '2026-12-30'")); Equal(FieldKind.Boolean, Kind($"{m} > 5"));
+    foreach (var (bad, why) in new[] { ("", "ריקה"), ("1 +", "באמצע"), ($"{n} * 2", "צריך מספר"), ("[dbo.Orders.Nope]", "לא קיים"), ($"SUM({m}) + {q}", "גם סיכום וגם שדה"), ($"SUM(SUM({m}))", "סיכום בתוך"), ("EXEC('x')", "לא מוכרת"), ("1; DROP TABLE x", "לא מותר"), ($"IF({m} > 1, 'a', 2)", "מאותו סוג"), ($"LEFT({n}, {q})", "קבוע"), ($"{n} = 5", "להשוות"), ("'a", "חסר"), (new string('(', 100) + "1", "מורכבת") })
+        Throws(why, () => Sql(bad));
+    Equal("N'x''); DROP TABLE y--'", Sql("'x''); DROP TABLE y--'"));
+    var r = new ReportDefinition(null, [F("Customers", "Name"), new("", "ממוצע", Formula: $"SUM({m}) / COUNT({q})"), new("", "קבוע", Formula: "1 + 1")], Sorts: [new(1, true)]); var sql = Build(r).Sql;
+    Contains("LEFT JOIN [dbo].[OrderLines]", sql); Contains("GROUP BY t0.[Name]\nORDER BY [c1] DESC", sql);
+    Throws("כבר יש סיכום", () => Build(new(null, [new("", "x", Aggregate: Aggregate.Sum, Formula: $"SUM({m})")])));
+    Throws("לא קיים", () => Build(new(null, [new("", "x", Formula: "[dbo.Customers.Nope]")])));
+});
+
 // ---- שאילתה ערוכה ----
 await Sync("רק SELECT אחד מתקבל", () =>
 {
@@ -154,6 +183,61 @@ await Sync("פרמטרים: חובה, ברירת מחדל, וריק שמבטל �
     Throws("תאריך", () => ParameterResolver.Resolve(r, new Dictionary<string, string?> { ["from"] = "אתמול" }));
     Throws("יש להזין", () => ParameterResolver.Resolve(r with { Parameters = [new("x", Required: true)] }, null));
 });
+await Sync("תאריכי ברירת מחדל יחסיים", () =>
+{
+    string? On(string value) => ParameterResolver.Resolve(new(null, [], Parameters: [new("d", null, FieldKind.Date, value)]), null, new DateTime(2027, 1, 15))["d"];
+    Equal("2027-01-15,2027-01-14,2027-01-01,2027-01-31,2026-12-01,2026-12-31,2027-01-01", string.Join(",", new[] { "today", "yesterday", "monthStart", "monthEnd", "lastMonthStart", "lastMonthEnd", "yearStart" }.Select(On)));
+    Equal("today", ParameterResolver.Resolve(new(null, [], Parameters: [new("t", null, FieldKind.Text, "today")]), null)["t"]); // רק בשדה תאריך
+});
+await Sync("מאפיינים של פרמטר", () =>
+{
+    string? Set(ReportParameter p, string v) => ParameterResolver.Resolve(new(null, [], Parameters: [p]), new Dictionary<string, string?> { [p.Name] = v }, new DateTime(2026, 12, 30))[p.Name];
+    var n = new ReportParameter("n", "כמות", FieldKind.Integer, Min: "1", Max: "10"); Equal("10", Set(n, "10")); Throws("הנמוך ביותר הוא 1", () => Set(n, "0")); Throws("הגבוה ביותר הוא 10", () => Set(n, "11"));
+    var d = new ReportParameter("d", null, FieldKind.Date, Max: "today"); Equal("2026-12-30T23:00", Set(d, "2026-12-30T23:00")); Throws("30/12/2026", () => Set(d, "2026-12-31"));
+    Throws("עד 3", () => Set(new("t", MaxLength: 3), "ארבע"));
+    var c = new ReportParameter("c", Choice: new([new("1", "אחת"), new("2")])); Equal("2", Set(c, "2")); Equal(null, Set(c, "")); Throws("מהרשימה", () => Set(c, "3"));
+});
+await Sync("חודש ותאריך מול שדה מספרי", () =>
+{
+    var s = new DatabaseSchema([new("dbo", "G", false, [Col("Period", "int"), Col("Day", "int") with { NumberDate = NumberDate.YearMonthDay }, Col("Code", "char"), Col("At", "datetime2"), Col("Mon", "int") with { NumberDate = NumberDate.YearMonth }])], []);
+    string Where(string column, FilterOperator op, FieldKind kind, string value)
+    {
+        var r = new ReportDefinition(null, [new("dbo.G", "Period")], Filters: [new("dbo.G", column, op, Parameter: "x")], Parameters: [new("x", null, kind)]);
+        r = ParameterResolver.ApplyToFilters(r, ParameterResolver.Resolve(r, new Dictionary<string, string?> { ["x"] = value }));
+        var q = SqlBuilder.Build(s, r, JoinPlanner.Plan(s, r), 1); var sql = q.Sql[(q.Sql.IndexOf("WHERE ") + 6)..];
+        foreach (var (k, v) in q.Parameters.Reverse()) sql = sql.Replace(k, v is DateTime d ? d.ToString("yyyy-MM-dd") : v is string t ? $"'{t}'" : $"{v}");
+        return sql.Replace("t0.", "");
+    }
+    Equal("[Period] = 202612", Where("Period", FilterOperator.Equal, FieldKind.Month, "2026-12")); Equal("[Period] = 202612", Where("Period", FilterOperator.Equal, FieldKind.Month, "12/2026"));
+    Equal("[Period] <= 20261230", Where("Period", FilterOperator.LessOrEqual, FieldKind.Date, "2026-12-30")); Equal("[Mon] >= 202612", Where("Mon", FilterOperator.GreaterOrEqual, FieldKind.Date, "2026-12-30"));
+    Equal("([Day] >= 20260201 AND [Day] <= 20260228)", Where("Day", FilterOperator.Equal, FieldKind.Month, "2026-02")); Equal("[Day] <= 20260228", Where("Day", FilterOperator.LessOrEqual, FieldKind.Month, "2026-02"));
+    Equal("[Code] = '202612'", Where("Code", FilterOperator.Equal, FieldKind.Month, "202612"));
+    Equal("([At] >= 2026-12-01 AND [At] < 2027-01-01)", Where("At", FilterOperator.Equal, FieldKind.Month, "2026-12")); Equal("[At] < 2027-01-01", Where("At", FilterOperator.LessOrEqual, FieldKind.Month, "2026-12"));
+    Throws("חודש ושנה", () => Where("Period", FilterOperator.Equal, FieldKind.Month, "202613"));
+    var e = new ReportDefinition(null, [new("dbo.G", "Period")], Filters: [new("dbo.G", "Day", FilterOperator.LessOrEqual, Parameter: "x"), new("dbo.G", "Mon", FilterOperator.Equal, "2026-12", null, FieldKind.Month)], Parameters: [new("x", null, FieldKind.Month)]);
+    var text = SqlBuilder.BuildEditable(s, e, JoinPlanner.Plan(s, e)).Sql; Contains("(@x IS NULL OR t0.[Day] <= (YEAR(@x) * 10000 + MONTH(@x) * 100 + 31))", text); Contains("t0.[Mon] = 202612", text);
+    var c = Out("", FieldKind.Integer, new(NumberDate: NumberDate.YearMonth)); Equal("12/2026", ValueFormatter.Format(202612, c)); Equal("202613", ValueFormatter.Format(202613, c)); Equal("30/12/2026", ValueFormatter.Format("20261230", Out("", FieldKind.Text, new(NumberDate: NumberDate.YearMonthDay))));
+    var p = new Procedure("dbo", "P", [new("@M", "int", FieldKind.Integer, false)]);
+    Equal(202612L, (long)ParameterResolver.BindArguments(p, new("dbo.P", [new("@M", Parameter: "x")]), new Dictionary<string, string?> { ["x"] = "2026-12" }, e.Parameters)[0].Value!);
+});
+await Sync("טווח מ-עד", () =>
+{
+    string? To(string from, string to, FieldKind k) => ParameterResolver.Resolve(new(null, [], Parameters: [new("a", "תאריך", k), new("b", null, k, RangeStart: "a")]), new Dictionary<string, string?> { ["a"] = from, ["b"] = to })["b"];
+    Equal("2026-02-01", To("2026-02-01", "2026-02-01", FieldKind.Date)); Throws("בטווח תאריך", () => To("2026-02-02", "2026-02-01", FieldKind.Date)); Throws("בטווח", () => To("10", "9", FieldKind.Integer)); Equal(null, To("5", "", FieldKind.Integer));
+});
+await Sync("ספירה לפני הרצה", () =>
+{
+    var r = new ReportDefinition(null, [F("Customers", "Name"), F("OrderLines", "LineTotal", Aggregate.Sum)], Sorts: [new(0)], Filters: [new("dbo.Customers", "City", FilterOperator.Equal, "חיפה")]);
+    var q = SqlBuilder.BuildCount(schema, r, JoinPlanner.Plan(schema, r)); Contains("SELECT COUNT_BIG(*) AS [c0]\nFROM (\nSELECT\n    t0.[Name] AS [c0]", q.Sql); Contains("GROUP BY t0.[Name]\n) AS q", q.Sql);
+    if (q.Sql.Contains("ORDER BY") || q.Sql.Contains("TOP")) throw new Exception(q.Sql); Equal("@p0", q.Parameters.Keys.Single());
+});
+await Sync("מה נכלל במחולל", () =>
+{
+    var topics = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["dbo.Orders"] = "x", ["dbo.Customers"] = "x" };
+    Equal(true, ReferenceEquals(schema, new Catalog().Apply(schema, topics)));
+    var c = new Catalog(false, ["dbo.payments"], ["dbo.Customers.City"]).Apply(schema, topics); Equal(schema.Tables.Count - 1, c.Tables.Count); Equal(2, c.GetTable("dbo.Customers").Columns.Count); Equal(schema.ForeignKeys.Count - 1, c.ForeignKeys.Count);
+    Equal("dbo.Customers,dbo.Orders", string.Join(",", new Catalog(true).Apply(schema, topics).Tables.Select(t => t.Id)));
+});
 await Sync("ארגומנטים לפרוצדורה", () =>
 {
     var p = new Procedure("dbo", "P", [new("@A", "int", FieldKind.Integer, false), new("@B", "date", FieldKind.Date, false), new("@C", "nvarchar", FieldKind.Text, false), new("@Out", "int", FieldKind.Integer, true)]);
@@ -163,7 +247,6 @@ await Sync("ארגומנטים לפרוצדורה", () =>
 });
 
 // ---- קבוצות וסיכומים ----
-OutputColumn Out(string h, FieldKind k, FieldFormat? f = null) => new(h, k, f ?? new FieldFormat());
 var data = new ReportResult([Out("עיר", FieldKind.Text), Out("לקוח", FieldKind.Text), Out("סכום", FieldKind.Decimal), Out("כמות", FieldKind.Integer)],
     [["חיפה", "א", 10.5m, 1], ["אילת", "ב", 4m, 2], ["חיפה", "ג", 20m, 4], ["אילת", null, null, 5]], false);
 ReportDefinition Bands(IReadOnlyList<GroupLevel> g, IReadOnlyList<BandItem>? t = null) => new(null, [], Groups: g, Totals: t);
@@ -263,6 +346,38 @@ await Test("מילון תיאורים", async () =>
     }
     finally { Directory.Delete(folder, true); }
 });
+await Sync("פרופיל מסנן טבלאות, שדות ופרוצדורות", () =>
+{
+    var full = new DatabaseSchema(schema.Tables, schema.ForeignKeys, [new("dbo", "A", []), new("dbo", "B", [])]);
+    var topics = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["dbo.Orders"] = "מכירות", ["dbo.OrderLines"] = "מכירות", ["dbo.Payments"] = "כספים" };
+    var user = new UserAccess("u", false, new Profile("p", ["מכירות"], ["dbo.Customers"], ["LineTotal", "dbo.Customers.City"], ["dbo.B"]));
+    var seen = user.Filter(full, topics);
+    Equal("dbo.Customers,dbo.Orders,dbo.OrderLines", string.Join(",", seen.Tables.Select(t => t.Id))); Equal("dbo.B", seen.Procedures.Single().Id); Equal(false, user.AllowSql);
+    foreach (var bad in new[] { F("Payments", "Amount"), F("OrderLines", "LineTotal"), F("Customers", "City") }) Throws("לא קיי", () => JoinSql(seen, new(null, [F("Orders", "OrderId"), bad])));
+    Throws("לא קיים", () => JoinSql(seen, new(null, [F("Orders", "OrderId")], Filters: [new("dbo.Customers", "City", FilterOperator.Equal, "x")])));
+    JoinSql(seen, new(null, [F("Customers", "Name"), F("OrderLines", "LineNumber")]));
+    Equal(0, new UserAccess("x", false, null).Filter(full, topics).Tables.Count); // בלי פרופיל לא רואים כלום
+    static string JoinSql(DatabaseSchema s, ReportDefinition r) => SqlBuilder.Build(s, r, JoinPlanner.Plan(s, r), 1).Sql;
+});
+await Sync("משתמשים וסיסמאות", () =>
+{
+    var folder = Directory.CreateTempSubdirectory().FullName;
+    try
+    {
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Reports:Users"] = Path.Combine(folder, "users.json") }).Build();
+        var store = new UserStore(config, new FakeEnvironment()); Equal(false, store.Enabled);
+        Throws("8 תווים", () => store.Save(new([new("מנהל", true, Password: "short")], []))); Throws("מנהל אחד", () => store.Save(new([new("a", false, "p", "password1")], [new("p")])));
+        store.Save(new([new("מנהל", true, Password: "password1"), new("דנה", false, "p", "password2")], [new("p", ["מכירות"])]));
+        if (File.ReadAllText(Path.Combine(folder, "users.json")).Contains("password1")) throw new Exception("הסיסמה נשמרה גלויה");
+        store = new UserStore(config, new FakeEnvironment());
+        Equal(null, store.Login("דנה", "password1")); var dana = store.Login("דנה", "password2")!; var stamp = UserStore.Stamp(dana); Equal("p", store.Access("דנה", stamp)!.Profile!.Name);
+        store.Save(new([new("מנהל", true), new("דנה כהן", false, "p", OldName: "דנה")], [new("p")])); Equal(true, store.Login("דנה כהן", "password2") is not null); Equal(null, store.Access("דנה", stamp));
+        store.Save(new([new("מנהל", true, Password: "password9")], [])); Equal(null, store.Access("דנה כהן", stamp));
+        for (var i = 0; i < 5; i++) store.Login("מנהל", "x"); Throws("יותר מדי", () => store.Login("מנהל", "password9"));
+        File.WriteAllText(Path.Combine(folder, "users.json"), "{}"); try { _ = new UserStore(config, new FakeEnvironment()); } catch (InvalidDataException) { return; } throw new Exception("קובץ פגום התקבל");
+    }
+    finally { Directory.Delete(folder, true); }
+});
 await Sync("חיבורים של תוכנת Windows", () =>
 {
     var folder = Directory.CreateTempSubdirectory().FullName;
@@ -296,9 +411,9 @@ if (Environment.GetEnvironmentVariable("REPORT_TEST_CONNECTION") is { Length: > 
     }
     var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["ConnectionStrings:Default"] = connection + ";Initial Catalog=ReportDemo" }).Build();
     var database = new SqlServerDatabase(config);
-    var real = await database.GetSchemaAsync(null, false, default);
+    var real = await database.GetSchemaAsync(null, false, UserAccess.Full, default);
     await Test("בדיקת חיבור", async () => Equal(true, (await SqlServerDatabase.TestAsync(connection, default)).Contains("ReportDemo")));
-    await Sync("קריאת המבנה", () => { Equal(8, real.Tables.Count); Equal(7, real.ForeignKeys.Count); Equal(3, real.Procedures.Single().Parameters.Count); Equal(true, real.GetColumn("dbo.Orders", "OrderId").IsKey); Equal("עיר מגורים", real.GetColumn("dbo.Customers", "City").Description); });
+    await Sync("קריאת המבנה", () => { Equal(9, real.Tables.Count); Equal(8, real.ForeignKeys.Count); Equal(3, real.Procedures.Single().Parameters.Count); Equal(true, real.GetColumn("dbo.Orders", "OrderId").IsKey); Equal("עיר מגורים", real.GetColumn("dbo.Customers", "City").Description); });
     async Task<ReportResult> Query(ReportDefinition r, int limit = 100) => await database.QueryAsync(null, SqlBuilder.Build(real, r, JoinPlanner.Plan(real, r), limit + 1), limit, default);
     await Test("דוח עם צירוף, סיכום, קיבוץ ומיון", async () =>
     {
@@ -308,6 +423,9 @@ if (Environment.GetEnvironmentVariable("REPORT_TEST_CONNECTION") is { Length: > 
     await Test("סינון, הגבלת שורות וקישור ידני", async () =>
     {
         Equal(2, (await Query(new(null, [F("Orders", "OrderId")], Filters: [new("dbo.Orders", "OrderDate", FilterOperator.Equal, "2026-11-12")]))).Rows.Count);
+        var counted = new ReportDefinition(null, [F("Customers", "City"), F("OrderLines", "Quantity", Aggregate.Sum)], Filters: [new("dbo.Orders", "OrderDate", FilterOperator.Less, "2026-12-01")]);
+        Equal(2L, (long)(await database.QueryAsync(null, SqlBuilder.BuildCount(real, counted, JoinPlanner.Plan(real, counted)), 1, default)).Rows[0][0]!);
+        Equal(51L, await database.CountTextAsync(null, "SELECT object_id FROM sys.all_columns ORDER BY object_id", [], 50, default));
         var cut = await Query(new(null, [F("Orders", "OrderId")]), 3); Equal(3, cut.Rows.Count); Equal(true, cut.Truncated);
         Equal(1, (await Query(new(null, [F("Customers", "Name")], Filters: [new("dbo.Customers", "Name", FilterOperator.Contains, "שיווק")]))).Rows.Count);
         Equal(3, (await Query(new(null, [F("Customers", "Name"), F("CityRegions", "Region")], Links: [new("dbo.Customers", "dbo.CityRegions", Columns: [new("City", "CityName")], Type: JoinType.Inner)]))).Rows.Count);
@@ -319,6 +437,22 @@ if (Environment.GetEnvironmentVariable("REPORT_TEST_CONNECTION") is { Length: > 
         var r = await Query(new(null, [F("Orders", "OrderId"), .. fields, F("OrderLines", "Quantity", Aggregate.Sum)], Sorts: [new(0)], Filters: [new("dbo.Orders", "OrderId", FilterOperator.Equal, "104")]));
         object? At(string n) => r.Rows[0][r.Columns.ToList().FindIndex(c => c.Header == n)];
         Equal(1, r.Rows.Count); Equal("שלישי", (string)At("weekday")!); Equal(4, Convert.ToInt32(At("quarter"))); Equal(new DateTime(2026, 12, 31), (DateTime)At("monthEnd")!); Equal("נג", (string)At("left")!);
+    });
+    await Test("שדות מחושבים על SQL Server", async () =>
+    {
+        ReportField C(string name, string f) => new("", name, Formula: f);
+        var r = await Query(new(null, [F("Orders", "OrderId"), C("a", "[dbo.OrderLines.Quantity] / 3"), C("b", "IF([dbo.OrderLines.LineTotal] > 2000 OR NOT [dbo.OrderLines.Quantity] > 1, 'גבוה', 'נמוך')"), C("c", "[dbo.Customers.Name] & ' / ' & [dbo.Orders.OrderId]"), C("d", "[dbo.Orders.OrderDate] + 1"), C("e", "DAYS([dbo.Orders.OrderDate], '2026-12-30' )".Replace("'2026-12-30' ", "TODAY()")), C("f", "ROUND(ISNULL([dbo.OrderLines.LineTotal], 0) * 0.17, 1)"), C("g", "[dbo.Customers.IsActive] AND [dbo.Orders.OrderDate] >= '2026-12-01'"), C("h", "10 / 0")], Filters: [new("dbo.Orders", "OrderId", FilterOperator.Equal, "104")]));
+        var x = r.Rows.Single(); Equal(1.333m, Math.Round((decimal)x[1]!, 3)); Equal("נמוך", (string)x[2]!); Equal("נגב טכנולוגיות / 104", (string)x[3]!); Equal(new DateTime(2026, 12, 2, 8, 15, 0), (DateTime)x[4]!); Equal(217.9m, (decimal)x[6]!); Equal(true, (bool)x[7]!); Equal(null, x[8]);
+        var g = await Query(new(null, [F("Customers", "City"), C("avg", "SUM([dbo.OrderLines.LineTotal]) / SUM([dbo.OrderLines.Quantity])")], Filters: [new("dbo.Customers", "City", FilterOperator.Equal, "חיפה")])); Equal(556.46m, Math.Round((decimal)g.Rows.Single()[1]!, 2));
+    });
+    await Test("חודש מול שדה מספרי", async () =>
+    {
+        var r = new ReportDefinition(null, [F("MonthlyTargets", "Period"), F("MonthlyTargets", "Target")], Parameters: [new("m", null, FieldKind.Month), new("d", null, FieldKind.Date)],
+            Filters: [new("dbo.MonthlyTargets", "Period", FilterOperator.GreaterOrEqual, Parameter: "m"), new("dbo.MonthlyTargets", "ApprovedOn", FilterOperator.LessOrEqual, Parameter: "d")]);
+        var values = new Dictionary<string, string?> { ["m"] = "2026-11", ["d"] = "2026-11-30" };
+        Equal(3, (await Query(ParameterResolver.ApplyToFilters(r, ParameterResolver.Resolve(r, values)))).Rows.Count);
+        var (sql, _) = SqlBuilder.BuildEditable(real, r, JoinPlanner.Plan(real, r)); QueryParameter[] p = [new("m", new DateTime(2026, 11, 1), "datetime2"), new("d", new DateTime(2026, 11, 30), "datetime2")];
+        Equal(null, await database.DescribeAsync(null, sql, p, default)); Equal(3, (await database.QueryTextAsync(null, sql, p, 100, default)).Rows.Count);
     });
     await Test("בדיקה והרצה של שאילתה ערוכה", async () =>
     {

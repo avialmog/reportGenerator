@@ -15,6 +15,8 @@ CREATE TABLE dbo.Orders (OrderId int NOT NULL PRIMARY KEY, OrderDate datetime2(0
 CREATE TABLE dbo.OrderLines (OrderId int NOT NULL CONSTRAINT FK_OrderLines_Orders REFERENCES dbo.Orders, LineNumber int NOT NULL,
     ProductId int NOT NULL CONSTRAINT FK_OrderLines_Products REFERENCES dbo.Products, Quantity int NOT NULL, LineTotal decimal(12, 2) NOT NULL, PRIMARY KEY (OrderId, LineNumber));
 CREATE TABLE dbo.Payments (PaymentId int NOT NULL PRIMARY KEY, OrderId int NOT NULL CONSTRAINT FK_Payments_Orders REFERENCES dbo.Orders, Amount decimal(12, 2) NOT NULL, PaidAt date NOT NULL);
+-- Period הוא חודש (202612) ו-ApprovedOn הוא תאריך מלא (20261130), שניהם כמספר
+CREATE TABLE dbo.MonthlyTargets (Period int NOT NULL, CategoryId int NOT NULL CONSTRAINT FK_MonthlyTargets_Categories REFERENCES dbo.Categories, ApprovedOn int NOT NULL, Target decimal(12, 2) NOT NULL, PRIMARY KEY (Period, CategoryId));
 CREATE TABLE dbo.CityRegions (CityName nvarchar(50) NOT NULL PRIMARY KEY, Region nvarchar(50) NOT NULL); -- בכוונה בלי מפתח זר: לקישור ידני
 GO
 INSERT dbo.Customers VALUES (1, N'אורן ובניו', N'חיפה', 1), (2, N'גלים שיווק', N'תל אביב', 1), (3, N'נגב טכנולוגיות', N'באר שבע', 1), (4, N'לקוח בלי הזמנות', NULL, 0);
@@ -24,6 +26,7 @@ INSERT dbo.Products VALUES (1, N'שולחן', 1, 850.00), (2, N'כיסא', 1, 32
 INSERT dbo.Orders VALUES (101, '2026-10-05T09:30:00', 1, 1, 2), (102, '2026-11-12T14:00:00', 1, 2, 3), (103, '2026-11-12T16:45:00', 2, 1, NULL), (104, '2026-12-01T08:15:00', 3, 3, 1);
 INSERT dbo.OrderLines VALUES (101, 1, 1, 2, 1700.00), (101, 2, 2, 8, 2564.00), (102, 1, 3, 3, 2970.00), (103, 1, 4, 10, 1499.00), (103, 2, 3, 1, 990.00), (104, 1, 2, 4, 1282.00);
 INSERT dbo.Payments VALUES (1, 101, 2000.00, '2026-10-06'), (2, 101, 2264.00, '2026-11-01'), (3, 103, 2489.00, '2026-11-20');
+INSERT dbo.MonthlyTargets VALUES (202610, 1, 20260915, 4000.00), (202611, 1, 20261020, 5000.00), (202611, 2, 20261031, 3000.00), (202612, 1, 20261130, 6000.00), (202612, 2, 20261201, 3500.00);
 INSERT dbo.CityRegions VALUES (N'חיפה', N'צפון'), (N'תל אביב', N'מרכז'), (N'באר שבע', N'דרום');
 GO
 EXEC sys.sp_addextendedproperty N'MS_Description', N'עיר מגורים', N'SCHEMA', N'dbo', N'TABLE', N'Customers', N'COLUMN', N'City';

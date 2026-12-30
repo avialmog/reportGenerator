@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 
 namespace ReportGenerator.Core;
@@ -23,15 +24,17 @@ public static class SqlBuilder
         string Ref(string table, string column) => $"{alias[table]}.{Quote(column)}";
 
         // הביטוי של השדה אחרי הפונקציות שלו. אותו ביטוי בדיוק חייב להופיע גם ב-GROUP BY.
-        (string Expression, FieldKind Kind) Value(ReportField f) => SqlFunctions.Apply(Ref(f.Table, f.Column), schema.GetColumn(f.Table, f.Column).Kind, f);
+        CompiledFormula? Compiled(ReportField f) => f.Formula is null ? null : Formula.Compile(schema, f.Formula, Ref);
+        (string Expression, FieldKind Kind) Value(ReportField f) => Compiled(f) is { } formula ? SqlFunctions.Apply(formula.Sql, formula.Kind, f) : SqlFunctions.Apply(Ref(f.Table, f.Column), schema.GetColumn(f.Table, f.Column).Kind, f);
 
         var expressions = new List<string>();
         var columns = new List<OutputColumn>();
         foreach (var f in report.Fields)
         {
+            if (f.Aggregate != Aggregate.None && Compiled(f)?.IsAggregate == true) throw new ReportException($"בנוסחה של {f.Column} כבר יש סיכום, ולכן אי אפשר להוסיף לה עוד סיכום.");
             var (expression, kind) = Aggregated(f, Value(f));
             expressions.Add(expression);
-            columns.Add(new OutputColumn(string.IsNullOrWhiteSpace(f.Header) ? f.Column : f.Header.Trim(), kind, f.Format ?? new FieldFormat()));
+            columns.Add(new OutputColumn(string.IsNullOrWhiteSpace(f.Header) ? f.Column : f.Header.Trim(), kind, FormatOf(schema, f)));
         }
 
         var sql = new StringBuilder("SELECT TOP (@limit)\n    ");
@@ -39,6 +42,7 @@ public static class SqlBuilder
         sql.Append($"\nFROM {TableName(schema, plan.Root)} AS t0");
         foreach (var s in plan.Steps)
         {
+            if (s.Type == JoinType.Cross) { sql.Append($"\nCROSS JOIN {TableName(schema, s.Right)} AS {alias[s.Right]}"); continue; }
             sql.Append($"\n{(s.Type == JoinType.Inner ? "INNER" : "LEFT")} JOIN {TableName(schema, s.Right)} AS {alias[s.Right]} ON ");
             sql.AppendJoin(" AND ", s.Columns.Select(p => $"{Ref(s.Left, p.Left)} = {Ref(s.Right, p.Right)}"));
         }
@@ -46,9 +50,9 @@ public static class SqlBuilder
         var where = (report.Filters ?? []).Select(f => Condition(f, schema.GetColumn(f.Table, f.Column), Ref(f.Table, f.Column), parameters)).ToList();
         if (where.Count > 0) sql.Append("\nWHERE ").AppendJoin("\n  AND ", where);
 
-        if (report.Fields.Any(f => f.Aggregate != Aggregate.None))
+        if (report.Fields.Any(f => f.Aggregate != Aggregate.None || Compiled(f)?.IsAggregate == true))
         {
-            var groups = report.Fields.Where(f => f.Aggregate == Aggregate.None).Select(f => Value(f).Expression).Distinct().ToList();
+            var groups = report.Fields.Where(f => f.Aggregate == Aggregate.None && Compiled(f) is not ({ IsAggregate: true } or { HasFields: false })).Select(f => Value(f).Expression).Distinct().ToList();
             if (groups.Count > 0) sql.Append("\nGROUP BY ").AppendJoin(", ", groups);
         }
 
@@ -93,12 +97,12 @@ public static class SqlBuilder
 
         var alias = new Dictionary<string, string> { [plan.Root] = "t0" };
         foreach (var s in plan.Steps) alias[s.Right] = "t" + alias.Count;
-        var where = (report.Filters ?? []).Select(f => EditableCondition(f, schema.GetColumn(f.Table, f.Column), $"{alias[f.Table]}.{Quote(f.Column)}")).ToList();
+        var where = (report.Filters ?? []).Select(f => EditableCondition(f, schema.GetColumn(f.Table, f.Column), $"{alias[f.Table]}.{Quote(f.Column)}", report.Parameters?.FirstOrDefault(p => p.Name == f.Parameter)?.Kind)).ToList();
         if (where.Count > 0) lines.Insert(1 + names.Count + 1 + plan.Steps.Count, "WHERE " + string.Join("\n  AND ", where));
         return (string.Join("\n", lines), names);
     }
 
-    private static string EditableCondition(ReportFilter f, Column c, string reference)
+    private static string EditableCondition(ReportFilter f, Column c, string reference, FieldKind? parameterKind)
     {
         if (f.Operator is FilterOperator.IsEmpty or FilterOperator.IsNotEmpty) return Condition(f, c, reference, new() { ["@limit"] = 0 });
         if (f.Parameter is null)
@@ -119,6 +123,14 @@ public static class SqlBuilder
         }
 
         var p = "@" + f.Parameter;
+        var month = parameterKind == FieldKind.Month;
+        if (c.Kind == FieldKind.Date && month) return $"({p} IS NULL OR {Periods.Condition(reference, f.Operator, p, $"DATEADD(month, 1, {p})", true)})";
+        if (parameterKind is FieldKind.Date or FieldKind.Month && c.Kind is FieldKind.Integer or FieldKind.Decimal or FieldKind.Text)
+        {
+            var monthly = c.NumberDate == NumberDate.YearMonth || (c.NumberDate == NumberDate.None && month);
+            string Digits(string day) { var n = monthly ? $"YEAR({p}) * 100 + MONTH({p})" : $"YEAR({p}) * 10000 + MONTH({p}) * 100 + {day}"; return c.Kind == FieldKind.Text ? $"CAST({n} AS varchar(8))" : $"({n})"; }
+            return $"({p} IS NULL OR {Periods.Condition(reference, f.Operator, Digits(month ? "1" : $"DAY({p})"), Digits(month ? "31" : $"DAY({p})"), false)})";
+        }
         var wholeDay = c.Kind == FieldKind.Date && c.SqlType != "date";
         var nextDay = $"DATEADD(day, 1, {p})";
         var test = f.Operator switch
@@ -143,6 +155,56 @@ public static class SqlBuilder
         IFormattable f => $"'{f.ToString(null, System.Globalization.CultureInfo.InvariantCulture)}'",
         _ => throw new ReportException("סוג הערך לא נתמך."),
     };
+
+    /// <summary>שדה מספרי שמייצג תאריך מוצג כתאריך, אלא אם הופעלה עליו פונקציה שמשנה את משמעותו.</summary>
+    private static FieldFormat FormatOf(DatabaseSchema schema, ReportField f)
+    {
+        var format = f.Format ?? new FieldFormat();
+        if (f.Formula is not null || f.Aggregate is Aggregate.Count or Aggregate.Sum or Aggregate.Average || f.Functions is { Count: > 0 }) return format with { NumberDate = null };
+        return format.NumberDate is null ? format with { NumberDate = schema.GetColumn(f.Table, f.Column).NumberDate } : format;
+    }
+
+    private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
+
+    /// <summary>
+    /// תנאי שבו הערך הוא תאריך או חודש, והשדה הוא תאריך, מספר (202612, או 20261230) או טקסט של ספרות. מחזיר null אם זה לא המצב.
+    /// </summary>
+    /// <param name="write">הופך ערך לפרמטר או לטקסט בשאילתה.</param>
+    private static string? PeriodCondition(ReportFilter f, Column c, string reference, Func<object, string> write)
+    {
+        var stored = c.NumberDate;
+        if (f.ValueKind is not (FieldKind.Date or FieldKind.Month) and not null) return null;
+        var number = c.Kind is FieldKind.Integer or FieldKind.Decimal or FieldKind.Text;
+        var kind = f.ValueKind ?? (stored == NumberDate.YearMonth ? FieldKind.Month : FieldKind.Date);
+        if (number ? f.ValueKind is null : c.Kind != FieldKind.Date || kind != FieldKind.Month) return null;
+
+        var value = ((DateTime)ValueParser.Parse(f.Value!, kind, "", f.Column)).Date;
+        var end = kind == FieldKind.Month ? value.AddMonths(1).AddDays(-1) : value;
+        if (!number)
+        {
+            var from = write(value);
+            return f.Operator is FilterOperator.GreaterOrEqual or FilterOperator.Less ? Periods.Condition(reference, f.Operator, from, from, true) : Periods.Condition(reference, f.Operator, from, write(end.AddDays(1)), true);
+        }
+        if (stored == NumberDate.None) stored = kind == FieldKind.Month ? NumberDate.YearMonth : NumberDate.YearMonthDay;
+        object Digits(DateTime d) { var t = d.ToString(stored == NumberDate.YearMonth ? "yyyyMM" : "yyyyMMdd", Inv); return c.Kind == FieldKind.Text ? t : long.Parse(t, Inv); }
+        var (low, high) = (Digits(value), Digits(end));
+        if (low.Equals(high)) { var one = write(low); return Periods.Condition(reference, f.Operator, one, one, false); }
+        return f.Operator switch
+        {
+            FilterOperator.GreaterOrEqual or FilterOperator.Less => Periods.Condition(reference, f.Operator, write(low), "", false),
+            FilterOperator.LessOrEqual or FilterOperator.Greater => Periods.Condition(reference, f.Operator, "", write(high), false),
+            _ => Periods.Condition(reference, f.Operator, write(low), write(high), false),
+        };
+    }
+
+    /// <summary>סופר כמה שורות הדוח יחזיר, בלי להביא אותן.</summary>
+    public static ReportQuery BuildCount(DatabaseSchema schema, ReportDefinition report, JoinPlan plan)
+    {
+        var query = Build(schema, report with { Sorts = null, Groups = null }, plan, 0);
+        var inner = "SELECT" + query.Sql["SELECT TOP (@limit)".Length..];
+        return new ReportQuery($"SELECT COUNT_BIG(*) AS [c0]\nFROM (\n{inner}\n) AS q", query.Parameters.Where(p => p.Key != "@limit").ToDictionary(p => p.Key, p => p.Value),
+            [new OutputColumn("count", FieldKind.Integer, new FieldFormat())]);
+    }
 
     public static string Quote(string name) => "[" + name.Replace("]", "]]") + "]";
 
@@ -180,6 +242,9 @@ public static class SqlBuilder
                 : $"{reference} IS {(empty ? "" : "NOT ")}NULL";
         }
         if (string.IsNullOrEmpty(f.Value)) throw new ReportException($"חסר ערך בסינון לפי {f.Column}.");
+
+        string Next(object v) { var n = "@p" + parameters.Keys.Count(k => k != "@limit"); parameters[n] = v; return n; }
+        if (PeriodCondition(f, c, reference, Next) is { } period) return period;
 
         var name = "@p" + (parameters.Count - 1);
         if (f.Operator is FilterOperator.Contains or FilterOperator.StartsWith)

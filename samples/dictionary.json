@@ -7,7 +7,8 @@
     "dbo.OrderLines": "שורות הזמנה",
     "dbo.Orders": "הזמנות",
     "dbo.Payments": "תשלומים",
-    "dbo.Products": "מוצרים"
+    "dbo.Products": "מוצרים",
+    "dbo.MonthlyTargets": "יעדים חודשיים"
   },
   "fields": {
     "Amount": "סכום",
@@ -34,7 +35,10 @@
     "ProductName": "שם המוצר",
     "Quantity": "כמות",
     "Region": "אזור",
-    "Total": "סה״כ"
+    "Total": "סה״כ",
+    "Period": "חודש",
+    "ApprovedOn": "תאריך אישור",
+    "Target": "יעד"
   },
   "topics": {
     "dbo.Customers": "לקוחות",
@@ -44,6 +48,21 @@
     "dbo.Payments": "מכירות",
     "dbo.Products": "מוצרים",
     "dbo.Categories": "מוצרים",
-    "dbo.Employees": "עובדים"
-  }
+    "dbo.Employees": "עובדים",
+    "dbo.MonthlyTargets": "מכירות"
+  },
+  "dates": {
+    "Period": "yearMonth",
+    "ApprovedOn": "yearMonthDay"
+  },
+  "formulas": [
+    {
+      "name": "מחיר ליחידה",
+      "formula": "[dbo.OrderLines.LineTotal] / [dbo.OrderLines.Quantity]"
+    },
+    {
+      "name": "ממוצע לשורת הזמנה",
+      "formula": "SUM([dbo.OrderLines.LineTotal]) / COUNT([dbo.OrderLines.LineNumber])"
+    }
+  ]
 }

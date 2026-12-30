@@ -10,6 +10,7 @@ public static class ValueFormatter
     public static string Format(object? v, OutputColumn c)
     {
         var inv = CultureInfo.InvariantCulture;
+        if (c.Format.NumberDate is { } nd && Periods.Read(v, nd) is { } period) return period.ToString(c.Format.DateFormat ?? Periods.Pattern(nd), inv);
         switch (v)
         {
             case null: return "";

@@ -1,14 +1,15 @@
 namespace ReportGenerator.Core;
 
 public enum Aggregate { None, Count, Sum, Average, Min, Max }
-public enum JoinType { Left, Inner }
+/// <summary>Cross: בלי שדות קישור, כל שורה מול כל השורות.</summary>
+public enum JoinType { Left, Inner, Cross }
 public enum FilterOperator { Equal, NotEqual, Contains, StartsWith, Greater, GreaterOrEqual, Less, LessOrEqual, IsEmpty, IsNotEmpty }
 
 public enum Alignment { Auto, Right, Center, Left }
 
 /// <summary>מאפייני תצוגה של שדה. ערך null פירושו ברירת המחדל לסוג הנתונים.</summary>
 public sealed record FieldFormat(int? Decimals = null, bool? Thousands = null, string? DateFormat = null,
-    Alignment Align = Alignment.Auto, int? Width = null, bool Hidden = false)
+    Alignment Align = Alignment.Auto, int? Width = null, bool Hidden = false, NumberDate? NumberDate = null)
 {
     public static readonly IReadOnlyList<string> DateFormats = ["dd/MM/yyyy", "dd/MM/yyyy HH:mm", "dd/MM/yy", "MM/yyyy", "yyyy-MM-dd", "yyyy"];
 }
@@ -16,9 +17,9 @@ public sealed record FieldFormat(int? Decimals = null, bool? Thousands = null, s
 /// <summary>פונקציית SQL על שדה, לפי השם ב-<see cref="SqlFunctions"/>.</summary>
 public sealed record FieldFunction(string Name, string? Argument = null);
 
-/// <summary>שדה בדוח. בדוח של פרוצדורה Table ריק ו-Column הוא שם העמודה בתוצאה.</summary>
+/// <summary>שדה בדוח. בדוח של פרוצדורה Table ריק ו-Column הוא שם העמודה בתוצאה. בשדה מחושב Table ריק, ו-Column הוא השם שלו.</summary>
 public sealed record ReportField(string Table, string Column, string? Header = null, Aggregate Aggregate = Aggregate.None, FieldFormat? Format = null,
-    IReadOnlyList<FieldFunction>? Functions = null);
+    IReadOnlyList<FieldFunction>? Functions = null, string? Formula = null);
 
 /// <summary>
 /// קישור שהמשתמש קבע בין שתי טבלאות: מפתח זר לפי שמו, או זוגות של שדות קישור.
@@ -27,10 +28,22 @@ public sealed record ReportField(string Table, string Column, string? Header = n
 public sealed record LinkChoice(string Left, string Right, string? ForeignKey = null,
     IReadOnlyList<ColumnPair>? Columns = null, JoinType Type = JoinType.Left);
 
-public sealed record ReportFilter(string Table, string Column, FilterOperator Operator, string? Value = null, string? Parameter = null);
+/// <summary>ValueKind קובע שהערך הוא תאריך או חודש, גם כשהשדה עצמו מספרי. כשהערך מגיע מפרמטר, הסוג נלקח ממנו.</summary>
+public sealed record ReportFilter(string Table, string Column, FilterOperator Operator, string? Value = null, string? Parameter = null, FieldKind? ValueKind = null);
 
-/// <summary>פרמטר של הדוח: ערך שמתבקש בכל הרצה, ומשמש בסינון או כארגומנט של פרוצדורה.</summary>
-public sealed record ReportParameter(string Name, string? Label = null, FieldKind Kind = FieldKind.Text, string? Default = null, bool Required = false);
+/// <summary>
+/// פרמטר של הדוח: ערך שמתבקש בכל הרצה, ומשמש בסינון או כארגומנט של פרוצדורה.
+/// RangeStart נמצא בפרמטר ה"עד" של טווח, והוא שם הפרמטר ה"מ" שלו.
+/// </summary>
+public sealed record ReportParameter(string Name, string? Label = null, FieldKind Kind = FieldKind.Text, string? Default = null, bool Required = false,
+    string? Category = null, string? Hint = null, string? Min = null, string? Max = null, int? MaxLength = null, ParameterChoice? Choice = null, string? RangeStart = null);
+
+public sealed record ChoiceOption(string Value, string? Label = null);
+
+/// <summary>
+/// בחירה מרשימה במקום הקלדה. Options: רשימה קבועה, ורק ערך ממנה מתקבל. Table: ערכים מטבלה. Sql: שאילתה שהעמודה הראשונה בה היא הערך והשנייה, אם יש, התיאור.
+/// </summary>
+public sealed record ParameterChoice(IReadOnlyList<ChoiceOption>? Options = null, string? Table = null, string? ValueColumn = null, string? LabelColumn = null, string? Sql = null);
 
 public enum ArgumentMode { Value, Null, Omit }
 

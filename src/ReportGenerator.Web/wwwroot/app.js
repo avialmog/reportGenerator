@@ -5,14 +5,14 @@ const uid = (n => () => "f" + ++n)(0);
 const select = (options, value, onchange, label) => { const s = el("select", { ariaLabel: label || "" }, ...options.map(([v, t]) => el("option", { value: v, textContent: t }))); s.value = value ?? ""; s.onchange = () => onchange(s.value); return s; };
 const button = (textContent, onclick, props = {}) => el("button", { type: "button", textContent, onclick, ...props });
 
-const KINDS = { text: "טקסט", integer: "מספר שלם", decimal: "מספר עשרוני", date: "תאריך", boolean: "כן/לא", other: "אחר" };
+const KINDS = { text: "טקסט", integer: "מספר שלם", decimal: "מספר עשרוני", date: "תאריך מלא", month: "חודש ושנה", boolean: "כן/לא", other: "אחר" };
 const AGGREGATES = [["none", "ללא"], ["count", "ספירה"], ["sum", "סכום"], ["average", "ממוצע"], ["min", "מינימום"], ["max", "מקסימום"]];
 const SUMMARIES = [["value", "ערך השדה"], ["sum", "סכום"], ["average", "ממוצע"], ["count", "ספירה"], ["min", "מינימום"], ["max", "מקסימום"]];
 const OPERATORS = { equal: "שווה ל", notEqual: "שונה מ", contains: "מכיל", startsWith: "מתחיל ב", greater: "גדול מ", greaterOrEqual: "גדול או שווה ל", less: "קטן מ", lessOrEqual: "קטן או שווה ל", isEmpty: "ריק", isNotEmpty: "לא ריק" };
 const numeric = kind => kind === "integer" || kind === "decimal";
 const name = (list, key) => list.find(x => x[0] === key)?.[1] || "";
 
-let schema = { tables: [], foreignKeys: [], procedures: [], dateFormats: [], functions: [] };
+let schema = { tables: [], foreignKeys: [], procedures: [], dateFormats: [], functions: [], formulaFunctions: [] };
 let desktop = false, databases = [], database = ""; // המסד הנבחר
 let report, plan = null, planError = "", last = null, tab = "fields", source = "tables", values = {};
 const empty = () => ({ id: null, name: "", fields: [], links: [], filters: [], sorts: [], parameters: [], groups: [], totals: [], procedure: null, sql: null, database });
@@ -22,7 +22,7 @@ async function call(url, body, options = {}) {
   let r;
   try { r = await fetch(url, { method: body === undefined ? "GET" : "POST", headers: body === undefined ? {} : { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body), ...options }); }
   catch (e) { if (e.name === "AbortError") throw e; throw new Error("אין תקשורת עם השרת. בדקו שהתוכנה פועלת."); }
-  if (!r.ok) { const e = new Error((await r.json().catch(() => ({}))).error || `השרת החזיר שגיאה ${r.status}.`); e.status = r.status; throw e; }
+  if (!r.ok) { if (r.status === 401 && url !== "/api/login") loadMe(); const e = new Error((await r.json().catch(() => ({}))).error || `השרת החזיר שגיאה ${r.status}.`); e.status = r.status; throw e; }
   return r;
 }
 const json = async (...a) => (await call(...a)).json();
@@ -36,10 +36,14 @@ const table = id => { if (indexed !== schema) { indexed = schema; byId = new Map
 const column = f => table(f.table)?.columns.find(c => c.name === f.column);
 const fn = n => schema.functions.find(x => x.name === n);
 const kindAfter = (kind, functions) => functions.reduce((k, x) => fn(x.name)?.result || k, kind);
-const kindOf = f => f.table ? kindAfter(column(f)?.kind || "other", f.functions) : f.kind || "other";
+const kindOf = f => f.table ? kindAfter(column(f)?.kind || "other", f.functions) : f.formula ? kindAfter(f.kind || "decimal", f.functions) : f.kind || "other";
+const fromDatabase = f => !!f.table || !!f.formula; // שדה מטבלה או מחושב, לעומת עמודה של פרוצדורה או שאילתה
 // ---- תיאורים מהמילון: של השדה בטבלה, אחר כך של שם השדה בכל מקום, ואחר כך התיאור ששמור ב-SQL Server ----
 let words = { tables: new Map(), fields: new Map(), topics: new Map() };
-const setWords = d => words = Object.fromEntries(["tables", "fields", "topics"].map(k => [k, new Map(Object.entries(d[k] || {}).map(([n, v]) => [n.toLowerCase(), v]))]));
+let savedLinks = [], savedCatalog = { onlyTopics: false, hiddenTables: [], hiddenFields: [] }, savedDates = {};
+const setWords = d => { savedLinks = d.links || []; if (d.catalog) savedCatalog = d.catalog; savedDates = d.dates || {}; savedFormulas = d.formulas || []; words = Object.fromEntries(["tables", "fields", "topics"].map(k => [k, new Map(Object.entries(d[k] || {}).map(([n, v]) => [n.toLowerCase(), v]))])); };
+const plainWords = () => ({ ...Object.fromEntries(["tables", "fields", "topics"].map(k => [k, Object.fromEntries(words[k])])), links: savedLinks.map(l => ({ ...l })), catalog: savedCatalog, dates: savedDates, formulas: savedFormulas });
+async function saveWords(d, relink = false) { setWords(await json("/api/dictionary", d, { method: "PUT" })); if (relink) schema = await json(`/api/schema?database=${encodeURIComponent(database)}`); changed({ replan: true }); }
 const topicOf = t => words.topics.get(t.id.toLowerCase()) || "";
 const describeTable = t => words.tables.get(t.id.toLowerCase()) || t.description || "";
 const describe = (tableId, name) => (tableId && words.fields.get(`${tableId}.${name}`.toLowerCase())) || words.fields.get(name.toLowerCase()) || (tableId && column({ table: tableId, column: name })?.description) || "";
@@ -57,9 +61,9 @@ function toServer() {
   const proc = report.procedure;
   return {
     name: report.name || null, database: report.database || null,
-    fields: report.fields.map(f => ({ table: f.table, column: f.column, header: f.header || describe(f.table, f.column) || null, aggregate: f.aggregate, format: f.format, functions: f.functions })),
-    links: proc || report.sql !== null ? [] : report.links.filter(l => !l.columns || (l.columns.length && l.columns.every(p => p.left && p.right))),
-    filters: proc || report.sql !== null ? [] : report.filters.map(f => ({ table: f.table, column: f.column, operator: f.operator, value: f.parameter ? null : f.value, parameter: f.parameter || null })),
+    fields: report.fields.map(f => ({ table: f.table, column: f.column, header: f.header || describe(f.table, f.column) || null, aggregate: f.aggregate, format: f.format, functions: f.functions, formula: f.formula || null })),
+    links: proc || report.sql !== null ? [] : report.links.filter(l => l.type === "cross" || !l.columns || (l.columns.length && l.columns.every(p => p.left && p.right))),
+    filters: proc || report.sql !== null ? [] : report.filters.map(f => ({ table: f.table, column: f.column, operator: f.operator, value: f.parameter ? null : f.value, parameter: f.parameter || null, valueKind: !f.parameter && column(f)?.kind !== "date" && numberDate(f) !== "none" && !["isEmpty", "isNotEmpty"].includes(f.operator) ? inputKind(f) : null })),
     sorts: report.sorts.filter(s => at(s.uid) >= 0).map(s => ({ field: at(s.uid), descending: s.descending })),
     parameters: report.parameters, procedure: proc, sql: report.sql,
     groups: report.groups.filter(g => at(g.uid) >= 0).map(g => ({ field: at(g.uid), descending: g.descending, pageBreak: g.pageBreak, header: items(g.header), footer: items(g.footer) })),
@@ -67,7 +71,7 @@ function toServer() {
   };
 }
 function fromServer(id, d) {
-  const fields = (d.fields || []).map(f => ({ uid: uid(), table: f.table || "", column: f.column, header: f.header || "", aggregate: f.aggregate || "none", format: f.format || {}, functions: f.functions || [] }));
+  const fields = (d.fields || []).map(f => ({ uid: uid(), table: f.table || "", column: f.column, header: f.header || "", aggregate: f.aggregate || "none", format: f.format || {}, functions: f.functions || [], formula: f.formula || null }));
   // כותרת שהגיעה מהמילון לא נחשבת כותרת שנכתבה ביד, וכך היא מתעדכנת יחד איתו
   for (const f of fields) if (f.header && f.header === describe(f.table, f.column)) f.header = "";
   const items = list => (list || []).map(i => ({ uid: fields[i.field]?.uid, fn: i.function, label: i.label || "" }));
@@ -85,6 +89,9 @@ function changed({ replan = false } = {}) {
 }
 async function updatePlan() {
   const seq = ++planSeq;
+  // בדוח שנטען מקובץ עוד לא ידוע הסוג של הנוסחאות
+  for (const f of report.fields.filter(f => f.formula && !f.kind)) try { Object.assign(f, await checkFormula(f.formula)); } catch { f.kind = "text"; }
+  if (seq !== planSeq) return;
   if (report.procedure || report.sql !== null || !report.fields.length) { plan = null; planError = ""; }
   else try { const p = await json("/api/plan", toServer()); if (seq !== planSeq) return; plan = p; planError = ""; }
   catch (e) { if (seq !== planSeq) return; planError = e.message; }
@@ -111,26 +118,27 @@ function drawTree() {
   }
   const used = new Set(report.fields.map(f => f.table)), near = new Set();
   for (const k of schema.foreignKeys) { if (used.has(k.child)) near.add(k.parent); if (used.has(k.parent)) near.add(k.child); }
-  const linkedOnly = $("linked").checked && used.size > 0, rows = [];
-  $("linkedRow").hidden = !used.size;
+  const show = $("show").value, linked = new Set(show === "none" ? schema.foreignKeys.flatMap(k => k.child === k.parent ? [] : [k.child, k.parent]) : []), rows = [];
   for (const t of schema.tables) {
-    if (linkedOnly && !used.has(t.id) && !near.has(t.id)) continue;
+    if (show === "linked" && used.size && !used.has(t.id) && !near.has(t.id)) continue;
+    if (show === "none" && linked.has(t.id)) continue;
     const about = describeTable(t), hit = `${t.id} ${about} ${topicOf(t)}`.toLowerCase().includes(q), cols = t.columns.filter(c => hit || `${c.name} ${describe(t.id, c.name)}`.toLowerCase().includes(q));
     if (cols.length) rows.push({ topic: topicOf(t), draw: () => tableItem(t, about, cols, opened.has(t.id) || (q !== "" && (!hit || rows.length <= 3)), used.has(t.id) ? "בדוח" : near.has(t.id) ? "מקושרת" : t.isView ? "תצוגה" : ""), used: used.has(t.id) });
   }
   // בלי נושאים הרשימה שטוחה. עם נושאים, טבלאות שלא שויכו מופיעות בסוף.
   const topics = [...new Set(rows.map(r => r.topic))].sort((a, b) => !a - !b || a.localeCompare(b, "he"));
-  if (!rows.length) return $("tree").replaceChildren(hint("לא נמצאו טבלאות."));
-  if (topics.length === 1 && !topics[0]) return $("tree").replaceChildren(...limited(rows));
-  $("tree").replaceChildren(...topics.map(name => {
+  const saved = formulaSection(q);
+  if (!rows.length) return $("tree").replaceChildren(saved || hint("לא נמצאו טבלאות."));
+  if (topics.length === 1 && !topics[0]) return $("tree").replaceChildren(saved, ...limited(rows));
+  $("tree").replaceChildren(saved, ...topics.map(name => {
     const own = rows.filter(r => r.topic === name), open = topicOpen.get(name) ?? (rows.length <= MANY || own.some(r => r.used));
     return lazyDetails("topic", [name || "ללא נושא", el("span", { className: "type", textContent: ` (${own.length})` })], open || (q !== "" && rows.length <= MANY), () => limited(own), v => { if (!q) topicOpen.set(name, v); });
   }));
 }
 // במסד עם אלפי טבלאות בונים רק את מה שפתוח, ומציגים את הרשימה במנות
 const MANY = 60, PAGE = 200, topicOpen = new Map();
-function lazyDetails(className, heading, open, content, onToggle) {
-  const d = el("details", { className }, el("summary", {}, ...heading)); let filled = false;
+function lazyDetails(className, heading, open, content, onToggle, tip = "") {
+  const d = el("details", { className }, el("summary", { title: tip }, ...heading)); let filled = false;
   const fill = () => { if (!filled) { filled = true; d.append(...content()); } };
   if (open) { fill(); d.open = true; }
   let first = open; // הפתיחה הראשונית מפעילה גם היא את האירוע
@@ -143,11 +151,19 @@ function limited(rows, from = 0) {
   return out;
 }
 function tableItem(t, about, cols, open, tag) {
-  return lazyDetails("table", [(about || short(t.id)) + " ", about ? el("span", { className: "type", textContent: short(t.id) + " " }) : "", el("span", { className: "tag", textContent: tag })], open,
-    () => [el("div", { className: "columns" }, ...cols.map(c => columnItem(t, c)))], v => v ? opened.add(t.id) : opened.delete(t.id));
+  return lazyDetails("table", [(about || short(t.id)) + " ", el("span", { className: "tag", textContent: tag })], open,
+    () => columnList(t, cols), v => v ? opened.add(t.id) : opened.delete(t.id), short(t.id));
+}
+// שדות מזהים ומפתחות נדרשים בעיקר לקישור, ולכן הם מקופלים בסוף. בחיפוש, או כשאין שדות אחרים, הכול מוצג.
+const SYMBOLS = { text: "א", integer: "#", decimal: "#", date: "◷", boolean: "✓", other: "•" }, keysOpen = new Set();
+function columnList(t, cols) {
+  const keys = new Set(schema.foreignKeys.flatMap(k => k.child === t.id ? k.columns.map(p => p.left) : [])), technical = cols.filter(c => c.isKey || keys.has(c.name)), plain = cols.filter(c => !technical.includes(c));
+  const list = own => el("div", { className: "columns" }, ...own.map(c => columnItem(t, c)));
+  if ($("search").value.trim() || !plain.length || technical.length < 2) return [list(cols)];
+  return [list(plain), lazyDetails("keys", [`מזהים ומפתחות (${technical.length})`], keysOpen.has(t.id) || technical.some(c => report.fields.some(f => f.table === t.id && f.column === c.name)), () => [list(technical)], v => v ? keysOpen.add(t.id) : keysOpen.delete(t.id))];
 }
 function columnItem(t, c) {
-  const d = describe(t.id, c.name), text = [d || c.name, el("span", { className: "type", textContent: ` ${d ? c.name + ", " : ""}${KINDS[c.kind]}${c.isKey ? ", מפתח" : ""}` })];
+  const d = describe(t.id, c.name), text = [el("span", { className: "kind", textContent: SYMBOLS[c.kind], ariaHidden: "true" }), d || c.name];
   let item;
   if (report.sql !== null) item = el("button", { type: "button", className: "add", title: "לחיצה או גרירה מצרפות את השדה לשאילתה", onclick: () => addToQuery(t, c) }, "+ ", ...text);
   else {
@@ -155,7 +171,7 @@ function columnItem(t, c) {
     box.onchange = () => { if (box.checked) return addField(t.id, c.name); report.fields.filter(f => f.table === t.id && f.column === c.name).forEach(dropField); changed({ replan: true }); };
     item = el("label", {}, box, el("span", {}, ...text));
   }
-  item.draggable = true;
+  item.title = `${c.name}: ${KINDS[c.kind]}${c.isKey ? ", מפתח" : ""}`; item.draggable = true;
   item.ondragstart = e => { incoming = { table: t, column: c }; e.dataTransfer.effectAllowed = "copy"; e.dataTransfer.setData("text/plain", `${quote(t.schema)}.${quote(t.name)}.${quote(c.name)}`); document.body.classList.add("dragging"); };
   item.ondragend = () => { incoming = null; document.body.classList.remove("dragging"); clearDrop(); };
   return item;
@@ -221,34 +237,146 @@ const move = (list, i, by) => { const j = i + by; if (j < 0 || j >= list.length)
 const arrows = (list, i) => [button("↑", () => move(list, i, -1), { disabled: i === 0, ariaLabel: "הזזה למעלה" }), button("↓", () => move(list, i, 1), { disabled: i === list.length - 1, ariaLabel: "הזזה למטה" })];
 
 const aggregatesFor = kind => AGGREGATES.filter(([a]) => a === "none" || a === "count" || (a === "sum" || a === "average" ? numeric(kind) : !["boolean", "other"].includes(kind)));
-let dragged = null;
+let dragged = null, expanded = null;
 function fieldsPanel() {
-  if (!report.fields.length) return [hint(report.procedure || report.sql !== null ? "השדות יופיעו כאן אחרי ההרצה הראשונה." : "מסמנים שדות ברשימת הטבלאות, או גוררים אותם לכאן. הקישורים בין הטבלאות נוצרים לבד לפי המפתחות.")];
-  const grouped = report.fields.some(f => f.aggregate !== "none");
-  return [hint("גוררים שדה או לוחצים על החצים כדי להחליף את הסדר. השדה הראשון הוא העמודה הימנית."),
+  const calculated = report.procedure || report.sql !== null ? "" : button("שדה מחושב…", () => formulaDialog(null));
+  if (!report.fields.length) return [hint(report.procedure || report.sql !== null ? "השדות יופיעו כאן אחרי ההרצה הראשונה." : "מסמנים שדות ברשימת הטבלאות, או גוררים אותם לכאן. הקישורים בין הטבלאות נוצרים לבד לפי המפתחות."), calculated];
+  const grouped = report.fields.some(f => f.aggregate !== "none" || f.isAggregate);
+  return [hint("לחיצה על שדה פותחת את האפשרויות שלו. גרירה משנה את הסדר: השדה הראשון הוא העמודה הימנית."),
     grouped ? el("p", { className: "notice good", textContent: "נבחרה פונקציית סיכום, ולכן שאר השדות עברו ל-GROUP BY: שורה אחת לכל צירוף של הערכים שלהם." }) : "", ...report.fields.map((f, i) => {
     const s = report.sorts.findIndex(x => x.uid === f.uid), sort = report.sorts[s];
-    const badges = [f.functions.length && "פונקציה", grouped && f.aggregate === "none" && "GROUP BY", f.format.hidden && "מוסתר", report.groups.some(g => g.uid === f.uid) && "קבוצה"].filter(Boolean);
-    const row = el("div", { className: "item", draggable: true }, el("span", { className: "grip", textContent: "⠿", ariaHidden: "true" }),
-      el("span", { className: "grow" }, el("strong", { textContent: title(f) }), " ", el("span", { className: "type", textContent: f.table ? `${short(f.table)}.${f.column}` : f.column })),
-      ...badges.map(b => el("span", { className: "badge", textContent: b })),
-      el("span", { className: "icons" },
-        f.table ? select(aggregatesFor(kindOf(f)).map(([v, t]) => [v, v === "none" ? "בלי סיכום" : t]), f.aggregate, v => { f.aggregate = v; changed(); }, `פונקציית סיכום ל${title(f)}`) : "",
+    const open = expanded === f.uid, badges = [f.functions.length && f.functions.map(g => fn(g.name)?.label.replace(/ \(.*/, "")).join(", "), f.aggregate !== "none" && name(AGGREGATES, f.aggregate), f.formula && "מחושב", grouped && f.aggregate === "none" && !f.isAggregate && "GROUP BY",
+      sort && `מיון ${sort.descending ? "↓" : "↑"}${report.sorts.length > 1 ? " " + (s + 1) : ""}`, f.format.hidden && "מוסתר", report.groups.some(g => g.uid === f.uid) && "קבוצה"].filter(Boolean);
+    const source = f.table ? `${short(f.table)}.${f.column}` : f.formula || f.column;
+    const row = el("div", { className: "item field" + (open ? " open" : ""), draggable: true }, el("span", { className: "grip", textContent: "⠿", ariaHidden: "true" }),
+      el("button", { type: "button", className: "expand grow", ariaExpanded: String(open), title: `${source}. לחיצה פותחת את האפשרויות של השדה`, onclick: () => { expanded = open ? null : f.uid; drawPanel(); $("panel").querySelector(".field.open .expand")?.focus(); } }, el("strong", { textContent: title(f) }), ...badges.map(b => el("span", { className: "badge", textContent: b }))),
+      button("✕", () => removeField(f), { className: "quiet", ariaLabel: `הסרת ${title(f)}`, title: "הסרה" }),
+      open ? el("div", { className: "icons options" }, headerInput(f), el("span", { className: "type", textContent: source }),
+        fromDatabase(f) && !f.isAggregate ? select(aggregatesFor(kindOf(f)).map(([v, t]) => [v, v === "none" ? "בלי סיכום" : t]), f.aggregate, v => { f.aggregate = v; changed(); }, `פונקציית סיכום ל${title(f)}`) : "",
         select([["", "בלי מיון"], ["asc", "מיון עולה ↑"], ["desc", "מיון יורד ↓"]], sort ? sort.descending ? "desc" : "asc" : "", v => {
           if (!v) report.sorts.splice(s, 1); else if (sort) sort.descending = v === "desc"; else report.sorts.push({ uid: f.uid, descending: v === "desc" });
           changed(); }, `מיון לפי ${title(f)}`),
         sort && report.sorts.length > 1 ? select(report.sorts.map((_, n) => [String(n), `עדיפות ${n + 1}`]), String(s), v => { report.sorts.splice(Number(v), 0, report.sorts.splice(s, 1)[0]); changed(); }, `עדיפות המיון של ${title(f)}`) : "",
-        button("מאפיינים", () => fieldDialog(f)), f.table ? button("שכפול", () => { report.fields.splice(i + 1, 0, { ...structuredClone(f), uid: uid() }); changed(); }, { title: "הצגת אותו שדה פעם נוספת, למשל עם פונקציה אחרת" }) : "", ...arrows(report.fields, i), button("✕", () => removeField(f), { ariaLabel: `הסרת ${title(f)}` })));
+        button("מאפיינים", () => fieldDialog(f)), f.formula ? button("עריכת הנוסחה", () => formulaDialog(f)) : "", fromDatabase(f) ? button("שכפול", () => { report.fields.splice(i + 1, 0, { ...structuredClone(f), uid: uid() }); changed(); }, { title: "הצגת אותו שדה פעם נוספת, למשל עם פונקציה אחרת" }) : "",
+        ...arrows(report.fields, i)) : null);
     row.ondragstart = e => { dragged = f; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", f.uid); row.classList.add("drag"); };
     row.ondragend = () => { dragged = null; row.classList.remove("drag"); };
     row.ondragover = e => { if (dragged && dragged !== f) { e.preventDefault(); row.classList.add("over"); } };
     row.ondragleave = () => row.classList.remove("over");
     row.ondrop = e => { e.preventDefault(); if (!dragged || dragged === f) return; const from = report.fields.indexOf(dragged), to = report.fields.indexOf(f); report.fields.splice(to, 0, report.fields.splice(from, 1)[0]); dragged = null; changed(); };
     return row;
-  })];
+  }), calculated];
+}
+
+/** התיאור של השדה, ישירות ברשימה. אפשר לשמור אותו גם במילון, לכל הדוחות. */
+function headerInput(f) {
+  const i = el("input", { value: f.header, placeholder: describe(f.table, f.column) || f.column, ariaLabel: `תיאור השדה ${f.column}`, title: "התיאור שיופיע בכותרת העמודה", maxLength: 100 });
+  const save = button("שמירה במילון", guard(async () => {
+    const text = i.value.trim(); if (!text) throw new Error("קודם כותבים תיאור.");
+    const d = plainWords(); d.fields[(f.table ? `${f.table}.${f.column}` : f.column).toLowerCase()] = text;
+    f.header = ""; await saveWords(d);
+  }), { className: "small", title: "התיאור יופיע מעכשיו בכל הדוחות" });
+  i.onchange = () => { f.header = i.value.trim(); f.autoHeader = null; changed(); };
+  i.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); i.blur(); } };
+  return el("span", { className: "row", style: "margin:0" }, i, me.isAdmin ? save : null);
+}
+
+// ---- שדות מחושבים ----
+let savedFormulas = [];
+const checkFormula = formula => json("/api/formula", { database, formula });
+function addFormula(name, formula, info, at = report.fields.length) {
+  report.fields.splice(at, 0, { uid: uid(), table: "", column: name, header: "", aggregate: "none", format: {}, functions: [], formula, kind: info.kind, isAggregate: info.isAggregate });
+}
+function formulaDialog(f) {
+  const area = el("textarea", { className: "code", dir: "ltr", rows: 4, spellcheck: false, value: f?.formula || "", required: true, maxLength: 2000 }), label = el("input", { value: f ? f.column : "", required: true, maxLength: 100, placeholder: "למשל: רווח ליחידה" });
+  const status = el("p", { className: "hint", role: "status" }), keep = el("input", { type: "checkbox" }), q = el("input", { type: "search", placeholder: "חיפוש שדה", ariaLabel: "חיפוש שדה לנוסחה" }), list = el("div", { className: "chips" });
+  const insert = text => { const a = area.selectionStart, b = area.selectionEnd; area.setRangeText(text, a, b, "end"); area.focus(); };
+  const own = [...new Set(report.fields.map(x => x.table).filter(Boolean))];
+  const draw = () => {
+    const w = q.value.trim().toLowerCase(), found = [];
+    for (const t of w ? schema.tables : schema.tables.filter(t => own.includes(t.id))) { for (const c of t.columns) if (!w || `${t.id}.${c.name} ${describe(t.id, c.name)} ${describeTable(t)}`.toLowerCase().includes(w)) { found.push([t, c]); if (found.length >= 60) break; } if (found.length >= 60) break; }
+    list.replaceChildren(...(found.length ? found.map(([t, c]) => button(fieldName(t.id, c.name), () => insert(`[${`${t.id}.${c.name}`.replaceAll("]", "]]")}]`), { className: "small", title: `${tableName(t.id)}, ${KINDS[c.kind]}` })) : [hint(w ? "לא נמצאו שדות." : "כותבים בחיפוש שם של שדה או של טבלה.")]));
+  };
+  q.oninput = draw; draw();
+  dialog(f ? "עריכת שדה מחושב" : "שדה מחושב חדש", "אישור", [labeled("שם השדה", label), labeled("נוסחה", area),
+    el("div", { className: "chips" }, ...["+", "-", "*", "/", "(", ")", "&"].map(x => button(x, () => insert(` ${x} `), { className: "small" })), ...schema.formulaFunctions.map(x => button(x.name, () => insert(x.name + "("), { className: "small", title: `${x.description}. לדוגמה: ${x.example}` }))),
+    el("div", {}, q, list), el("div", { className: "row" }, button("בדיקת הנוסחה", async () => { try { const r = await checkFormula(area.value); status.textContent = `הנוסחה תקינה. התוצאה: ${KINDS[r.kind]}${r.isAggregate ? ", סיכום. שאר השדות יעברו ל-GROUP BY" : ""}.`; } catch (e) { status.textContent = e.message; } }, { className: "small" }), status),
+    me.isAdmin ? check("להוסיף לרשימת השדות, לשימוש בכל הדוחות", keep) : null], async () => {
+    const info = await checkFormula(area.value), n = label.value.trim();
+    if (report.fields.some(x => x !== f && x.formula && x.column === n)) throw new Error("כבר יש בדוח שדה מחושב בשם הזה.");
+    if (f) Object.assign(f, { column: n, formula: area.value, kind: info.kind, isAggregate: info.isAggregate, ...(info.isAggregate ? { aggregate: "none" } : {}) }); else addFormula(n, area.value, info);
+    if (keep.checked) { const d = plainWords(); d.formulas = [...d.formulas.filter(x => x.name.toLowerCase() !== n.toLowerCase()), { name: n, formula: area.value }]; await saveWords(d); } else changed({ replan: true });
+  });
+}
+/** השדות המחושבים השמורים, בראש רשימת הטבלאות */
+function formulaSection(q) {
+  const found = savedFormulas.filter(f => f.name.toLowerCase().includes(q));
+  if (!found.length || report.sql !== null) return "";
+  return lazyDetails("topic", ["שדות מחושבים", el("span", { className: "type", textContent: ` (${found.length})` })], true, () => [el("div", { className: "columns" }, ...found.map(f => {
+    const box = el("input", { type: "checkbox", checked: report.fields.some(x => x.formula === f.formula && x.column === f.name) });
+    box.onchange = guard(async () => {
+      const old = report.fields.find(x => x.formula === f.formula && x.column === f.name);
+      if (old) return removeField(old);
+      try { const info = await checkFormula(f.formula); if (report.procedure) return showError("שדה מחושב מתאים רק לדוח שנבנה מטבלאות."); addFormula(f.name, f.formula, info); changed({ replan: true }); } catch (e) { box.checked = false; throw e; }
+    });
+    return el("div", { className: "row", style: "margin:0" }, el("label", { title: f.formula }, box, el("span", { className: "kind", textContent: "ƒ", ariaHidden: "true" }), f.name), me.isAdmin ? button("✕", guard(async () => { if (!confirm(`להסיר את ${f.name} מרשימת השדות? דוחות שכבר משתמשים בו לא ישתנו.`)) return; const d = plainWords(); d.formulas = d.formulas.filter(x => x.name !== f.name); await saveWords(d); }), { className: "quiet", ariaLabel: `הסרת ${f.name} מהרשימה` }) : null);
+  }))], () => {});
 }
 
 // ---- קישורים ----
+/** כרטיס לכל טבלה. גרירה של שדה מכרטיס אחד אל שדה בכרטיס אחר יוצרת ביניהן קישור. */
+let linkDrag = null;
+const allColumns = new Set();
+function linkCanvas() {
+  const joined = [plan.root, ...plan.steps.map(s => s.right)], ids = [...joined, ...plan.unlinked];
+  const canvas = el("div", { className: "canvas" }), svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"), cells = new Map();
+  const keyOf = (t, c) => `${t}\n${c}`, used = new Set(plan.steps.flatMap(s => s.columns.flatMap(p => [keyOf(s.left, p.left), keyOf(s.right, p.right)])));
+  const drop = (t, c, from) => {
+    if (from.table === t) return;
+    const [a, b, pair] = [from.table, t, { left: from.column, right: c }], old = report.links.find(l => samePair(l, a, b));
+    const before = (old?.columns || []).filter(p => p.left && p.right).map(p => old.left === a ? p : { left: p.right, right: p.left });
+    if (before.some(p => p.left === pair.left && p.right === pair.right)) return;
+    setLink(a, b, { foreignKey: null, columns: [...before, pair], ...(old?.type === "cross" ? { type: "left" } : {}) }); // קישור נוסף בין אותן טבלאות מצטרף לקודם
+  };
+  for (const id of ids) {
+    const t = table(id); if (!t) continue;
+    const keys = new Set(schema.foreignKeys.flatMap(k => k.child === id ? k.columns.map(p => p.left) : k.parent === id ? k.columns.map(p => p.right) : []));
+    const main = t.columns.filter(c => c.isKey || keys.has(c.name) || used.has(keyOf(id, c.name)) || report.fields.some(f => f.table === id && f.column === c.name)), shownColumns = allColumns.has(id) ? t.columns : main;
+    const card = el("div", { className: "tcard" + (plan.unlinked.includes(id) ? " alone" : "") }, el("h3", { textContent: tableName(id) }), ...shownColumns.map(c => {
+      const cell = el("div", { className: "col", draggable: true, textContent: fieldName(id, c.name), title: "גוררים אל שדה בטבלה אחרת כדי לקשר" });
+      cell.ondragstart = e => { linkDrag = { table: id, column: c.name }; e.dataTransfer.effectAllowed = "link"; e.dataTransfer.setData("text/plain", c.name); };
+      cell.ondragend = () => { linkDrag = null; clearDrop(); };
+      cell.ondragover = e => { if (linkDrag && linkDrag.table !== id) { e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = "link"; clearDrop(); cell.classList.add("over"); } };
+      cell.ondrop = e => { if (!linkDrag) return; e.preventDefault(); e.stopPropagation(); const from = linkDrag; linkDrag = null; clearDrop(); drop(id, c.name, from); };
+      cells.set(keyOf(id, c.name), cell); return cell;
+    }), main.length < t.columns.length ? button(allColumns.has(id) ? "פחות שדות" : `כל השדות (${t.columns.length})`, () => { allColumns.has(id) ? allColumns.delete(id) : allColumns.add(id); drawPanel(); }, { className: "small" }) : null);
+    card.onscroll = () => lines(); canvas.append(card);
+  }
+  const lines = () => {
+    const box = canvas.getBoundingClientRect(); if (!box.width) return;
+    svg.replaceChildren(...plan.steps.flatMap(s => s.columns.map(p => {
+      const [a, b] = [cells.get(keyOf(s.left, p.left)), cells.get(keyOf(s.right, p.right))]; if (!a || !b) return null;
+      // גובה הקו נשאר בתוך הכרטיס גם כששדה נגלל החוצה
+      const point = e => { const c = e.closest(".tcard").getBoundingClientRect(), x = e.getBoundingClientRect(); return { l: c.left - box.left, r: c.right - box.left, y: Math.min(Math.max(x.top + x.height / 2, c.top + 10), c.bottom - 6) - box.top }; };
+      const m = point(a), n = point(b), left = n.r <= m.l, right = n.l >= m.r, x1 = left ? m.l : m.r, x2 = left ? n.r : right ? n.l : n.r, bend = left ? -35 : 35;
+      const path = document.createElementNS("http://www.w3.org/2000/svg", "path"); path.setAttribute("d", `M${x1},${m.y} C${x1 + bend},${m.y} ${x2 + (left || right ? -bend : bend)},${n.y} ${x2},${n.y}`); return path;
+    })).filter(Boolean));
+  };
+  canvas.append(svg); new ResizeObserver(lines).observe(canvas);
+  return canvas;
+}
+const isSaved = key => key?.startsWith("קישור שמור: ");
+async function saveLink(s) {
+  const d = plainWords(); d.links.push({ left: s.left, right: s.right, columns: s.columns });
+  report.links = report.links.map(l => samePair(l, s.left, s.right) ? { ...l, columns: null } : l); // מעכשיו הקישור מגיע מהמבנה
+  await saveWords(d, true);
+}
+async function removeSavedLink(s) {
+  const key = schema.foreignKeys.find(k => k.name === s.foreignKey), same = (x, y) => x.length === y.length && x.every(p => y.some(q => p.left === q.left && p.right === q.right)), flip = c => c.map(p => ({ left: p.right, right: p.left }));
+  const d = plainWords(); d.links = d.links.filter(l => !((l.left === key.child && l.right === key.parent && same(l.columns, key.columns)) || (l.left === key.parent && l.right === key.child && same(flip(l.columns), key.columns))));
+  report.links = report.links.map(l => l.foreignKey === s.foreignKey ? { ...l, foreignKey: null } : l);
+  await saveWords(d, true);
+}
 const samePair = (l, a, b) => (l.left === a && l.right === b) || (l.left === b && l.right === a);
 function setLink(a, b, change) {
   const old = report.links.find(l => samePair(l, a, b));
@@ -270,24 +398,28 @@ function linksPanel() {
   if (!plan) return out;
   if (!plan.steps.length && !plan.unlinked.length) out.push(hint("כל השדות מאותה טבלה, ולכן אין צורך בקישור."));
   for (const w of plan.warnings) out.push(el("p", { className: "notice", textContent: w }));
+  if (plan.steps.length || plan.unlinked.length) out.push(hint("גוררים שדה מטבלה אחת אל שדה בטבלה אחרת כדי לקשר ביניהן. טבלה במסגרת מקווקוות עוד לא מקושרת."), linkCanvas());
   for (const s of plan.steps) {
     const choice = report.links.find(l => samePair(l, s.left, s.right)), manual = !!choice?.columns;
     const pairs = manual ? (choice.left === s.left ? choice.columns : choice.columns.map(p => ({ left: p.right, right: p.left }))) : null;
-    const options = [...s.options.map(k => [k.name, `מפתח ${k.name}`]), ["", "בחירת שדות ידנית"]];
+    const options = [...s.options.map(k => [k.name, isSaved(k.name) ? k.name : `מפתח ${k.name}`]), ["", "שדות קישור שנבחרו ידנית"]], cross = s.type === "cross";
     out.push(el("div", { className: "item" },
       el("span", { className: "grow" }, el("strong", {}, el("bdi", { textContent: tableName(s.left) }), " ↔ ", el("bdi", { textContent: tableName(s.right) })), " ", s.addedAutomatically ? el("span", { className: "badge", textContent: "טבלת ביניים" }) : null, " ",
         el("span", { className: "type", textContent: s.columns.map(p => `${p.left} = ${p.right}`).join(", ") })),
-      select(options, manual ? "" : s.foreignKey, v => v ? setLink(s.left, s.right, { foreignKey: v, columns: null }) : setLink(s.left, s.right, { foreignKey: null, columns: s.columns.map(p => ({ ...p })) }), "מפתח הקישור"),
-      select([["left", "גם שורות בלי התאמה"], ["inner", "רק שורות עם התאמה"]], s.type, v => setLink(s.left, s.right, { type: v }), "סוג הקישור"),
-      manual ? pairEditor(s.left, s.right, pairs) : null));
+      cross ? null : select(options, manual ? "" : s.foreignKey, v => v ? setLink(s.left, s.right, { foreignKey: v, columns: null }) : setLink(s.left, s.right, { foreignKey: null, columns: s.columns.map(p => ({ ...p })) }), "מפתח הקישור"),
+      select([["left", "גם שורות בלי התאמה"], ["inner", "רק שורות עם התאמה"], ["cross", "בלי קישור: כל שורה מול כל השורות"]].filter(([v]) => v !== "left" && v !== "inner" || !cross || s.options.length || choice?.columns), s.type, v => setLink(s.left, s.right, { type: v, ...(v === "cross" ? { columns: null, foreignKey: null } : {}) }), "סוג הקישור"),
+      cross ? button("ביטול", () => { report.links = report.links.filter(l => l !== choice); changed({ replan: true }); }, { className: "small" }) : null,
+      manual && me.isAdmin && !cross ? button("שמירה לכל הדוחות", guard(() => saveLink(s)), { className: "small", title: "הקישור יופיע מעכשיו כמו מפתח רגיל, בכל הדוחות" }) : null,
+      isSaved(s.foreignKey) && me.isAdmin ? button("מחיקת הקישור השמור", guard(() => removeSavedLink(s)), { className: "small" }) : null,
+      manual && !cross ? pairEditor(s.left, s.right, pairs) : null));
   }
   const joined = [plan.root, ...plan.steps.map(s => s.right)];
   for (const t of plan.unlinked) {
     const pending = report.links.find(l => l.columns && (l.left === t || l.right === t));
     const other = pending ? (pending.right === t ? pending.left : pending.right) : joined[0];
-    out.push(el("div", { className: "item" }, el("span", { className: "grow" }, el("strong", { textContent: tableName(t) }), " אין מפתח שמקשר לשאר הטבלאות. בוחרים שדות קישור:"),
+    out.push(el("div", { className: "item" }, el("span", { className: "grow" }, el("strong", { textContent: tableName(t) }), " אין מפתח שמקשר לשאר הטבלאות. גוררים שדה בין הכרטיסים, או בוחרים שדות קישור:"),
       select(joined.map(j => [j, tableName(j)]), other, v => { report.links = report.links.filter(l => l !== pending); setLink(v, t, { columns: [{ left: "", right: "" }] }); }, "טבלה לקישור"),
-      pairEditor(other, t, pending ? (pending.left === other ? pending.columns : pending.columns.map(p => ({ left: p.right, right: p.left }))) : [{ left: "", right: "" }])));
+      pairEditor(other, t, pending ? (pending.left === other ? pending.columns : pending.columns.map(p => ({ left: p.right, right: p.left }))) : [{ left: "", right: "" }]), button("להשאיר בלי קישור", () => setLink(other, t, { columns: null, foreignKey: null, type: "cross" }), { className: "small", title: "כל שורה מול כל השורות. מתאים לטבלה עם שורה אחת או מעט שורות" })));
   }
   return out;
 }
@@ -295,21 +427,30 @@ function linksPanel() {
 // ---- סינון ----
 function valueInput(kind, value, onchange, label) {
   if (kind === "boolean") return select([["", "בחירה"], ["true", "כן"], ["false", "לא"]], value, onchange, label);
-  const i = el("input", { type: kind === "date" ? "date" : numeric(kind) ? "number" : "text", value: value || "", ariaLabel: label });
+  const i = el("input", { type: kind === "date" ? "date" : kind === "month" ? "month" : numeric(kind) ? "number" : "text", value: value || "", ariaLabel: label });
+  if (kind === "month") i.placeholder = "2026-12"; // בדפדפן בלי בורר חודשים מקלידים
   if (kind === "decimal") i.step = "any";
   i.onchange = () => onchange(i.value);
   return i;
 }
+/** מספר שמייצג תאריך: לפי ההגדרה הכללית, או לפי מאפייני השדה בדוח */
+const numberDate = f => { const own = report.fields.find(x => x.table === f.table && x.column === f.column)?.format.numberDate; return (own && own !== "none" ? own : column(f)?.numberDate) || "none"; };
+const inputKind = f => ({ yearMonth: "month", yearMonthDay: "date" })[numberDate(f)] || column(f)?.kind || "text";
 function filtersPanel() {
   const all = report.fields.map(f => ({ table: f.table, column: f.column }));
   const tables = [...new Set([...all.map(f => f.table), ...report.filters.map(f => f.table)])];
   const options = tables.flatMap(t => (table(t)?.columns || []).map(c => [JSON.stringify([t, c.name]), describe(t, c.name) ? `${describe(t, c.name)} (${short(t)}.${c.name})` : `${short(t)}.${c.name}`]));
   const rows = report.filters.map((f, i) => {
-    const kind = column(f)?.kind || "text", none = f.operator === "isEmpty" || f.operator === "isNotEmpty";
+    const kind = inputKind(f), none = f.operator === "isEmpty" || f.operator === "isNotEmpty";
     const ops = Object.entries(OPERATORS).filter(([k]) => kind === "text" || (k !== "contains" && k !== "startsWith")).filter(([k]) => kind !== "boolean" || !/greater|less/i.test(k));
-    const from = select([["", "ערך קבוע"], ...report.parameters.map(p => [p.name, `פרמטר: ${p.label || p.name}`])], f.parameter || "", v => { f.parameter = v || null; changed(); }, "מקור הערך");
+    const from = select([["", "ערך קבוע"], ...report.parameters.map(p => [p.name, `פרמטר: ${p.label || p.name}`]), ["+", "פרמטר חדש…"]], f.parameter || "", v => { f.parameter = v === "+" ? newParameterFor(f) : v || null; changed(); }, "מקור הערך");
     return el("div", { className: "item" }, select(options, JSON.stringify([f.table, f.column]), v => { [f.table, f.column] = JSON.parse(v); f.operator = "equal"; f.value = ""; changed({ replan: true }); }, "שדה"),
-      select(ops, f.operator, v => { f.operator = v; changed(); }, "תנאי"), none ? null : from, none || f.parameter ? null : valueInput(kind, f.value, v => { f.value = v; changed(); }, "ערך"),
+      select([...ops, ...(kind === "boolean" || kind === "other" ? [] : [["range", "בטווח מ-עד (פרמטרים)"]])], f.operator, v => {
+        if (v === "range") {
+          const about = describe(f.table, f.column) || f.column, [from, to] = newRange(plainName(about), about, kind);
+          report.filters.splice(i, 1, { ...f, operator: "greaterOrEqual", value: "", parameter: from }, { ...f, operator: "lessOrEqual", value: "", parameter: to });
+        } else f.operator = v;
+        changed(); }, "תנאי"), none ? null : from, none || f.parameter ? null : valueInput(kind, ["month", "date"].includes(kind) && column(f)?.kind !== "date" && !/-/.test(f.value || "") ? "" : f.value, v => { f.value = v; changed(); }, "ערך"),
       button("✕", () => { report.filters.splice(i, 1); changed({ replan: true }); }, { ariaLabel: "הסרת הסינון" }));
   });
   return [hint("כל התנאים צריכים להתקיים יחד. תנאי שהפרמטר שלו נשאר ריק בהרצה לא מופעל."), ...rows,
@@ -317,14 +458,80 @@ function filtersPanel() {
 }
 
 // ---- פרמטרים ----
+const RELATIVE = [["today", "היום"], ["yesterday", "אתמול"], ["monthStart", "תחילת החודש"], ["monthEnd", "סוף החודש"], ["lastMonthStart", "תחילת החודש הקודם"], ["lastMonthEnd", "סוף החודש הקודם"], ["yearStart", "תחילת השנה"]];
+const RELATIVE_MONTHS = [["monthStart", "החודש"], ["lastMonthStart", "החודש הקודם"], ["yearStart", "ינואר השנה"]];
+/** ערך ברירת המחדל כמו שהוא יוצג בשדה, אחרי חישוב של תאריך יחסי */
+function defaultValue(p) {
+  if ((p.kind !== "date" && p.kind !== "month") || !name(RELATIVE, p.default)) return p.default || "";
+  const n = new Date(), y = n.getFullYear(), m = n.getMonth(), d = n.getDate();
+  const x = { today: [y, m, d], yesterday: [y, m, d - 1], monthStart: [y, m, 1], monthEnd: [y, m + 1, 0], lastMonthStart: [y, m - 1, 1], lastMonthEnd: [y, m, 0], yearStart: [y, 0, 1] }[p.default], r = new Date(...x);
+  return p.kind === "month" ? `${r.getFullYear()}-${String(r.getMonth() + 1).padStart(2, "0")}` : `${r.getFullYear()}-${String(r.getMonth() + 1).padStart(2, "0")}-${String(r.getDate()).padStart(2, "0")}`;
+}
+const valueOf = p => values[p.name] ?? defaultValue(p);
+/** השמות שמופיעים בשאילתה הערוכה אחרי @, בלי אלה שבתוך מחרוזות והערות */
+function sqlParameters(sql) {
+  const names = [...sql.matchAll(/--[^\n]*|\/\*[\s\S]*?\*\/|'(?:[^']|'')*'|"(?:[^"]|"")*"|\[(?:[^\]]|\]\])*\]|(?<![@\p{L}\p{N}_])@([\p{L}_][\p{L}\p{N}_]*)/gu)].map(m => m[1]).filter(Boolean);
+  return names.filter((n, i) => names.findIndex(x => x.toLowerCase() === n.toLowerCase()) === i);
+}
+const undefinedParameters = () => report.sql === null ? [] : sqlParameters(report.sql).filter(n => !report.parameters.some(p => p.name.toLowerCase() === n.toLowerCase()));
+/** ניחוש סוג לפי השם. אפשר לשנות אותו בלשונית הפרמטרים. */
+const guessKind = n => /month|period|חודש|תקופה/i.test(n) ? "month" : /date|from|until|תאריך|^מ?עד|^to$/i.test(n) ? "date" : /(id|count|year|number|qty|quantity)$|^(מספר|שנה|כמות)/i.test(n) ? "integer" : /amount|total|price|sum|סכום|מחיר/i.test(n) ? "decimal" : "text";
+function newParameterFor(f) {
+  const base = describe(f.table, f.column) || f.column, op = { greater: "מ", greaterOrEqual: "מ", less: "עד ", lessOrEqual: "עד " }[f.operator] || "";
+  const plain = (op.trim() + "_" + base).replace(/[^\p{L}\p{N}_]+/gu, "_").replace(/^_+|_+$/g, "").replace(/^(?=\p{N})/u, "_") || "param"; let n = plain;
+  for (let i = 2; report.parameters.some(p => p.name.toLowerCase() === n.toLowerCase()); i++) n = `${plain}_${i}`;
+  report.parameters.push({ name: n, label: op === "מ" ? `${base} מ-` : op + base, kind: inputKind(f), default: f.value || null, required: false });
+  return n;
+}
+const NO_CATEGORY = "כללי";
+/** מחזיר [קטגוריה, פרמטרים] לפי סדר ההופעה */
+function byCategory(list) { const m = new Map(); for (const p of list) { const c = p.category || NO_CATEGORY; m.set(c, [...(m.get(c) || []), p]); } return [...m]; }
+const choiceKind = p => p.choice?.options?.length ? "options" : p.choice?.table ? "table" : p.choice?.sql ? "sql" : "";
 function parametersPanel() {
-  return [hint("ערכים שהדוח מבקש בכל הרצה, למשל מתאריך ועד תאריך. משתמשים בהם בסינון, בפרוצדורה וב-API."), ...report.parameters.map((p, i) => el("div", { className: "item" },
-    el("span", { className: "grow" }, el("strong", { textContent: p.label || p.name }), " ", el("span", { className: "type", textContent: `${p.name}, ${KINDS[p.kind]}${p.required ? ", חובה" : ""}${p.default ? `, ברירת מחדל: ${p.default}` : ""}` })),
-    el("span", { className: "icons" }, button("עריכה", () => parameterDialog(p)), ...arrows(report.parameters, i), button("✕", () => {
-      report.parameters.splice(i, 1);
-      report.filters.forEach(f => { if (f.parameter === p.name) f.parameter = null; });
-      report.procedure?.arguments.forEach(a => { if (a.parameter === p.name) a.parameter = null; });
-      changed(); }, { ariaLabel: `הסרת ${p.name}` })))), button("הוספת פרמטר", () => parameterDialog(null))];
+  const groups = byCategory(report.parameters);
+  return [hint("ערכים שהדוח מבקש בכל הרצה, למשל מתאריך ועד תאריך. משתמשים בהם בסינון, בפרוצדורה, בשאילתה וב-API."),
+    ...groups.flatMap(([category, list]) => [groups.length > 1 || category !== NO_CATEGORY ? el("h3", { className: "category", textContent: category }) : "", ...list.map(p => {
+      const i = report.parameters.indexOf(p), about = [KINDS[p.kind], p.required && "חובה", { options: `רשימה קבועה (${p.choice?.options?.length})`, table: `רשימה מתוך ${p.choice?.table ? tableName(p.choice.table) : ""}`, sql: "רשימה לפי שאילתה" }[choiceKind(p)], p.min && `מ-${name(RELATIVE, p.min) || p.min}`, p.max && `עד ${name(RELATIVE, p.max) || p.max}`, p.rangeStart && "סוף טווח", report.parameters.some(q => q.rangeStart === p.name) && "תחילת טווח", p.default && `ברירת מחדל: ${name(RELATIVE, p.default) || p.default}`].filter(Boolean);
+      return el("div", { className: "item" }, el("span", { className: "grow" }, el("strong", { textContent: p.label || p.name }), " ", el("span", { className: "type", textContent: `${p.label ? p.name + ", " : ""}${about.join(", ")}` })),
+        el("span", { className: "icons" }, button("מאפיינים", () => parameterDialog(p)), ...arrows(report.parameters, i), button("✕", () => {
+          report.parameters.splice(i, 1); for (const q of report.parameters) if (q.rangeStart === p.name) q.rangeStart = null;
+          report.filters.forEach(f => { if (f.parameter === p.name) f.parameter = null; });
+          report.procedure?.arguments.forEach(a => { if (a.parameter === p.name) a.parameter = null; });
+          changed(); }, { className: "quiet", ariaLabel: `הסרת ${p.name}` })));
+    })]), el("div", { className: "row" }, button("הוספת פרמטר", () => parameterDialog(null)), button("הוספת טווח מ-עד", rangeDialog))];
+}
+/** זוג פרמטרים מ ועד. שניהם מוצגים בהרצה בשורה אחת. */
+function newRange(name, label, kind, category = null) {
+  const free = n => { let u = n; for (let i = 2; report.parameters.some(p => p.name.toLowerCase() === u.toLowerCase()); i++) u = `${n}_${i}`; return u; };
+  const from = free(`מ_${name}`), to = free(`עד_${name}`);
+  report.parameters.push({ name: from, label, kind, category, default: null, required: false }, { name: to, label: `${label} עד`, kind, category, default: null, required: false, rangeStart: from });
+  return [from, to];
+}
+const plainName = t => t.replace(/[^\p{L}\p{N}_]+/gu, "_").replace(/^_+|_+$/g, "") || "ערך";
+function rangeDialog() {
+  const label = el("input", { required: true, placeholder: "למשל: תאריך הזמנה", maxLength: 80 }), category = el("input", { placeholder: NO_CATEGORY, maxLength: 60 }); let kind = "date";
+  dialog("טווח מ-עד", "אישור", [labeled("כיתוב", label), labeled("סוג הערך", select([["date", "תאריך מלא"], ["month", "חודש ושנה"], ["integer", "מספר שלם"], ["decimal", "מספר עשרוני"], ["text", "טקסט"]], kind, v => kind = v)), labeled("קטגוריה", category), hint("נוצרים שני פרמטרים שמוצגים יחד. מחברים אותם לתנאי בלשונית הסינון, או כותבים אותם בשאילתה.")], () => { newRange(plainName(label.value.trim()), label.value.trim(), kind, category.value.trim() || null); changed(); });
+}
+/** שדה להזנת ערך של פרמטר: רשימה, מספר, תאריך או טקסט, עם המגבלות שהוגדרו לו */
+function parameterInput(p, value, onchange) {
+  const label = p.label || p.name;
+  if (!choiceKind(p)) {
+    const i = valueInput(p.kind, value, onchange, label);
+    if (i.tagName === "INPUT") { const limit = v => v ? defaultValue({ kind: p.kind, default: v }) : ""; if (p.kind !== "text" && p.min) i.min = limit(p.min); if (p.kind !== "text" && p.max) i.max = limit(p.max); if (p.kind === "integer") i.step = 1; if (p.maxLength) i.maxLength = p.maxLength; }
+    return i;
+  }
+  const box = el("div", { className: "choice" }, el("span", { className: "type", textContent: "טוען את הרשימה…" }));
+  const fill = options => {
+    const text = o => o.label ? o.label : o.value, menu = select([], "", onchange, label);
+    const draw = q => { const found = options.filter(o => `${text(o)} ${o.value}`.toLowerCase().includes(q)); menu.replaceChildren(el("option", { value: "", textContent: p.required ? "בחירה" : "ללא" }), ...found.map(o => el("option", { value: o.value, textContent: text(o) }))); if (value && !options.some(o => o.value === value)) menu.append(el("option", { value, textContent: value })); menu.value = value || ""; };
+    draw(""); const change = menu.onchange; menu.onchange = () => { value = menu.value; change(); };
+    const search = options.length > 25 ? el("input", { type: "search", placeholder: `חיפוש ב-${options.length} ערכים`, ariaLabel: `חיפוש ב${label}` }) : null;
+    if (search) search.oninput = () => { draw(search.value.trim().toLowerCase()); };
+    box.replaceChildren(...[search, menu].filter(Boolean));
+  };
+  if (p.choice.options?.length) fill(p.choice.options);
+  else json("/api/choices", { report: { ...toServer(), parameters: [p] }, parameter: p.name }).then(fill, e => box.replaceChildren(valueInput(p.kind, value, onchange, label), el("span", { className: "type", textContent: `הרשימה לא נטענה: ${e.message}` })));
+  return box;
 }
 
 // ---- פרוצדורה ----
@@ -360,17 +567,17 @@ function queryPanel() {
   const area = el("textarea", { className: "code", dir: "ltr", spellcheck: false, ariaLabel: "השאילתה", rows: 14 }), message = el("p", { className: "notice", role: "status", hidden: true });
   const say = (text, bad) => { message.textContent = text; message.className = "notice" + (bad ? " error" : " good"); message.hidden = false; };
   if (report.sql === null) {
-    area.readOnly = true;
+    area.readOnly = true; const allowed = me.allowSql;
     const edit = button("עריכת השאילתה", () => {
       if (!confirm("אחרי המעבר לעריכה, הקישורים והסינון נקבעים רק בטקסט של השאילתה. אפשר לחזור לבנייה האוטומטית. להמשיך?")) return;
       const { sql, columns } = edit.result; built = structuredClone(report);
-      report.fields.forEach((f, i) => Object.assign(f, { kind: shown(f), table: "", column: columns[i], header: "", aggregate: "none", functions: [] }));
+      report.fields.forEach((f, i) => Object.assign(f, { kind: shown(f), table: "", column: columns[i], header: "", aggregate: "none", functions: [], formula: null }));
       Object.assign(report, { sql, links: [], filters: [] }); changed({ replan: true });
     }, { disabled: true });
     const blank = button("כתיבת שאילתה מאפס", () => { built = structuredClone(report); report = { ...empty(), id: report.id, name: report.name, parameters: report.parameters, sql: "SELECT " }; clearResult(); changed({ replan: true }); });
-    if (!report.fields.length) return [hint("אחרי שבוחרים שדות, השאילתה מופיעה כאן ואפשר לערוך אותה."), blank];
+    if (!report.fields.length) return [hint(allowed ? "אחרי שבוחרים שדות, השאילתה מופיעה כאן ואפשר לערוך אותה." : "אחרי שבוחרים שדות, השאילתה מופיעה כאן."), allowed ? blank : ""];
     json("/api/sql", toServer()).then(r => { area.value = r.sql; edit.result = r; edit.disabled = false; }, e => say(e.message, true));
-    return [hint("זו השאילתה שנבנתה מהשדות, מהקישורים ומהסינון. בהרצה מתווספת מגבלת שורות."), area, el("div", { className: "row" }, edit), message];
+    return [hint("זו השאילתה שנבנתה מהשדות, מהקישורים ומהסינון. בהרצה מתווספת מגבלת שורות."), area, el("div", { className: "row" }, allowed ? edit : null, allowed ? blank : null), message];
   }
   area.value = report.sql;
   area.oninput = () => { report.sql = area.value; message.hidden = true; if (last) $("stale").hidden = false; };
@@ -379,7 +586,7 @@ function queryPanel() {
     check.disabled = true;
     try { await call("/api/sql/check", toServer()); say("השאילתה תקינה."); } catch (e) { say(e.message, true); } finally { check.disabled = false; }
   });
-  const used = [...new Set([...area.value.matchAll(/(?<![@\p{L}\p{N}_])@([\p{L}_][\p{L}\p{N}_]*)/gu)].map(m => m[1]))].filter(n => !report.parameters.some(p => p.name.toLowerCase() === n.toLowerCase()));
+  const used = undefinedParameters();
   return [hint("אפשר לכתוב פקודת SELECT אחת. לחיצה על שדה ברשימת הטבלאות, או גרירה שלו לכאן, מצרפת אותו לשאילתה, יחד עם הקישור לטבלה שלו. פרמטרים של הדוח כותבים עם @ לפני השם. השאילתה נבדקת מול המסד גם לפני כל הרצה."), area,
     el("div", { className: "row" }, check, button("הרצה", startRun, { className: "main", title: "Ctrl+Enter" }),
       built && built.sql === null ? button("חזרה לבנייה האוטומטית", () => { if (!confirm("השינויים בשאילתה יאבדו. לחזור?")) return; report = { ...built, id: report.id, name: report.name, database: report.database }; built = null; clearResult(); changed({ replan: true }); }) : null,
@@ -483,15 +690,20 @@ function dialog(heading, ok, body, onOk, cancelText = "ביטול") {
   if (!$("dialog").open) $("dialog").showModal();
 }
 $("dlgCancel").onclick = () => $("dialog").close();
+/** שאלה של כן או לא, בלי לעצור את שאר המסך כמו חלון של הדפדפן */
+const ask = (heading, text, yes) => new Promise(done => {
+  let answer = false; dialog(heading, yes, text.split("\n").map(textContent => el("p", { textContent, style: "margin:0" })), () => { answer = true; });
+  $("dialog").addEventListener("close", () => done(answer), { once: true });
+});
 const labeled = (text, input) => el("label", { className: "f" }, text, input);
 const check = (text, input) => el("label", { className: "c" }, input, text);
 
 function fieldDialog(original, target = original) {
   const f = { ...original, functions: structuredClone(original.functions) };
   // כשהפונקציות משתנות, הסוג של השדה משתנה, והדיאלוג נבנה מחדש עם האפשרויות המתאימות לו
-  const kind = shown(f), base = kindOf(f), m = f.format, x = {}, source = column(f)?.kind;
+  const kind = shown(f), base = kindOf(f), m = f.format, x = {}, source = f.formula ? f.kind || "decimal" : column(f)?.kind;
   const redraw = change => { const y = read(); change(y.functions); fieldDialog({ ...f, ...y }, target); };
-  const functionRows = f.table ? el("div", {}, "פונקציות SQL", ...f.functions.map((g, i) => {
+  const functionRows = fromDatabase(f) ? el("div", {}, "פונקציות SQL", ...f.functions.map((g, i) => {
     const before = kindAfter(source, f.functions.slice(0, i)), info = fn(g.name);
     const arg = info?.argument === "none" || !info ? null : el("input", { value: g.argument || "", placeholder: info.argumentLabel, ariaLabel: info.argumentLabel, size: 14, type: info.argument === "number" || numeric(before) ? "number" : "text", step: "any" });
     if (arg) arg.oninput = () => g.argument = arg.value;
@@ -503,15 +715,16 @@ function fieldDialog(original, target = original) {
   x.aggregate = select(aggregatesFor(base), f.aggregate, () => {});
   x.decimals = el("input", { type: "number", min: 0, max: 10, value: m.decimals ?? "", placeholder: "אוטומטי" });
   x.thousands = select([["", "אוטומטי"], ["1", "כן: 1,234"], ["0", "לא: 1234"]], m.thousands === true ? "1" : m.thousands === false ? "0" : "", () => {});
+  if (["integer", "decimal", "text"].includes(source || f.kind) && !f.functions.length && ["none", "min", "max"].includes(f.aggregate)) x.nd = select([["", column(f)?.numberDate && column(f).numberDate !== "none" ? "לפי ההגדרה הכללית" : "לא"], ["yearMonth", "חודש ושנה: 202612 ← 12/2026"], ["yearMonthDay", "תאריך מלא: 20261230 ← 30/12/2026"], ...(column(f)?.numberDate && column(f).numberDate !== "none" ? [["none", "להציג כמספר"]] : [])], m.numberDate || "", () => {});
   x.date = select([["", "אוטומטי"], ...schema.dateFormats.map(d => [d, d])], m.dateFormat || "", () => {});
   x.align = select([["auto", "אוטומטי"], ["right", "ימין"], ["center", "מרכז"], ["left", "שמאל"]], m.align || "auto", () => {});
   x.width = el("input", { type: "number", min: 40, max: 800, value: m.width ?? "", placeholder: "אוטומטי" });
   x.hidden = el("input", { type: "checkbox", checked: !!m.hidden });
   const int = i => i.value === "" ? null : Number(i.value);
   const read = () => ({ header: x.header.value.trim(), aggregate: x.aggregate.value || "none", functions: f.functions,
-    format: { decimals: int(x.decimals), thousands: x.thousands.value === "" ? null : x.thousands.value === "1", dateFormat: x.date.value || null, align: x.align.value, width: int(x.width), hidden: x.hidden.checked } });
-  dialog(`מאפייני השדה ${f.column}`, "אישור", [labeled("כותרת", x.header), functionRows, f.table ? labeled("פונקציית סיכום (שאר השדות עוברים ל-GROUP BY)", x.aggregate) : null, numeric(kind) || numeric(base) || f.aggregate !== "none" ? labeled("ספרות אחרי הנקודה", x.decimals) : null,
-    numeric(kind) || numeric(base) ? labeled("הפרדת אלפים", x.thousands) : null, kind === "date" ? labeled("תבנית תאריך", x.date) : null, labeled("יישור", x.align), labeled("רוחב העמודה (פיקסלים)", x.width),
+    format: { decimals: int(x.decimals), thousands: x.thousands.value === "" ? null : x.thousands.value === "1", dateFormat: x.date.value || null, align: x.align.value, width: int(x.width), hidden: x.hidden.checked, numberDate: x.nd ? x.nd.value || null : null } });
+  dialog(`מאפייני השדה ${f.column}`, "אישור", [labeled("כותרת", x.header), functionRows, fromDatabase(f) && !f.isAggregate ? labeled("פונקציית סיכום (שאר השדות עוברים ל-GROUP BY)", x.aggregate) : null, numeric(kind) || numeric(base) || f.aggregate !== "none" ? labeled("ספרות אחרי הנקודה", x.decimals) : null,
+    numeric(kind) || numeric(base) ? labeled("הפרדת אלפים", x.thousands) : null, x.nd ? labeled("הערך מייצג תאריך", x.nd) : null, kind === "date" || x.nd ? labeled("תבנית תאריך", x.date) : null, labeled("יישור", x.align), labeled("רוחב העמודה (פיקסלים)", x.width),
     check("הסתרת השדה בדוח. עדיין אפשר למיין, לקבץ ולסכם לפיו", x.hidden)], () => {
     const y = read(), labels = y.functions.map(g => fn(g.name)?.label.replace(/ \(.*/, "")).join(", ");
     const automatic = !y.header || y.header === target.autoHeader; // כותרת שנכתבה ביד לא מוחלפת
@@ -522,15 +735,52 @@ function fieldDialog(original, target = original) {
   });
 }
 function parameterDialog(p, suggested = "") {
-  const x = { name: el("input", { value: p?.name || suggested, required: true, pattern: "[\\p{L}_][\\p{L}\\p{N}_]*", title: "אותיות, ספרות וקו תחתון, בלי רווחים" }), label: el("input", { value: p?.label || "" }), required: el("input", { type: "checkbox", checked: !!p?.required }) };
-  const holder = el("div"); let def = p?.default || "", kind = p?.kind || "text";
-  const drawDefault = () => holder.replaceChildren(labeled("ברירת מחדל", valueInput(kind, def, v => def = v, "ברירת מחדל"))); drawDefault();
-  dialog(p ? "עריכת פרמטר" : "פרמטר חדש", "אישור", [labeled("שם (משמש גם ב-API)", x.name), labeled("כיתוב שיוצג בהרצה", x.label),
-    labeled("סוג", select(Object.entries(KINDS), kind, v => { kind = v; def = ""; drawDefault(); })), holder, check("חובה להזין ערך", x.required)], () => {
+  const x = { name: el("input", { value: p?.name || suggested, required: true, pattern: "[\\p{L}_][\\p{L}\\p{N}_]*", title: "אותיות, ספרות וקו תחתון, בלי רווחים" }), label: el("input", { value: p?.label || "", maxLength: 100 }), category: el("input", { value: p?.category || "", placeholder: NO_CATEGORY, maxLength: 60 }), hint: el("input", { value: p?.hint || "", maxLength: 200 }), required: el("input", { type: "checkbox", checked: !!p?.required }) };
+  x.category.setAttribute("list", "categories");
+  const categories = el("datalist", { id: "categories" }, ...[...new Set(report.parameters.map(q => q.category).filter(Boolean))].map(value => el("option", { value })));
+  const d = { default: p?.default || "", min: p?.min || "", max: p?.max || "", maxLength: p?.maxLength ?? "" }, limits = el("div", { className: "form" }), source = el("div", { className: "form" });
+  let kind = p?.kind || (suggested ? guessKind(suggested) : "text"), mode = p ? choiceKind(p) : "";
+  const choice = { options: (p?.choice?.options || []).map(o => o.label ? `${o.value} = ${o.label}` : o.value).join("\n"), table: p?.choice?.table || "", valueColumn: p?.choice?.valueColumn || "", labelColumn: p?.choice?.labelColumn || "", sql: p?.choice?.sql || "" };
+  /** ערך קבוע, ובתאריך גם ערך יחסי */
+  const valueRow = (key, text) => {
+    const relative = kind === "date" || kind === "month" ? select([["", kind === "month" ? "חודש קבוע" : "תאריך קבוע"], ...(kind === "month" ? RELATIVE_MONTHS : RELATIVE)], name(RELATIVE, d[key]) ? d[key] : "", v => { d[key] = v; drawLimits(); }, text) : null;
+    return el("div", {}, text, el("div", { className: "row" }, relative, relative?.value ? null : valueInput(kind, d[key], v => d[key] = v, text)));
+  };
+  const drawLimits = () => limits.replaceChildren(valueRow("default", "ברירת מחדל"), ...(numeric(kind) || kind === "date" || kind === "month" ? [valueRow("min", "הערך הנמוך ביותר"), valueRow("max", "הערך הגבוה ביותר")] : []),
+    ...(kind === "text" ? [labeled("אורך מרבי", (() => { const i = el("input", { type: "number", min: 1, max: 4000, value: d.maxLength, placeholder: "ללא הגבלה" }); i.onchange = () => d.maxLength = i.value; return i; })())] : []));
+  const build = () => {
+    if (mode === "options") {
+      const options = choice.options.split("\n").map(l => l.trim()).filter(Boolean).map(l => { const [, v, t] = /^(.*?)(?:\s*=\s*(.*))?$/.exec(l); return { value: v.trim(), label: t || null }; });
+      if (!options.length) throw new Error("הרשימה ריקה. כותבים ערך בכל שורה."); return { options };
+    }
+    if (mode === "table") { if (!choice.table || !choice.valueColumn) throw new Error("יש לבחור טבלה ושדה ערך."); return { table: choice.table, valueColumn: choice.valueColumn, labelColumn: choice.labelColumn || null }; }
+    if (mode === "sql") { if (!choice.sql.trim()) throw new Error("השאילתה של הרשימה ריקה."); return { sql: choice.sql }; }
+    return null;
+  };
+  const drawSource = () => {
+    const parts = [labeled("איך בוחרים ערך", select([["", "הקלדה חופשית"], ["options", "רשימה קבועה"], ["table", "רשימה מתוך טבלה"], ...(me.allowSql || mode === "sql" ? [["sql", "רשימה לפי שאילתה"]] : [])], mode, v => { mode = v; drawSource(); }))], preview = el("p", { className: "hint", role: "status" });
+    if (mode === "options") { const t = el("textarea", { rows: 5, value: choice.options, placeholder: "1 = פעיל\n2 = סגור" }); t.oninput = () => choice.options = t.value; parts.push(labeled("ערך בכל שורה. אפשר להוסיף תיאור אחרי סימן =", t)); }
+    if (mode === "table") {
+      const own = new Set([...report.fields, ...report.filters].map(f => f.table).filter(Boolean)), all = [...schema.tables].sort((a, b) => own.has(b.id) - own.has(a.id));
+      const columns = (table(choice.table)?.columns || []).map(c => [c.name, fieldName(choice.table, c.name)]);
+      parts.push(labeled("טבלה", select([["", "בחירת טבלה"], ...all.map(t => [t.id, tableName(t.id)])], choice.table, v => { choice.table = v; const t = table(v); choice.valueColumn = t?.columns.find(c => c.isKey)?.name || t?.columns[0]?.name || ""; choice.labelColumn = t?.columns.find(c => c.kind === "text")?.name || ""; drawSource(); })),
+        labeled("הערך שיישלח", select([["", "בחירת שדה"], ...columns], choice.valueColumn, v => choice.valueColumn = v)), labeled("התיאור שיוצג", select([["", "כמו הערך"], ...columns], choice.labelColumn, v => choice.labelColumn = v)));
+    }
+    if (mode === "sql") { const t = el("textarea", { className: "code", dir: "ltr", rows: 4, value: choice.sql, placeholder: "SELECT Id, Name FROM dbo.Table ORDER BY Name", spellcheck: false }); t.oninput = () => choice.sql = t.value; parts.push(labeled("העמודה הראשונה היא הערך, השנייה התיאור", t)); }
+    if (mode === "table" || mode === "sql") parts.push(el("div", { className: "row" }, button("בדיקת הרשימה", async () => {
+      preview.textContent = "טוען…";
+      try { const o = await json("/api/choices", { report: { ...toServer(), parameters: [{ name: "x", kind, choice: build() }] }, parameter: "x" }); preview.textContent = o.length ? `${o.length} ערכים: ${o.slice(0, 5).map(v => v.label || v.value).join(", ")}${o.length > 5 ? "…" : ""}` : "הרשימה ריקה."; } catch (e) { preview.textContent = e.message; }
+    }, { className: "small" }), preview));
+    source.replaceChildren(...parts);
+  };
+  drawLimits(); drawSource();
+  dialog(p ? `מאפייני הפרמטר ${p.name}` : "פרמטר חדש", "אישור", [labeled("שם (משמש גם בשאילתה וב-API)", x.name), labeled("כיתוב שיוצג בהרצה", x.label), labeled("קטגוריה", x.category), categories,
+    labeled("סוג הערך", select(Object.entries(KINDS), kind, v => { kind = v; Object.assign(d, { default: "", min: "", max: "", maxLength: "" }); drawLimits(); })), source, limits, labeled("הסבר למי שמריץ", x.hint), check("חובה להזין ערך", x.required)], () => {
     const n = x.name.value.trim();
-    if (report.parameters.some(q => q !== p && q.name === n)) throw new Error("כבר יש פרמטר בשם הזה.");
-    const v = { name: n, label: x.label.value.trim() || null, kind, default: def || null, required: x.required.checked };
-    if (p) { for (const f of [...report.filters, ...(report.procedure?.arguments || [])]) if (f.parameter === p.name) f.parameter = n; Object.assign(p, v); } else report.parameters.push(v);
+    if (report.parameters.some(q => q !== p && q.name.toLowerCase() === n.toLowerCase())) throw new Error("כבר יש פרמטר בשם הזה.");
+    const v = { name: n, label: x.label.value.trim() || null, category: x.category.value.trim() || null, hint: x.hint.value.trim() || null, kind, default: d.default || null, min: d.min || null, max: d.max || null, maxLength: kind === "text" && d.maxLength ? Number(d.maxLength) : null, choice: build(), required: x.required.checked, rangeStart: p?.rangeStart || null };
+    if (p) for (const q of report.parameters) if (q.rangeStart === p.name) q.rangeStart = n;
+    if (p) { for (const f of [...report.filters, ...(report.procedure?.arguments || [])]) if (f.parameter === p.name) f.parameter = n; if (p.name !== n) { values[n] = values[p.name]; } if (p.default !== v.default) delete values[n]; Object.assign(p, v); } else report.parameters.push(v);
     changed();
   });
 }
@@ -551,16 +801,31 @@ $("cancel").onclick = () => { if (!report.procedure || confirm("ביטול על�
 function startRun() {
   showError("");
   if (!report.procedure && report.sql === null && !report.fields.length) return showError("יש לבחור לפחות שדה אחד.");
+  // פרמטר שנכתב בשאילתה ועוד לא הוגדר נוסף לבד, והערך שלו מתבקש עכשיו
+  const found = undefinedParameters();
+  if (found.length) { for (const n of found) report.parameters.push({ name: n, label: null, kind: guessKind(n), default: null, required: false }); changed(); }
   if (!report.parameters.length && !report.procedure) return guard(execute)();
-  const inputs = report.parameters.map(p => labeled((p.label || p.name) + (p.required ? " *" : ""), valueInput(p.kind, values[p.name] ?? p.default ?? "", v => values[p.name] = v, p.label || p.name)));
-  dialog("הרצת הדוח", report.procedure ? "הרצת הפרוצדורה" : "הרצה", [...inputs, report.procedure ? el("p", { className: "notice", textContent: `תורץ הפרוצדורה ${report.procedure.id}. פרוצדורה יכולה גם לשנות נתונים במסד.` }) : null], () => {
-    const missing = report.parameters.find(p => p.required && !(values[p.name] ?? p.default)); if (missing) throw new Error(`יש להזין ערך עבור ${missing.label || missing.name}.`);
+  const groups = byCategory(report.parameters), range = p => report.parameters.find(q => q.rangeStart === p.name && (q.category || "") === (p.category || "")), one = p => {
+    if (p.rangeStart && report.parameters.some(q => q.name === p.rangeStart && range(q) === p)) return null; // מוצג יחד עם ההתחלה
+    const end = range(p); if (!end) return single(p);
+    return el("div", { className: "f" }, el("span", { textContent: `${p.label || p.name}${p.required || end.required ? " *" : ""}` }), el("div", { className: "row range" }, "מ", parameterInput({ ...p, label: `${p.label || p.name} מ` }, valueOf(p), v => values[p.name] = v), "עד", parameterInput(end, valueOf(end), v => values[end.name] = v)), p.hint ? el("span", { className: "type", textContent: p.hint }) : null);
+  }, single = p => el("div", { className: "f" }, el("span", { textContent: `${p.label || p.name}${p.required ? " *" : ""}${found.includes(p.name) ? ` (פרמטר חדש, ${KINDS[p.kind]})` : ""}` }), parameterInput(p, valueOf(p), v => values[p.name] = v), p.hint ? el("span", { className: "type", textContent: p.hint }) : null);
+  const inputs = groups.map(([category, list]) => groups.length > 1 || category !== NO_CATEGORY ? el("fieldset", {}, el("legend", { textContent: category }), ...list.map(one).filter(Boolean)) : el("div", { className: "form" }, ...list.map(one).filter(Boolean)));
+  dialog("הרצת הדוח", report.procedure ? "הרצת הפרוצדורה" : "הרצה", [report.parameters.length && !report.procedure ? hint("ערך ריק: התנאי שלו לא מופעל.") : null, ...inputs, report.procedure ? el("p", { className: "notice", textContent: `תורץ הפרוצדורה ${report.procedure.id}. פרוצדורה יכולה גם לשנות נתונים במסד.` }) : null], () => {
+    const missing = report.parameters.find(p => p.required && !valueOf(p)); if (missing) throw new Error(`יש להזין ערך עבור ${missing.label || missing.name}.`);
     guard(execute)(); // לא ממתינים: הדיאלוג נסגר וההרצה ממשיכה ברקע
   });
 }
 async function execute() {
-  const used = Object.fromEntries(report.parameters.map(p => [p.name, values[p.name] ?? p.default ?? ""])), owner = report;
-  const sent = toServer(), r = await work("הדוח רץ,", signal => json("/api/run", { report: sent, values: used }, { signal }));
+  const used = Object.fromEntries(report.parameters.map(p => [p.name, valueOf(p)])), owner = report;
+  const sent = toServer(); let counted = null;
+  if (!report.procedure) {
+    try { counted = await work("בודק כמה רשומות יחזרו,", signal => json("/api/count", { report: sent, values: used }, { signal })); }
+    catch (e) { if (e.status !== 502 || !await ask("ספירת הרשומות נכשלה", `${e.message}\nלהריץ את הדוח בלי לדעת כמה רשומות יחזרו?`, "הרצה")) throw e; }
+    if (owner !== report) return;
+    if (counted?.confirm && !await ask("הדוח גדול", `הדוח יחזיר ${counted.exact ? "" : "יותר מ-"}${(counted.exact ? counted.rows : counted.limit).toLocaleString("en")} רשומות. להריץ אותו? אפשר גם לבטל ולהוסיף סינון.`, "הרצה")) return;
+  }
+  const r = await work("הדוח רץ,", signal => json("/api/run", { report: sent, values: used }, { signal }));
   if (owner !== report) return; // בינתיים נפתח דוח אחר
   if (report.procedure || report.sql !== null) {
     // שדה שהוסר מהשאילתה מוסר גם מהדוח
@@ -568,7 +833,7 @@ async function execute() {
     for (const c of r.sourceColumns) { const f = report.fields.find(x => x.column === c.header); if (f) f.kind = c.kind; else report.fields.push({ uid: uid(), table: "", column: c.header, header: "", kind: c.kind, aggregate: "none", format: {}, functions: [] }); }
     drawTabs(); drawPanel();
   }
-  drawResult(r, used);
+  drawResult(r, used, counted);
   if (JSON.stringify(sent) !== JSON.stringify(toServer())) refreshLayout(); // הדוח נערך בזמן ההרצה
 }
 function reportTable(r) {
@@ -588,19 +853,24 @@ function reportTable(r) {
   }
   return el("table", { className: "report" }, el("thead", {}, el("tr", {}, ...r.columns.map(c => cell("th", c.header, { ...c, kind: "" })))), body);
 }
-function drawResult(r, used) {
-  last = { runId: r.runId, values: used };
+function drawResult(r, used, counted = last?.counted) {
+  last = { runId: r.runId, values: used, counted };
+  const total = counted?.rows == null ? "" : `${counted.exact ? "" : "יותר מ-"}${(counted.exact ? counted.rows : counted.limit).toLocaleString("en")} רשומות`;
   $("stale").hidden = true; $("export").disabled = false;
   const details = r.rows.filter(x => x.kind === "detail").length, notes = [...r.warnings];
   if (r.shortened) notes.push("מוצג רק תחילת הדוח. הסיכומים שמוצגים והייצוא כוללים את כל השורות שהתקבלו.");
   else if (r.truncated) notes.push(`מוצגות ${details} השורות הראשונות, והסיכומים כוללים רק אותן. בייצוא ייכללו עד ${schema.exportRows.toLocaleString("en")} שורות.`);
+  const title2 = p => report.parameters.some(q => q.rangeStart === p.name) ? `${p.label || p.name} מ` : p.label || p.name;
+  const show = (p, v) => p.choice?.options?.find(o => o.value === v)?.label ? p.choice.options.find(o => o.value === v).label : v === "" || v === undefined ? "ללא" : p.kind === "date" || p.kind === "month" ? v.slice(0, 10).split("-").reverse().join("/") : p.kind === "boolean" ? (v === "true" ? "כן" : "לא") : v;
+  last.summary = report.parameters.filter(p => p.name in used).map(p => `${title2(p)}: \u2068${show(p, used[p.name])}\u2069`).join("  |  ");
+  $("used").hidden = !last.summary && !total; $("usedText").textContent = [total, last.summary].filter(Boolean).join("  |  "); $("changeValues").hidden = !report.parameters.length;
   const outs = Object.entries(r.outputs);
   if (outs.length) notes.push("ערכים שהפרוצדורה החזירה: " + outs.map(([k, v]) => `\u2066${k} = ${v ?? "NULL"}\u2069`).join(", "));
   $("messages").replaceChildren(...notes.map(textContent => el("p", { className: "notice", textContent })));
   $("output").replaceChildren(!r.columns.length ? hint("הפרוצדורה הסתיימה ולא החזירה טבלה.") : details ? reportTable(r) : hint("לא נמצאו שורות שמתאימות לדוח."));
   $("sql").textContent = r.sql || ""; $("sqlBox").hidden = !r.sql;
 }
-function clearResult() { last = null; running?.abort(); $("export").disabled = true; $("stale").hidden = $("sqlBox").hidden = true; $("messages").replaceChildren(); $("output").replaceChildren(hint("אחרי ההרצה הדוח יופיע כאן.")); }
+function clearResult() { last = null; running?.abort(); $("export").disabled = true; $("used").hidden = $("stale").hidden = $("sqlBox").hidden = true; $("messages").replaceChildren(); $("output").replaceChildren(hint("אחרי ההרצה הדוח יופיע כאן.")); }
 
 // ---- ייצוא ----
 function exportDialog() {
@@ -625,7 +895,7 @@ function exportDialog() {
 }
 function printReport(r, heading, orientation) {
   const note = r.truncated || r.shortened ? el("p", { textContent: "הדוח ארוך מהמותר בהדפסה ומוצג רק תחילתו. לכל הנתונים יש לייצא ל-Excel." }) : null;
-  $("print").replaceChildren(el("style", { textContent: `@page{size:A4 ${orientation};margin:12mm}` }), el("h1", { textContent: heading }), ...(note ? [note] : []), reportTable(r));
+  $("print").replaceChildren(el("style", { textContent: `@page{size:A4 ${orientation};margin:12mm}` }), el("h1", { textContent: heading }), ...(last?.summary ? [el("p", { textContent: last.summary })] : []), ...(note ? [note] : []), reportTable(r));
   const old = document.title; document.title = heading; document.body.classList.add("printing");
   addEventListener("afterprint", () => { document.title = old; document.body.classList.remove("printing"); $("print").replaceChildren(); }, { once: true });
   window.print();
@@ -633,7 +903,7 @@ function printReport(r, heading, orientation) {
 
 // ---- מילון ----
 /** מציע נושא לטבלאות בלי נושא: לפי הסכמה, אחר כך לפי המילה הראשונה בשם, ואחר כך לפי הטבלאות שמקושרות אליהן */
-function suggestTopics(known) {
+function suggestTopics(known, schema) {
   const result = new Map(), key = t => t.id.toLowerCase(), free = () => schema.tables.filter(t => !known.has(key(t)) && !result.has(key(t)));
   const group = (list, nameOf, least) => { const m = new Map(); for (const t of list) { const n = nameOf(t); if (n) m.set(n, [...(m.get(n) || []), t]); } for (const [n, own] of m) if (own.length >= least) for (const t of own) result.set(key(t), n); };
   const count = new Map(); for (const t of schema.tables) count.set(t.schema, (count.get(t.schema) || 0) + 1);
@@ -653,8 +923,16 @@ function suggestTopics(known) {
   }
   return result;
 }
-function dictionaryDialog() {
-  const draft = { tables: new Map(words.tables), fields: new Map(words.fields), topics: new Map(words.topics) }, rows = el("div", { className: "words" }), search = el("input", { type: "search", placeholder: "חיפוש", ariaLabel: "חיפוש במילון" }), notes = el("div");
+async function dictionaryDialog() {
+  // כאן רואים גם את מה שהוצא מהמחולל, כדי שאפשר יהיה להחזיר אותו
+  const full = await json(`/api/schema?database=${encodeURIComponent(database)}&all=true`), byName = new Map(full.tables.map(t => [t.id, t]));
+  const dates = new Map(Object.entries(savedDates).map(([k, v]) => [k.toLowerCase(), v]));
+  const catalog = { onlyTopics: savedCatalog.onlyTopics, tables: new Set(savedCatalog.hiddenTables.map(x => x.toLowerCase())), fields: new Set(savedCatalog.hiddenFields.map(x => x.toLowerCase())) };
+  const included = (set, id, title) => { const c = el("input", { type: "checkbox", checked: !set.has(id.toLowerCase()), title, ariaLabel: title }); c.onchange = () => c.checked ? set.delete(id.toLowerCase()) : set.add(id.toLowerCase()); return c; };
+  /** שדה מספרי שמייצג תאריך, לכל הדוחות */
+  const dateSelect = (own, c) => { const k = own.toLowerCase(), n = c.name.toLowerCase(); return select([["none", "ערך רגיל"], ["yearMonth", "חודש: 202612"], ["yearMonthDay", "תאריך: 20261230"]], dates.get(k) || dates.get(n) || "none", v => { if (v === "none" && !dates.has(n)) dates.delete(k); else dates.set(k, v); }, `${c.name} מייצג תאריך`); };
+  const labelOf = t => { const a = draft.tables.get(t.id.toLowerCase()) || t.description; return a ? `${a} (${short(t.id)})` : short(t.id); };
+  const draft = { tables: new Map(words.tables), fields: new Map(words.fields), topics: new Map(words.topics) }, links = savedLinks.map(l => ({ ...l })), formulas = [...savedFormulas], rows = el("div", { className: "words" }), search = el("input", { type: "search", placeholder: "חיפוש", ariaLabel: "חיפוש במילון" }), notes = el("div");
   let current = "";
   const topicNames = el("datalist", { id: "topicNames" });
   const topicInput = t => {
@@ -664,13 +942,13 @@ function dictionaryDialog() {
   const fillTopics = () => topicNames.replaceChildren(...[...new Set(draft.topics.values())].sort().map(value => el("option", { value })));
   const put = (map, key, value) => value.trim() ? map.set(key.toLowerCase(), value.trim()) : map.delete(key.toLowerCase());
   const draw = () => {
-    const q = search.value.trim().toLowerCase(), t = table(current);
+    const q = search.value.trim().toLowerCase(), t = byName.get(current);
     bulk.hidden = current !== "";
     if (current === "") {
-      const found = schema.tables.filter(x => (!unassigned.checked || !draft.topics.has(x.id.toLowerCase())) && `${x.id} ${describeTable(x)} ${draft.topics.get(x.id.toLowerCase()) || ""}`.toLowerCase().includes(q));
+      const found = full.tables.filter(x => (!unassigned.checked || !draft.topics.has(x.id.toLowerCase())) && `${x.id} ${describeTable(x)} ${draft.topics.get(x.id.toLowerCase()) || ""}`.toLowerCase().includes(q));
       assign.textContent = `שיוך כל המוצגות (${found.length})`; assign.disabled = !found.length;
       assign.onclick = () => { for (const x of found) put(draft.topics, x.id, bulkName.value); say(bulkName.value.trim() ? `${found.length} טבלאות שויכו לנושא ${bulkName.value.trim()}.` : `השיוך של ${found.length} טבלאות הוסר.`); fillTopics(); draw(); };
-      return rows.replaceChildren(...(found.length ? limited(found.map(x => ({ draw: () => el("div", { className: "row" }, el("code", { textContent: tableName(x.id) }), topicInput(x)) }))) : [hint("אין טבלאות שמתאימות.")]));
+      return rows.replaceChildren(...(found.length ? limited(found.map(x => ({ draw: () => el("div", { className: "row" }, el("label", { className: "in" }, included(catalog.tables, x.id, `${x.id} נכללת במחולל`), " במחולל"), inTopic(x), el("code", { textContent: labelOf(x) }), topicInput(x)) }))) : [hint("אין טבלאות שמתאימות.")]));
     }
     if (!t) return rows.replaceChildren(hint("אין טבלאות להצגה."));
     const about = el("input", { value: draft.tables.get(t.id.toLowerCase()) || "", placeholder: t.description || "תיאור הטבלה", ariaLabel: `תיאור הטבלה ${t.id}`, maxLength: 100 });
@@ -681,15 +959,24 @@ function dictionaryDialog() {
         const text = el("input", { value: draft.fields.get(own.toLowerCase()) || draft.fields.get(c.name.toLowerCase()) || "", placeholder: c.description || "תיאור", ariaLabel: `תיאור השדה ${c.name}`, maxLength: 100 });
         const scope = select([["", "בכל הטבלאות"], ["1", "רק בטבלה הזו"]], special ? "1" : "", v => { if (v) put(draft.fields, own, text.value); else { draft.fields.delete(own.toLowerCase()); if (text.value.trim()) put(draft.fields, c.name, text.value); } }, `היכן תקף התיאור של ${c.name}`);
         text.onchange = () => put(draft.fields, scope.value ? own : c.name, text.value);
-        return el("div", { className: "row" }, el("code", { textContent: c.name }), text, scope);
+        return el("div", { className: "row" }, included(catalog.fields, own, `${c.name} נכלל במחולל`), el("code", { textContent: c.name }), text, scope, ["integer", "decimal", "text"].includes(c.kind) ? dateSelect(own, c) : null);
       }));
   };
   search.oninput = draw;
+  /** כשכתוב שם של נושא, תיבת סימון לכל טבלה: בקבוצה או לא */
+  const inTopic = t => {
+    const n = bulkName.value.trim(); if (!n) return null;
+    const c = el("input", { type: "checkbox", checked: draft.topics.get(t.id.toLowerCase()) === n }); c.onchange = () => { put(draft.topics, t.id, c.checked ? n : ""); fillTopics(); draw(); };
+    return el("label", { className: "in" }, c, ` ${n}`);
+  };
+  const only = el("input", { type: "checkbox", checked: catalog.onlyTopics }); only.onchange = () => catalog.onlyTopics = only.checked;
+  const visibleNow = () => full.tables.filter(x => (!unassigned.checked || !draft.topics.has(x.id.toLowerCase())) && `${x.id} ${labelOf(x)} ${draft.topics.get(x.id.toLowerCase()) || ""}`.toLowerCase().includes(search.value.trim().toLowerCase()));
   const say = text => notes.replaceChildren(el("p", { className: "notice good", textContent: text }));
-  const bulkName = el("input", { placeholder: "שם הנושא", ariaLabel: "שם הנושא לשיוך", maxLength: 100 }), assign = button("", null, { className: "small" }), unassigned = el("input", { type: "checkbox", onchange: draw }); bulkName.setAttribute("list", "topicNames");
+  const bulkName = el("input", { placeholder: "שם הנושא", ariaLabel: "שם הנושא לשיוך", maxLength: 100, title: "כותבים שם של נושא חדש או קיים, ומסמנים ברשימה את הטבלאות של הקבוצה" }), assign = button("", null, { className: "small" }), unassigned = el("input", { type: "checkbox", onchange: draw }); bulkName.setAttribute("list", "topicNames"); bulkName.onchange = draw;
   const bulk = el("div", {}, el("div", { className: "row" }, bulkName, assign, el("label", {}, unassigned, " רק טבלאות בלי נושא")), el("div", { className: "row" },
+    button("הוצאת כל המוצגות מהמחולל", () => { const l = visibleNow(); l.forEach(t => catalog.tables.add(t.id.toLowerCase())); say(`${l.length} טבלאות לא ייכללו במחולל.`); draw(); }, { className: "small" }), button("הכללת כל המוצגות", () => { const l = visibleNow(); l.forEach(t => catalog.tables.delete(t.id.toLowerCase())); say(`${l.length} טבלאות ייכללו במחולל.`); draw(); }, { className: "small" })), el("label", {}, only, " להציג במחולל רק טבלאות ששויכו לנושא"), el("div", { className: "row", style: "margin-top:8px" },
     button("חלוקה אוטומטית", () => {
-      const added = suggestTopics(draft.topics); for (const [id, name] of added) draft.topics.set(id, name);
+      const added = suggestTopics(draft.topics, full); for (const [id, name] of added) draft.topics.set(id, name);
       say(added.size ? `${added.size} טבלאות חולקו ל-${new Set(added.values()).size} נושאים, לפי הסכמה, תחילת השם והמפתחות. אפשר לתקן, ושום דבר לא נשמר עד הלחיצה על שמירה.` : "לא נמצאה חלוקה לטבלאות שנותרו."); fillTopics(); draw();
     }, { className: "small", title: "מחלק רק טבלאות שעוד אין להן נושא" }),
     button("שינוי שם של נושא", () => {
@@ -699,23 +986,78 @@ function dictionaryDialog() {
       for (const [k, v] of draft.topics) if (v === from) draft.topics.set(k, to);
       bulkName.value = to; say(`השם שונה ב-${size} טבלאות.`); fillTopics(); draw();
     }, { className: "small" })));
-  const picker = select([["", "כל הטבלאות: שיוך לנושאים"], ...schema.tables.map(t => [t.id, tableName(t.id)])], current, v => { current = v; draw(); }, "טבלה");
-  const plain = () => ({ tables: Object.fromEntries(draft.tables), fields: Object.fromEntries(draft.fields), topics: Object.fromEntries(draft.topics) });
+  const picker = select([["", "כל הטבלאות: שיוך לנושאים"], ...full.tables.map(t => [t.id, labelOf(t)])], current, v => { current = v; draw(); }, "טבלה");
+  const plain = () => ({ tables: Object.fromEntries(draft.tables), fields: Object.fromEntries(draft.fields), topics: Object.fromEntries(draft.topics), links, catalog: { onlyTopics: catalog.onlyTopics, hiddenTables: [...catalog.tables], hiddenFields: [...catalog.fields] }, dates: Object.fromEntries(dates), formulas });
   const file = el("input", { type: "file", accept: ".json,application/json", hidden: true });
   file.onchange = async () => {
     try {
       const d = JSON.parse(await file.files[0].text()), ok = x => x === undefined || (x && typeof x === "object" && !Array.isArray(x) && Object.values(x).every(v => typeof v === "string"));
-      if (!d || typeof d !== "object" || !(d.tables || d.fields || d.topics) || !ok(d.tables) || !ok(d.fields) || !ok(d.topics)) throw 0;
+      if (!d || typeof d !== "object" || !(d.tables || d.fields || d.topics || d.catalog || d.dates || d.formulas) || !ok(d.tables) || !ok(d.fields) || !ok(d.topics)) throw 0;
       for (const k of ["tables", "fields", "topics"]) for (const [n, v] of Object.entries(d[k] || {})) put(draft[k], n, v);
+      for (const x of Array.isArray(d.formulas) ? d.formulas : []) if (x?.name && x.formula && !formulas.some(y => y.name === x.name)) formulas.push(x);
+      for (const [k, v] of Object.entries(d.dates || {})) if (["yearMonth", "yearMonthDay"].includes(v)) dates.set(k.toLowerCase(), v);
+      if (d.catalog) { only.checked = catalog.onlyTopics = !!d.catalog.onlyTopics; for (const x of d.catalog.hiddenTables || []) catalog.tables.add(String(x).toLowerCase()); for (const x of d.catalog.hiddenFields || []) catalog.fields.add(String(x).toLowerCase()); }
+      if (Array.isArray(d.links)) for (const l of d.links) if (!links.some(x => JSON.stringify([x.left, x.right, x.columns]) === JSON.stringify([l.left, l.right, l.columns]))) links.push(l);
       notes.replaceChildren(el("p", { className: "notice good", textContent: "הקובץ נטען. לחיצה על שמירה תשמור אותו." })); draw();
     } catch { notes.replaceChildren(el("p", { className: "notice error", textContent: "הקובץ אינו קובץ מילון תקין." })); }
     file.value = ""; fillTopics();
   };
   fillTopics(); draw();
-  dialog("מילון תיאורים", "שמירה", [hint("התיאורים מופיעים ברשימת הטבלאות, בחיפוש, ובכותרות של שדות שלא נקבעה להם כותרת אחרת."), el("div", { className: "row" }, picker, search), topicNames, bulk, rows, notes,
+  dialog("ניהול טבלאות ושדות", "שמירה", [hint("מה נכלל במחולל, תיאורים בעברית וחלוקה לנושאים. הסימון שליד טבלה או שדה קובע אם הם נכללים. כדי ליצור קבוצה: כותבים שם של נושא ומסמנים את הטבלאות שלו."), el("div", { className: "row" }, picker, search), topicNames, bulk, rows, notes,
     el("div", { className: "row" }, button("טעינה מקובץ…", () => file.click(), { className: "small" }), file, button("הורדה כקובץ", () => { const a = el("a", { href: URL.createObjectURL(new Blob([JSON.stringify(plain(), null, 2)], { type: "application/json" })), download: "dictionary.json" }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); }, { className: "small" }))],
-    async () => { setWords(await json("/api/dictionary", plain(), { method: "PUT" })); changed({ replan: true }); });
+    () => saveWords(plain(), true));
 }
+
+// ---- משתמשים ----
+let me = { usersEnabled: false, loggedIn: true, isAdmin: true, allowSql: true };
+async function loadMe() {
+  me = await json("/api/me");
+  document.body.classList.toggle("locked", !me.loggedIn); $("login").hidden = me.loggedIn;
+  $("account").hidden = !me.name; $("userName").textContent = me.name || "";
+  $("users").hidden = !me.isAdmin || !me.canHaveUsers; $("dictionary").hidden = !me.isAdmin;
+  if (!me.loggedIn) $("loginName").focus();
+  return me.loggedIn;
+}
+$("login").onsubmit = async e => {
+  e.preventDefault(); $("loginError").hidden = true;
+  try { await call("/api/login", { name: $("loginName").value, password: $("loginPassword").value }); location.reload(); }
+  catch (x) { $("loginError").textContent = x.message; $("loginError").hidden = false; $("loginPassword").select(); }
+};
+$("logout").onclick = guard(async () => { if (unsaved() && !confirm("יש שינויים שלא נשמרו. לצאת?")) return; report = empty(); await call("/api/logout", {}); location.reload(); });
+$("users").onclick = guard(async () => {
+  const data = await json("/api/users"), list = data.users.map(u => ({ ...u, oldName: u.name, password: "" })), profiles = data.profiles.map(p => ({ topics: [], tables: [], hiddenFields: [], procedures: [], allowSql: false, ...Object.fromEntries(Object.entries(p).filter(([, v]) => v !== null)) }));
+  if (!list.length) list.push({ name: "", isAdmin: true, profile: null, password: "" });
+  const userRows = el("div"), profileBox = el("div"); let current = profiles[0] || null;
+  const topics = [...new Set(words.topics.values())].sort((a, b) => a.localeCompare(b, "he")), has = (l, v) => l.some(x => x.toLowerCase() === v.toLowerCase());
+  const toggle = (l, v, on) => { const i = l.findIndex(x => x.toLowerCase() === v.toLowerCase()); if (on && i < 0) l.push(v); if (!on && i >= 0) l.splice(i, 1); };
+  const checks = (values, l, label = v => v, invert = false) => el("div", { className: "checks" }, ...values.map(v => { const c = el("input", { type: "checkbox", checked: has(l, v) !== invert }); c.onchange = () => toggle(l, v, c.checked !== invert); return el("label", {}, c, " " + label(v)); }));
+  const drawUsers = () => userRows.replaceChildren(...list.map((u, i) => {
+    const n = el("input", { value: u.name, placeholder: "שם משתמש", ariaLabel: "שם משתמש", size: 14 }), w = el("input", { type: "password", value: u.password, placeholder: u.oldName ? "סיסמה חדשה (לא חובה)" : "סיסמה, 8 תווים לפחות", ariaLabel: "סיסמה", autocomplete: "new-password", size: 20 });
+    n.oninput = () => u.name = n.value; w.oninput = () => u.password = w.value;
+    return el("div", { className: "row" }, n, w, select([["*", "מנהל: רואה הכול"], ...(!u.isAdmin && !u.profile ? [["", "בחירת פרופיל"]] : []), ...profiles.map(p => [p.name, `פרופיל: ${p.name}`])], u.isAdmin ? "*" : u.profile || "", v => { u.isAdmin = v === "*"; u.profile = u.isAdmin ? null : v; }, "הרשאה"), button("✕", () => { list.splice(i, 1); drawUsers(); }, { className: "quiet", ariaLabel: `מחיקת ${u.name}` }));
+  }), button("הוספת משתמש", () => { list.push({ name: "", isAdmin: false, profile: profiles[0]?.name || null, password: "" }); drawUsers(); }, { className: "small" }));
+  const drawProfile = () => {
+    const head = el("div", { className: "row" }, profiles.length ? select(profiles.map((p, i) => [String(i), p.name]), String(profiles.indexOf(current)), v => { current = profiles[v]; drawProfile(); }, "פרופיל") : null,
+      button("פרופיל חדש", () => { const n = prompt("שם הפרופיל:")?.trim(); if (!n || has(profiles.map(p => p.name), n)) return; profiles.push(current = { name: n, topics: [], tables: [], hiddenFields: [], procedures: [], allowSql: false }); drawProfile(); drawUsers(); }, { className: "small" }),
+      current ? button("מחיקת הפרופיל", () => { if (list.some(u => u.profile === current.name)) return alert("יש משתמשים בפרופיל הזה. קודם מעבירים אותם לפרופיל אחר."); profiles.splice(profiles.indexOf(current), 1); current = profiles[0] || null; drawProfile(); drawUsers(); }, { className: "small" }) : null);
+    if (!current) return profileBox.replaceChildren(head, hint("פרופיל קובע אילו טבלאות ושדות המשתמשים שלו רואים."));
+    const p = current, fields = el("div"), q = el("input", { type: "search", placeholder: "חיפוש טבלה להוספה", ariaLabel: "חיפוש טבלה" }), extra = el("div");
+    const drawExtra = () => { const w = q.value.trim().toLowerCase(), found = schema.tables.filter(t => has(p.tables, t.id) || (w && `${t.id} ${describeTable(t)}`.toLowerCase().includes(w))).slice(0, 60); extra.replaceChildren(found.length ? checks(found.map(t => t.id), p.tables, tableName) : hint("לא נוספו טבלאות בודדות.")); };
+    q.oninput = drawExtra; drawExtra();
+    const drawFields = id => { const t = table(id); fields.replaceChildren(t ? checks(t.columns.map(c => `${t.id}.${c.name}`), p.hiddenFields, v => fieldName(t.id, v.slice(t.id.length + 1)), true) : ""); };
+    const sql = el("input", { type: "checkbox", checked: p.allowSql }); sql.onchange = () => p.allowSql = sql.checked;
+    const visible = () => schema.tables.filter(t => has(p.tables, t.id) || has(p.topics, topicOf(t))), pick = el("div");
+    const drawPick = () => pick.replaceChildren(select([["", "בחירת טבלה"], ...visible().map(t => [t.id, tableName(t.id) + (p.hiddenFields.some(h => h.toLowerCase().startsWith(t.id.toLowerCase() + ".")) ? " *" : "")])], "", drawFields, "טבלה לבחירת שדות")); pick.onfocusin = null; drawPick();
+    profileBox.replaceChildren(head, el("strong", { textContent: "נושאים מותרים" }), topics.length ? checks(topics, p.topics) : hint("עוד אין נושאים. מגדירים אותם במילון."), el("div", { className: "row", style: "margin-top:8px" }, el("strong", { textContent: "טבלאות נוספות" }), q), extra,
+      el("div", { className: "row", style: "margin-top:8px" }, el("strong", { textContent: "שדות מותרים בטבלה" }), pick, button("עדכון הרשימה", () => { drawPick(); fields.replaceChildren(); }, { className: "small", title: "אחרי שינוי בנושאים או בטבלאות" })), fields,
+      ...(schema.procedures.length ? [el("strong", { textContent: "פרוצדורות מותרות" }), checks(schema.procedures.map(x => x.id), p.procedures)] : []), check("לאפשר שאילתות חופשיות (עוקף את כל ההגבלות שלמעלה)", sql));
+  };
+  drawUsers(); drawProfile();
+  dialog("משתמשים והרשאות", "שמירה", [me.usersEnabled ? null : hint("כרגע אין כניסה עם סיסמה. אחרי שמירת המנהל הראשון, כל מי שפותח את האתר יצטרך להיכנס."), el("strong", { textContent: "משתמשים" }), userRows, el("strong", { textContent: "פרופילים" }), profileBox], async () => {
+    if (!list.length && !confirm("בלי משתמשים האתר יהיה פתוח בלי כניסה. להמשיך?")) throw new Error("השמירה בוטלה.");
+    await call("/api/users", { users: list.map(({ name, isAdmin, profile, password, oldName }) => ({ name, isAdmin, profile, password: password || null, oldName: oldName || null })), profiles }, { method: "PUT" }); await loadMe();
+  });
+});
 
 // ---- דוחות שמורים ----
 $("save").onclick = guard(async () => {
@@ -769,16 +1111,16 @@ addEventListener("keydown", e => {
 });
 
 // ---- הפעלה ----
-$("run").onclick = $("rerun").onclick = startRun;
+$("run").onclick = $("rerun").onclick = $("changeValues").onclick = startRun;
 $("export").onclick = exportDialog;
 $("name").oninput = () => report.name = $("name").value;
 let searchTimer;
 $("search").oninput = () => { clearTimeout(searchTimer); searchTimer = setTimeout(drawTree, schema.tables.length > 300 ? 200 : 0); };
-$("linked").onchange = drawTree;
-$("dictionary").onclick = dictionaryDialog;
+$("show").onchange = drawTree;
+$("dictionary").onclick = guard(dictionaryDialog);
 $("srcTables").onclick = () => { source = "tables"; drawTree(); };
 $("srcProcs").onclick = () => { source = "procedures"; drawTree(); };
-const loadSchema = guard(async refresh => { $("tree").replaceChildren(hint("קורא את מבנה המסד…")); try { const wanted = database, s = await json(`/api/schema?database=${encodeURIComponent(wanted)}&refresh=${!!refresh}`); if (wanted !== database) return; schema = s; setWords(await json("/api/dictionary")); }
+const loadSchema = guard(async refresh => { $("tree").replaceChildren(hint("קורא את מבנה המסד…")); try { const wanted = database, s = await json(`/api/schema?database=${encodeURIComponent(wanted)}&refresh=${!!refresh}`); if (wanted !== database) return; schema = s; setWords(await json(`/api/dictionary?database=${encodeURIComponent(wanted)}`)); }
   catch (e) { schema = { ...schema, tables: [], foreignKeys: [], procedures: [] }; throw e; } finally { drawTree(); } changed({ replan: true }); });
 // גם רשימת המסדים נקראת מחדש, אחרי שינוי בקובץ ההגדרות
 $("refresh").onclick = guard(async () => { const before = databases.join("\n"); await loadDatabases(); if (databases.join("\n") !== before) useDatabase(databases.includes(database) ? database : databases[0] || ""); else await loadSchema(true); });
@@ -793,4 +1135,4 @@ report = empty(); drawTabs(); drawPanel();
 async function loadDatabases() {
   const r = await json("/api/databases"); databases = r.names; desktop = r.desktop; $("api").hidden = r.desktop; // לדסקטופ אין כתובת קבועה
 }
-guard(async () => { await loadDatabases(); useDatabase(databases[0] || ""); })();
+guard(async () => { if (!await loadMe()) return; await loadDatabases(); useDatabase(databases[0] || ""); })();

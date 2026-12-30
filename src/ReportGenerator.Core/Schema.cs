@@ -1,8 +1,9 @@
 namespace ReportGenerator.Core;
 
-public enum FieldKind { Text, Integer, Decimal, Date, Boolean, Other }
+/// <summary>Month הוא סוג של פרמטר בלבד: חודש ושנה, בתבנית yyyy-MM.</summary>
+public enum FieldKind { Text, Integer, Decimal, Date, Boolean, Other, Month }
 
-public sealed record Column(string Name, string SqlType, FieldKind Kind, bool IsKey, string? Description = null);
+public sealed record Column(string Name, string SqlType, FieldKind Kind, bool IsKey, string? Description = null, NumberDate NumberDate = NumberDate.None);
 
 /// <summary>טבלה או תצוגה. Id הוא "סכמה.שם" וכך מזהים אותה בכל מקום.</summary>
 public sealed record Table(string Schema, string Name, bool IsView, IReadOnlyList<Column> Columns, string? Description = null)
@@ -14,6 +15,9 @@ public sealed record ColumnPair(string Left, string Right);
 
 /// <summary>מפתח זר: Child מחזיק את המפתח ו-Parent הוא הטבלה שאליה הוא מצביע. מפתח יכול לכלול כמה עמודות.</summary>
 public sealed record ForeignKey(string Name, string Child, string Parent, IReadOnlyList<ColumnPair> Columns);
+
+/// <summary>קישור בין טבלאות שהמשתמש שמר לשימוש בכל הדוחות.</summary>
+public sealed record SavedLink(string Left, string Right, IReadOnlyList<ColumnPair> Columns);
 
 /// <summary>Kind הוא null כשסוג הפרמטר לא נתמך, למשל פרמטר מסוג טבלה.</summary>
 public sealed record ProcedureParameter(string Name, string SqlType, FieldKind? Kind, bool IsOutput, byte Precision = 0, byte Scale = 0);
@@ -30,6 +34,49 @@ public sealed class DatabaseSchema(IReadOnlyList<Table> tables, IReadOnlyList<Fo
     public IReadOnlyList<Table> Tables { get; } = tables;
     public IReadOnlyList<ForeignKey> ForeignKeys { get; } = foreignKeys;
     public IReadOnlyList<Procedure> Procedures { get; } = procedures ?? [];
+
+    /// <summary>מסמן שדות מספר וטקסט שמייצגים תאריך. המפתח הוא שם שדה, או "סכמה.טבלה.שדה" שגובר עליו.</summary>
+    public DatabaseSchema WithDates(IReadOnlyDictionary<string, NumberDate> dates)
+    {
+        if (dates.Count == 0) return this;
+        Column Mark(Table t, Column c) => c.Kind is FieldKind.Integer or FieldKind.Decimal or FieldKind.Text && (dates.TryGetValue($"{t.Id}.{c.Name}", out var d) || dates.TryGetValue(c.Name, out d)) && d != NumberDate.None ? c with { NumberDate = d } : c;
+        return new DatabaseSchema(Tables.Select(t => t with { Columns = t.Columns.Select(c => Mark(t, c)).ToList() }).ToList(), ForeignKeys, Procedures);
+    }
+
+    /// <summary>עותק של המבנה עם מה שעובר את הסינון בלבד. מפתח נשאר רק אם שתי הטבלאות שלו נשארו.</summary>
+    public DatabaseSchema Only(Func<Table, bool> table, Func<Table, Column, bool> column, Func<Procedure, bool>? procedure = null)
+    {
+        var kept = Tables.Where(table).Select(t => t.Columns.All(c => column(t, c)) ? t : t with { Columns = t.Columns.Where(c => column(t, c)).ToList() }).Where(t => t.Columns.Count > 0).ToList();
+        var ids = kept.Select(t => t.Id).ToHashSet();
+        return new DatabaseSchema(kept, ForeignKeys.Where(k => ids.Contains(k.Child) && ids.Contains(k.Parent)).ToList(), procedure is null ? Procedures : Procedures.Where(procedure).ToList());
+    }
+
+    public const string SavedLinkPrefix = "קישור שמור: ";
+
+    /// <summary>מוסיף קישורים שהוגדרו ביד, למסדים שאין בהם מפתחות זרים. קישור לטבלה או לשדה שלא קיימים במסד הזה לא נכנס.</summary>
+    public DatabaseSchema WithLinks(IReadOnlyList<SavedLink> links)
+    {
+        if (links.Count == 0) return this;
+        bool Has(string t, string c) => _byId.TryGetValue(t, out var table) && table.Columns.Any(x => x.Name == c);
+        bool CoversKey(string t, IEnumerable<string> columns) => _byId[t].Columns.Where(c => c.IsKey).Select(c => c.Name).ToList() is { Count: > 0 } key && key.All(columns.Contains);
+        var extra = links.Where(l => l.Left != l.Right && l.Columns is { Count: > 0 } && l.Columns.All(p => Has(l.Left, p.Left) && Has(l.Right, p.Right))).Select(l =>
+        {
+            var name = $"{SavedLinkPrefix}{l.Left}, {l.Right} ({string.Join(", ", l.Columns.Select(p => p.Left))})";
+            // הצד שהקישור מכסה את המפתח הראשי שלו הוא צד ה"אחד"
+            return !CoversKey(l.Right, l.Columns.Select(p => p.Right)) && CoversKey(l.Left, l.Columns.Select(p => p.Left))
+                ? new ForeignKey(name, l.Right, l.Left, l.Columns.Select(p => new ColumnPair(p.Right, p.Left)).ToList())
+                : new ForeignKey(name, l.Left, l.Right, l.Columns);
+        }).DistinctBy(k => k.Name).ToList();
+        return extra.Count == 0 ? this : new DatabaseSchema(Tables, [.. ForeignKeys, .. extra], Procedures);
+    }
+
+    /// <summary>מוצא שדה לפי "סכמה.טבלה.שדה". גם שמות שיש בהם נקודה נמצאים.</summary>
+    public (string Table, Column Column) FindField(string path)
+    {
+        for (var i = path.IndexOf('.'); i > 0; i = path.IndexOf('.', i + 1))
+            if (_byId.TryGetValue(path[..i], out var t) && t.Columns.FirstOrDefault(c => c.Name == path[(i + 1)..]) is { } column) return (t.Id, column);
+        throw new ReportException($"השדה [{path}] לא קיים. כותבים שדה כך: [סכמה.טבלה.שדה].");
+    }
 
     /// <summary>המפתחות שיוצאים מהטבלה או מגיעים אליה.</summary>
     public IEnumerable<ForeignKey> KeysOf(string table) => _keys[table];

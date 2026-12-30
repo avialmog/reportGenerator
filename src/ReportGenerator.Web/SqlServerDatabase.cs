@@ -12,11 +12,11 @@ public sealed record QueryParameter(string Name, object? Value, string SqlType)
 {
     public string Declaration => SqlType switch { "nvarchar" => "nvarchar(max)", "decimal" => "decimal(38, 10)", _ => SqlType };
 
-    public static string TypeOf(FieldKind kind) => kind switch { FieldKind.Integer => "bigint", FieldKind.Decimal => "decimal", FieldKind.Date => "datetime2", FieldKind.Boolean => "bit", _ => "nvarchar" };
+    public static string TypeOf(FieldKind kind) => kind switch { FieldKind.Integer => "bigint", FieldKind.Decimal => "decimal", FieldKind.Date or FieldKind.Month => "datetime2", FieldKind.Boolean => "bit", _ => "nvarchar" };
 }
 
 /// <summary>קורא את המבנה של מסדי הנתונים ומריץ שאילתות ופרוצדורות. כל חיבור תחת ConnectionStrings הוא מסד שאפשר לבחור.</summary>
-public sealed class SqlServerDatabase(IConfiguration config)
+public sealed class SqlServerDatabase(IConfiguration config, DictionaryStore? dictionary = null)
 {
     /// <summary>מנעול לכל מסד בנפרד, כדי ששרת שלא עונה לא יעכב עבודה מול האחרים.</summary>
     private sealed class Entry { public readonly SemaphoreSlim Lock = new(1, 1); public DatabaseSchema? Schema; }
@@ -51,7 +51,23 @@ public sealed class SqlServerDatabase(IConfiguration config)
         return names.FirstOrDefault(n => n.Equals(name, StringComparison.OrdinalIgnoreCase)) ?? throw new ReportException($"מסד הנתונים {name} לא מוגדר בשרת הזה. יש לבחור מסד אחר.");
     }
 
-    public async Task<DatabaseSchema> GetSchemaAsync(string? database, bool refresh, CancellationToken ct)
+    private readonly ConcurrentDictionary<DatabaseSchema, (Descriptions Words, DatabaseSchema Schema)> _linked = new();
+
+    /// <summary>המבנה כמו שמשתמש מסוים רואה אותו, יחד עם הקישורים השמורים.</summary>
+    /// <param name="everything">true: גם מה שהוצא מהמחולל. רק למסך שבו מנהל קובע מה ייכלל.</param>
+    public async Task<DatabaseSchema> GetSchemaAsync(string? database, bool refresh, UserAccess access, CancellationToken ct, bool everything = false)
+    {
+        var schema = await GetSchemaAsync(database, refresh, ct);
+        if (dictionary is null) return access.Filter(schema, new Dictionary<string, string>());
+        var words = await dictionary.GetAsync(ct);
+        if (everything && access.IsAdmin) return schema;
+        if (refresh) _linked.Clear();
+        if (!_linked.TryGetValue(schema, out var known) || !ReferenceEquals(known.Words, words))
+            _linked[schema] = known = (words, words.Catalog!.Apply(schema, words.Topics!).WithDates(words.Dates!).WithLinks(words.Links!));
+        return access.Filter(known.Schema, words.Topics!);
+    }
+
+    private async Task<DatabaseSchema> GetSchemaAsync(string? database, bool refresh, CancellationToken ct)
     {
         var name = Resolve(database);
         var entry = _entries.GetOrAdd(Identity(name), _ => new Entry());
@@ -112,6 +128,21 @@ public sealed class SqlServerDatabase(IConfiguration config)
             if (rows.Count > limit) cmd.Cancel(); // בלי זה הסגירה הייתה קוראת את כל שאר השורות
         }
         return Limited(columns, rows, limit);
+    }
+
+    /// <summary>סופר שורות של שאילתה ערוכה, ועוצר מיד אחרי הגבול. אי אפשר לעטוף אותה ב-COUNT, כי ייתכן שיש בה ORDER BY או WITH.</summary>
+    public async Task<long> CountTextAsync(string? database, string sql, IReadOnlyList<QueryParameter> parameters, int stopAfter, CancellationToken ct)
+    {
+        await using var db = await OpenAsync(database, ct);
+        await using var transaction = await db.BeginTransactionAsync(ct);
+        await using var cmd = Command(db, sql);
+        cmd.Transaction = transaction;
+        foreach (var p in parameters) AddParameter(cmd, "@" + p.Name, p.Value, p.SqlType);
+        await using var reader = await cmd.ExecuteReaderAsync(CommandBehavior.SingleResult, ct);
+        long count = 0;
+        while (count <= stopAfter && await reader.ReadAsync(ct)) count++;
+        if (count > stopAfter) cmd.Cancel();
+        return count;
     }
 
     public async Task<ProcedureOutcome> ExecuteAsync(string? database, Procedure procedure, IReadOnlyList<BoundArgument> arguments, int limit, CancellationToken ct)
