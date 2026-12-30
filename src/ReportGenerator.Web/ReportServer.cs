@@ -30,7 +30,8 @@ public static class ReportServer
         builder.Configuration["SettingsFile"] = settingsFile;
         builder.Configuration["Desktop"] = windowKey is null ? "false" : "true";
         builder.Services.AddMemoryCache(o => o.SizeLimit = 500_000); // סך השורות השמורות
-        builder.Services.AddSingleton<SqlServerDatabase>().AddSingleton<ReportStore>().AddSingleton<DictionaryStore>().AddSingleton<UserStore>().AddSingleton<TemplateStore>().AddSingleton<PdfConverter>().AddSingleton<LetterMaker>().AddSingleton<ReportRunner>();
+        builder.Services.AddSingleton<SqlServerDatabase>().AddSingleton<ReportStore>().AddSingleton<DictionaryStore>().AddSingleton<UserStore>().AddSingleton<TemplateStore>().AddSingleton<PdfConverter>().AddSingleton<LetterMaker>().AddSingleton<ReportRunner>().AddSingleton<ScheduleStore>().AddSingleton<Scheduler>();
+        builder.Services.AddHostedService(s => s.GetRequiredService<Scheduler>());
         builder.Services.ConfigureHttpJsonOptions(o => Json.Configure(o.SerializerOptions));
 
         builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme).AddCookie(o =>
@@ -251,6 +252,21 @@ public static class ReportServer
         app.MapPut("/api/reports/{id:guid}", (Guid id, ReportDefinition report, HttpContext c, ReportStore store, CancellationToken ct) => store.SaveAsync(id, report, ct, Me(c)));
         app.MapDelete("/api/reports/{id:guid}", async (Guid id, HttpContext c, ReportStore store, CancellationToken ct) => { await store.DeleteAsync(id, ct, Me(c)); return Results.NoContent(); });
 
+        // ---- תזמון ----
+        app.MapGet("/api/schedules", async (HttpContext c, ScheduleStore store, Scheduler scheduler, ReportStore reports, CancellationToken ct) =>
+        {
+            var names = (await reports.ListAsync(ct)).ToDictionary(r => r.Id, r => r.Definition.Name);
+            return new { scheduler.Enabled, Now = Local(DateTime.UtcNow), Items = store.For(Me(c)).OrderBy(e => e.State.Due ?? DateTime.MaxValue).ThenBy(e => e.Schedule.Name).Select(e => ScheduleView(e, scheduler, names.GetValueOrDefault(e.Schedule.ReportId))) };
+        });
+        app.MapPost("/api/schedules", async (Schedule s, HttpContext c, ScheduleStore store, Scheduler scheduler, CancellationToken ct) =>
+        {
+            var report = await scheduler.PrepareAsync(s, ct); // תזמון עם טעות לא נשמר, במקום להיכשל בלילה
+            return ScheduleView(store.Save(s with { Name = s.Name!.Trim() }, Me(c)), scheduler, report.Name);
+        });
+        app.MapDelete("/api/schedules/{id:guid}", (Guid id, HttpContext c, ScheduleStore store) => { store.Delete(id, Me(c)); return Results.NoContent(); });
+        app.MapPost("/api/schedules/{id:guid}/run", (Guid id, HttpContext c, ScheduleStore store, Scheduler scheduler) => scheduler.Start(store.Get(id, Me(c)).Schedule.Id) ? Results.Accepted() : throw new ReportException("התזמון כבר רץ עכשיו."));
+        app.MapGet("/api/schedules/{id:guid}/files/{name}", (Guid id, string name, HttpContext c, ScheduleStore store) => Results.File(store.PathOf(store.Get(id, Me(c)), name), "application/octet-stream", name));
+
         // ---- API חיצוני: הפעלת דוחות שמורים בלבד ----
         app.MapGet("/api/v1/databases", (SqlServerDatabase db) => db.Names);
         app.MapGet("/api/v1/reports", async (ReportStore store, CancellationToken ct) => (await store.ListAsync(ct)).Select(Describe));
@@ -274,6 +290,12 @@ public static class ReportServer
             await RunSaved(await store.GetAsync(id, ct), format, database, body?.Values(), runner, ct));
 
         return app;
+
+        static string? Local(DateTime? utc) => utc is { } t ? DateTime.SpecifyKind(t, DateTimeKind.Utc).ToLocalTime().ToString("dd/MM/yyyy HH:mm", System.Globalization.CultureInfo.InvariantCulture) : null;
+        static object ScheduleView(ScheduleEntry e, Scheduler scheduler, string? report) => new
+        {
+            e.Schedule, Report = report, Text = e.Schedule.When.Describe(), Running = scheduler.IsRunning(e.Schedule.Id), Next = Local(e.State.Due), Last = Local(e.State.LastAt), e.State.Error, e.State.Note, e.State.Rows, Files = e.State.Files ?? [],
+        };
 
         static ReportDefinition Prepare(SavedReport saved, string? database, IReadOnlyDictionary<string, string?>? values, out IReadOnlyDictionary<string, string?>? checkedValues)
         {
@@ -328,24 +350,8 @@ public static class ReportServer
 
         static IResult ExportFile(IReadOnlyList<(string? Name, RunOutcome Run)> runs, string format, string? name, ExportOptions options, ReportHeading? heading)
         {
-            RunProgress.Stage("file");
-            var clean = ReportStore.CleanName(name);
-            var stream = new MemoryStream();
-            switch (format.ToLowerInvariant())
-            {
-                case "csv" when runs.Count == 1: CsvExporter.Write(stream, runs[0].Run.Layout, options); break;
-                case "csv": // בקובץ CSV יש מקום לטבלה אחת, ולכן כמה תוצאות הן כמה קבצים
-                    using (var zip = new System.IO.Compression.ZipArchive(stream, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true))
-                        foreach (var (i, r) in runs.Index()) using (var file = zip.CreateEntry($"{i + 1} {ReportStore.CleanName(r.Name)}.csv").Open()) CsvExporter.Write(file, r.Run.Layout, options);
-                    stream.Position = 0;
-                    return Results.File(stream, "application/zip", clean + ".zip");
-                case "xlsx": XlsxExporter.Write(stream, runs.Count == 1 ? [(options.SheetName, runs[0].Run.Layout)] : runs.Select(r => (r.Name, r.Run.Layout)).ToList(), options, heading); break;
-                default: throw new ReportException("סוג הקובץ לא מוכר.");
-            }
-            stream.Position = 0;
-            return format.Equals("csv", StringComparison.OrdinalIgnoreCase)
-                ? Results.File(stream, "text/csv; charset=utf-8", clean + ".csv")
-                : Results.File(stream, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", clean + ".xlsx");
+            var file = ExportFiles.Create(runs, format, name, options, heading);
+            return Results.File(file.Content, file.ContentType, file.Name);
         }
 
         bool HasApiKey(HttpContext context)

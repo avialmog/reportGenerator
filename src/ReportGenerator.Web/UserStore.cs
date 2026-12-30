@@ -52,7 +52,14 @@ public sealed class UserStore
     public UserAccess? Access(string? name, string? stamp)
     {
         var user = name is null ? null : Find(name);
-        if (user is null || Stamp(user) != stamp) return null;
+        return user is null || Stamp(user) != stamp ? null : AccessOf(user);
+    }
+
+    /// <summary>ההרשאות של משתמש לפי שמו, לריצה מתוזמנת שאין בה כניסה. null אם הוא לא קיים.</summary>
+    public UserAccess? AccessOf(string name) => Find(name) is { } user ? AccessOf(user) : null;
+
+    private UserAccess AccessOf(StoredUser user)
+    {
         return new UserAccess(user.Name, user.IsAdmin, _data.Profiles.FirstOrDefault(p => p.Name.Equals(user.Profile, StringComparison.OrdinalIgnoreCase)));
     }
 

@@ -133,6 +133,35 @@ await Test("רצות רק פרוצדורות שלא משנות נתונים", as
     Throws("חסומה", () => new DatabaseSchema([], [], [new("dbo", "x", [], "סיבה")]).GetProcedure("dbo.x"));
 });
 
+// ---- תזמון ----
+await Sync("מתי הריצה הבאה", () =>
+{
+    var zone = TimeZoneInfo.FindSystemTimeZoneById("Asia/Jerusalem");
+    string Next(ScheduleTime s, string after) => TimeZoneInfo.ConvertTimeFromUtc(s.Next(TimeZoneInfo.ConvertTimeToUtc(DateTime.Parse(after), zone), zone), zone).ToString("yyyy-MM-dd HH:mm");
+    var daily = new ScheduleTime(Frequency.Daily, "08:00"); Equal("2026-12-30 08:00", Next(daily, "2026-12-30 07:59")); Equal("2026-12-31 08:00", Next(daily, "2026-12-30 08:00"));
+    var weekly = new ScheduleTime(Frequency.Weekly, "06:30", [0, 4]); Equal("2026-12-31 06:30", Next(weekly, "2026-12-30 10:00")); Equal("2027-01-03 06:30", Next(weekly, "2026-12-31 06:30")); Equal("בימים ראשון, חמישי, בשעה 06:30", weekly.Describe());
+    var monthly = new ScheduleTime(Frequency.Monthly, "23:00", Day: 31); Equal("2027-02-28 23:00", Next(monthly, "2027-01-31 23:00")); Equal("2028-02-29 23:00", Next(monthly, "2028-02-01 00:00"));
+    var hourly = new ScheduleTime(Frequency.Hourly, "08:00", Every: 5); Equal("2026-12-30 13:00", Next(hourly, "2026-12-30 08:00")); Equal("2026-12-31 08:00", Next(hourly, "2026-12-30 23:30"));
+    // 26/03/2027: בשעה 02:00 עוברים לשעון קיץ
+    Equal("2027-03-26 03:30", Next(new(Frequency.Daily, "02:30"), "2027-03-26 00:00")); Equal("2027-03-27 02:30", Next(new(Frequency.Daily, "02:30"), "2027-03-26 03:30"));
+    Throws("שעה", () => new ScheduleTime(Frequency.Daily, "25:00").Validate()); Throws("לפחות יום", () => new ScheduleTime(Frequency.Weekly, "08:00", []).Validate()); Throws("בין 1 ל-31", () => new ScheduleTime(Frequency.Monthly, "08:00", Day: 0).Validate()); Throws("בין 1 ל-23", () => new ScheduleTime(Frequency.Hourly, "08:00", Every: 0).Validate());
+});
+await Sync("שמירת תזמונים, הרשאות וקבצים ישנים", () =>
+{
+    var folder = Directory.CreateTempSubdirectory().FullName; var settings = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Schedules:File"] = Path.Combine(folder, "s.json"), ["Schedules:Output"] = Path.Combine(folder, "out") }).Build();
+    var store = new ScheduleStore(settings, new FakeEnvironment()); UserAccess dana = new("דנה", false, null), avi = new("אבי", false, null);
+    var saved = store.Save(new(Guid.Empty, "מכירות", Guid.NewGuid(), new(Frequency.Daily, "08:00"), Keep: 2, Owner: "אבי"), dana); var id = saved.Schedule.Id;
+    Equal("דנה", saved.Schedule.Owner); Equal(true, saved.State.Due > DateTime.UtcNow); Equal(0, store.For(avi).Count); Equal(1, store.For(UserAccess.Full).Count);
+    foreach (var act in new Action[] { () => store.Delete(id, avi), () => store.Save(saved.Schedule, avi), () => store.Get(id, avi) }) try { act(); throw new Exception("לא נחסם"); } catch (KeyNotFoundException) { }
+    Equal("דנה", store.Save(saved.Schedule with { Owner = "x" }, UserAccess.Full).Schedule.Owner);
+    var mine = Path.Combine(store.FolderOf(saved.Schedule), "שלי.txt"); File.WriteAllText(mine, "x");
+    for (var i = 0; i < 4; i++) store.AddFile(store.Get(id, dana), new([1], "a.xlsx", ""), new DateTime(2026, 12, 30, 8, 0, 0));
+    Equal(2, store.Get(id, dana).State.Files!.Count); Equal(true, File.Exists(mine)); Equal(3, Directory.GetFiles(store.FolderOf(saved.Schedule)).Length); Equal(true, File.Exists(store.PathOf(store.Get(id, dana), store.Get(id, dana).State.Files![0])));
+    foreach (var bad in new[] { "שלי.txt", "../../s.json" }) try { store.PathOf(store.Get(id, dana), bad); throw new Exception("לא נחסם"); } catch (KeyNotFoundException) { }
+    Equal(2, new ScheduleStore(settings, new FakeEnvironment()).Get(id, dana).State.Files!.Count);
+    Equal(null, store.Save(saved.Schedule with { Enabled = false }, dana).State.Due); store.Delete(id, dana); Equal(0, store.All.Count); Directory.Delete(folder, true);
+});
+
 // ---- קישורים ----
 await Sync("טבלאות ביניים מתווספות לבד", () =>
 {

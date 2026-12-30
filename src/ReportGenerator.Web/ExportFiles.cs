@@ -1,0 +1,29 @@
+using System.IO.Compression;
+using ReportGenerator.Core;
+
+namespace ReportGenerator.Web;
+
+/// <summary>הופך תוצאה של דוח, או כמה תוצאות, לקובץ אחד.</summary>
+public static class ExportFiles
+{
+    public static LetterFile Create(IReadOnlyList<(string? Name, RunOutcome Run)> runs, string format, string? name, ExportOptions options, ReportHeading? heading)
+    {
+        RunProgress.Stage("file");
+        var clean = ReportStore.CleanName(name);
+        var stream = new MemoryStream();
+        switch (format.ToLowerInvariant())
+        {
+            case "csv" when runs.Count == 1:
+                CsvExporter.Write(stream, runs[0].Run.Layout, options);
+                return new(stream.ToArray(), clean + ".csv", "text/csv; charset=utf-8");
+            case "csv": // בקובץ CSV יש מקום לטבלה אחת, ולכן כמה תוצאות הן כמה קבצים
+                using (var zip = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true))
+                    foreach (var (i, r) in runs.Index()) { using var file = zip.CreateEntry($"{i + 1} {ReportStore.CleanName(r.Name)}.csv").Open(); CsvExporter.Write(file, r.Run.Layout, options); }
+                return new(stream.ToArray(), clean + ".zip", "application/zip");
+            case "xlsx":
+                XlsxExporter.Write(stream, runs.Count == 1 ? [(options.SheetName, runs[0].Run.Layout)] : runs.Select(r => (r.Name, r.Run.Layout)).ToList(), options, heading);
+                return new(stream.ToArray(), clean + ".xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+            default: throw new ReportException("סוג הקובץ לא מוכר.");
+        }
+    }
+}
