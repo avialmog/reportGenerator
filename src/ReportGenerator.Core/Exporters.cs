@@ -40,7 +40,7 @@ public static class CsvExporter
         s.AsSpan().IndexOfAny([separator, '"', '\r', '\n']) < 0 ? s : "\"" + s.Replace("\"", "\"\"") + "\"";
 }
 
-/// <summary>כותב xlsx בלי ספרייה חיצונית: גיליון אחד מימין לשמאל, עם מאפייני השדות, ותאריכים ומספרים כערכים אמיתיים.</summary>
+/// <summary>כותב xlsx בלי ספרייה חיצונית: גיליון לכל שאילתה, מימין לשמאל, עם מאפייני השדות, ותאריכים ומספרים כערכים אמיתיים.</summary>
 public static class XlsxExporter
 {
     private const string Main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
@@ -60,21 +60,30 @@ public static class XlsxExporter
         }
     }
 
-    public static void Write(Stream output, ReportLayout r, ExportOptions options)
+    public static void Write(Stream output, ReportLayout r, ExportOptions options, ReportHeading? heading = null) => Write(output, [(options.SheetName, r)], options, heading);
+
+    public static void Write(Stream output, IReadOnlyList<(string? Name, ReportLayout Layout)> sheets, ExportOptions options, ReportHeading? heading = null)
     {
+        // Excel לא פותח קובץ עם שני גיליונות באותו שם, גם אם ההבדל הוא רק באותיות גדולות
+        var names = new List<string>();
+        foreach (var (name, _) in sheets) { var clean = SheetName(name); var unique = clean; for (var n = 2; names.Contains(unique, StringComparer.OrdinalIgnoreCase); n++) { var end = $" ({n})"; unique = clean[..Math.Min(clean.Length, 31 - end.Length)] + end; } names.Add(unique); }
+        var numbers = Enumerable.Range(1, sheets.Count).ToList();
         using var zip = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true);
-        Part(zip, "[Content_Types].xml", """<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>""");
+        Part(zip, "[Content_Types].xml", """<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>""" + string.Concat(numbers.Select(n => $"""<Override PartName="/xl/worksheets/sheet{n}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>""")) + "</Types>");
         Part(zip, "_rels/.rels", $"""<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{Rel}/officeDocument" Target="xl/workbook.xml"/></Relationships>""");
-        Part(zip, "xl/_rels/workbook.xml.rels", $"""<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{Rel}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="{Rel}/styles" Target="styles.xml"/></Relationships>""");
-        Part(zip, "xl/workbook.xml", $"""<workbook xmlns="{Main}" xmlns:r="{Rel}"><sheets><sheet name="{Xml(SheetName(options.SheetName))}" sheetId="1" r:id="rId1"/></sheets></workbook>""");
+        Part(zip, "xl/_rels/workbook.xml.rels", $"""<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="styles" Type="{Rel}/styles" Target="styles.xml"/>{string.Concat(numbers.Select(n => $"<Relationship Id=\"rId{n}\" Type=\"{Rel}/worksheet\" Target=\"worksheets/sheet{n}.xml\"/>"))}</Relationships>""");
+        Part(zip, "xl/workbook.xml", $"""<workbook xmlns="{Main}" xmlns:r="{Rel}"><sheets>{string.Concat(numbers.Select(n => $"<sheet name=\"{Xml(names[n - 1])}\" sheetId=\"{n}\" r:id=\"rId{n}\"/>"))}</sheets></workbook>""");
         var styles = new Styles();
-        using (var x = XmlWriter.Create(zip.CreateEntry("xl/worksheets/sheet1.xml").Open(), new XmlWriterSettings { CloseOutput = true }))
-            Sheet(x, r, options, styles);
+        foreach (var n in numbers)
+            using (var x = XmlWriter.Create(zip.CreateEntry($"xl/worksheets/sheet{n}.xml").Open(), new XmlWriterSettings { CloseOutput = true }))
+                Sheet(x, sheets[n - 1].Layout, options, styles, sheets.Count > 1 ? heading is null ? null : heading with { Subtitle = heading.Subtitle is null ? sheets[n - 1].Name : $"{heading.Subtitle} - {sheets[n - 1].Name}" } : heading);
         Part(zip, "xl/styles.xml", StylesXml(styles));
     }
 
-    private static void Sheet(XmlWriter x, ReportLayout r, ExportOptions options, Styles styles)
+    private static void Sheet(XmlWriter x, ReportLayout r, ExportOptions options, Styles styles, ReportHeading? heading)
     {
+        var above = heading is null ? [] : new[] { heading.Title, heading.Subtitle, heading.Produced }.OfType<string>().ToList();
+        var top = (above.Count > 0 ? above.Count + 1 : 0) + 1; // השורה של כותרות העמודות
         x.WriteStartElement("worksheet", Main);
         x.WriteStartElement("sheetViews", Main);
         x.WriteStartElement("sheetView", Main);
@@ -82,7 +91,7 @@ public static class XlsxExporter
         if (options.Headers)
         {
             x.WriteStartElement("pane", Main);
-            x.WriteAttributeString("ySplit", "1"); x.WriteAttributeString("topLeftCell", "A2");
+            x.WriteAttributeString("ySplit", $"{top}"); x.WriteAttributeString("topLeftCell", $"A{top + 1}");
             x.WriteAttributeString("activePane", "bottomLeft"); x.WriteAttributeString("state", "frozen");
             x.WriteEndElement();
         }
@@ -102,6 +111,8 @@ public static class XlsxExporter
         x.WriteEndElement();
 
         x.WriteStartElement("sheetData", Main);
+        foreach (var (i, text) in above.Index()) { x.WriteStartElement("row", Main); Cell(x, text, "inlineStr", i == 0 && heading!.Title is not null ? styles.Id(null, Alignment.Auto, true) : 0); x.WriteEndElement(); }
+        if (above.Count > 0) { x.WriteStartElement("row", Main); x.WriteEndElement(); }
         if (options.Headers)
         {
             x.WriteStartElement("row", Main);
@@ -110,7 +121,24 @@ public static class XlsxExporter
         }
         foreach (var row in r.Rows)
             if (row.Kind == RowKind.Detail || options.Totals) Row(x, row, r.Columns, styles);
-        x.WriteEndElement(); x.WriteEndElement();
+        x.WriteEndElement();
+        if (above.Count > 0)
+        {
+            // הכותרות נפרסות על כמה עמודות, כדי שלא ייחתכו בהדפסה של טבלה צרה
+            var last = (char)('A' + Math.Clamp(r.Columns.Count, 5, 12) - 1);
+            x.WriteStartElement("mergeCells", Main);
+            for (var i = 1; i <= above.Count; i++) { x.WriteStartElement("mergeCell", Main); x.WriteAttributeString("ref", $"A{i}:{last}{i}"); x.WriteEndElement(); }
+            x.WriteEndElement();
+        }
+        if (heading is not null && (heading.PageNumbers || heading.Footer is not null))
+        {
+            // הסימן & הוא פקודה בתחתית של Excel, והאורך מוגבל ל-255 תווים
+            var footer = heading.Footer is { } f ? "&R " + (f.Length > 100 ? f[..100] : f).Replace("&", "&&") : "";
+            x.WriteStartElement("headerFooter", Main);
+            x.WriteElementString("oddFooter", Main, (heading.PageNumbers ? "&C&P / &N" : "") + Clean(footer));
+            x.WriteEndElement();
+        }
+        x.WriteEndElement();
     }
 
     private static void Row(XmlWriter x, ReportRow layoutRow, IReadOnlyList<OutputColumn> columns, Styles styles)

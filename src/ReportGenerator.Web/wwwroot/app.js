@@ -15,12 +15,13 @@ const name = (list, key) => list.find(x => x[0] === key)?.[1] || "";
 let schema = { tables: [], foreignKeys: [], procedures: [], dateFormats: [], functions: [], formulaFunctions: [] };
 let desktop = false, databases = [], database = ""; // המסד הנבחר
 let report, plan = null, planError = "", last = null, tab = "fields", source = "tables", values = {};
-const empty = () => ({ id: null, name: "", fields: [], links: [], filters: [], sorts: [], parameters: [], groups: [], totals: [], procedure: null, sql: null, letter: null, database });
+const PAGE_DEFAULT = { title: "", subtitle: "", footer: "", date: true, user: true, pageNumbers: true };
+const empty = () => ({ id: null, name: "", fields: [], links: [], filters: [], sorts: [], parameters: [], groups: [], totals: [], procedure: null, sql: null, letter: null, combine: null, page: { ...PAGE_DEFAULT }, database });
 
 // ---- תקשורת ----
 async function call(url, body, options = {}) {
   let r;
-  try { r = await fetch(url, { method: body === undefined ? "GET" : "POST", headers: body === undefined ? {} : { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body), ...options }); }
+  try { r = await fetch(url, { method: body === undefined ? "GET" : "POST", body: body === undefined ? undefined : JSON.stringify(body), ...options, headers: { ...(body === undefined ? {} : { "Content-Type": "application/json" }), ...options.headers } }); }
   catch (e) { if (e.name === "AbortError") throw e; throw new Error("אין תקשורת עם השרת. בדקו שהתוכנה פועלת."); }
   if (!r.ok) { if (r.status === 401 && url !== "/api/login") loadMe(); const e = new Error((await r.json().catch(() => ({}))).error || `השרת החזיר שגיאה ${r.status}.`); e.status = r.status; throw e; }
   return r;
@@ -68,6 +69,7 @@ function toServer() {
     parameters: report.parameters, procedure: proc, sql: report.sql,
     groups: report.groups.filter(g => at(g.uid) >= 0).map(g => ({ field: at(g.uid), descending: g.descending, pageBreak: g.pageBreak, header: items(g.header), footer: items(g.footer) })),
     totals: items(report.totals),
+    combine: report.combine, page: Object.keys(PAGE_DEFAULT).every(k => report.page[k] === PAGE_DEFAULT[k]) ? null : report.page,
     letter: report.letter ? { ...report.letter, uid: undefined, by: report.letter.by === "field" ? (at(report.letter.uid) >= 0 ? at(report.letter.uid) : null) : report.letter.by === "row" ? -1 : null } : null,
   };
 }
@@ -76,7 +78,7 @@ function fromServer(id, d) {
   // כותרת שהגיעה מהמילון לא נחשבת כותרת שנכתבה ביד, וכך היא מתעדכנת יחד איתו
   for (const f of fields) if (f.header && f.header === describe(f.table, f.column)) f.header = "";
   const items = list => (list || []).map(i => ({ uid: fields[i.field]?.uid, fn: i.function, label: i.label || "" }));
-  return { ...empty(), id, name: d.name || "", database: d.database || databases[0] || "", fields, links: d.links || [], filters: (d.filters || []).map(f => ({ ...f, value: f.value || "" })), parameters: d.parameters || [], procedure: d.procedure || null, sql: d.sql ?? null,
+  return { ...empty(), id, name: d.name || "", database: d.database || databases[0] || "", fields, links: d.links || [], filters: (d.filters || []).map(f => ({ ...f, value: f.value || "" })), parameters: d.parameters || [], procedure: d.procedure || null, sql: d.sql ?? null, combine: d.combine || null, page: { ...PAGE_DEFAULT, ...Object.fromEntries(Object.entries(d.page || {}).filter(([, v]) => v !== null)) },
     sorts: (d.sorts || []).map(s => ({ uid: fields[s.field]?.uid, descending: s.descending })),
     groups: (d.groups || []).map(g => ({ uid: fields[g.field]?.uid, descending: g.descending, pageBreak: g.pageBreak, header: items(g.header), footer: items(g.footer) })), totals: items(d.totals),
     letter: d.letter ? { ...d.letter, by: d.letter.by === null || d.letter.by === undefined ? "all" : d.letter.by < 0 ? "row" : "field", uid: fields[d.letter.by]?.uid } : null };
@@ -94,7 +96,7 @@ async function updatePlan() {
   // בדוח שנטען מקובץ עוד לא ידוע הסוג של הנוסחאות
   for (const f of report.fields.filter(f => f.formula && !f.kind)) try { Object.assign(f, await checkFormula(f.formula)); } catch { f.kind = "text"; }
   if (seq !== planSeq) return;
-  if (report.procedure || report.sql !== null || !report.fields.length) { plan = null; planError = ""; }
+  if (report.procedure || report.sql !== null || report.combine || !report.fields.length) { plan = null; planError = ""; }
   else try { const p = await json("/api/plan", toServer()); if (seq !== planSeq) return; plan = p; planError = ""; }
   catch (e) { if (seq !== planSeq) return; planError = e.message; }
   drawTabs(); if (tab === "links") drawPanel();
@@ -102,8 +104,9 @@ async function updatePlan() {
 // שינוי עיצוב מוצג מיד מהתוצאה השמורה. שינוי שדורש נתונים אחרים רק מסומן, כדי לא להריץ בלי שהתבקש.
 async function refreshLayout() {
   if (!last || running) return;
-  const run = last;
-  try { const r = await json("/api/run", { report: toServer(), values: run.values, runId: run.runId, cachedOnly: true }); if (last === run && !running) drawResult(r, run.values); }
+  const run = last; drawHeading();
+  if (isSeparate()) { if (JSON.stringify(report.combine) !== run.sent) $("stale").hidden = false; return; }
+  try { const r = await json("/api/run", { report: toServer(), values: run.values, runId: run.runId, cachedOnly: true, rows: run.rows }); if (last === run && !running) drawResult(r, run.values); }
   catch (e) { if (last !== run) return; if (e.status === 409) $("stale").hidden = false; else showError(e.message); }
 }
 
@@ -111,6 +114,7 @@ async function refreshLayout() {
 const opened = new Set();
 function drawTree() {
   for (const [id, key] of [["srcTables", "tables"], ["srcProcs", "procedures"]]) $(id).setAttribute("aria-selected", source === key);
+  if (report.combine) return $("tree").replaceChildren(hint("הטבלאות מוצגות כאן כשעורכים אחת מהשאילתות שבשילוב."));
   const q = $("search").value.trim().toLowerCase();
   if (source === "procedures") {
     const list = schema.procedures.filter(p => p.id.toLowerCase().includes(q));
@@ -225,15 +229,18 @@ function pickProcedure(p) {
 
 // ---- לשוניות ----
 function drawTabs() {
-  const tabs = [["fields", `שדות (${report.fields.length})`]];
+  const tabs = report.combine ? [["combine", `שאילתות (${report.combine.parts.length})`]] : [];
+  if (!isSeparate()) tabs.push(["fields", `שדות (${report.fields.length})`]);
   if (report.procedure) tabs.push(["procedure", "ערכים לפרוצדורה"]);
-  else if (report.sql === null) tabs.push(["links", `קישורים (${plan?.steps.length || 0})` + (plan?.unlinked.length || planError ? " !" : "")], ["filters", `סינון (${report.filters.length})`]);
-  if (!report.procedure) tabs.push(["query", report.sql === null ? "שאילתה" : "שאילתה (ערוכה)"]);
-  tabs.push(["parameters", `פרמטרים (${report.parameters.length})`], ["groups", `קבוצות וסיכומים (${report.groups.length})`]);
-  if (!tabs.some(t => t[0] === tab)) tab = "fields";
+  else if (report.sql === null && !report.combine) tabs.push(["links", `קישורים (${plan?.steps.length || 0})` + (plan?.unlinked.length || planError ? " !" : "")], ["filters", `סינון (${report.filters.length})`]);
+  if (!report.procedure && !report.combine) tabs.push(["query", report.sql === null ? "שאילתה" : "שאילתה (ערוכה)"]);
+  tabs.push(["parameters", `פרמטרים (${report.parameters.length})`]);
+  if (!isSeparate()) tabs.push(["groups", `קבוצות וסיכומים (${report.groups.length})`]);
+  if (!outer) tabs.push(["page", "כותרות"]);
+  if (!tabs.some(t => t[0] === tab)) tab = tabs[0][0];
   $("tabs").replaceChildren(...tabs.map(([k, t]) => button(t, () => { tab = k; drawTabs(); drawPanel(); }, { role: "tab", ariaSelected: String(tab === k) })));
 }
-const drawPanel = () => $("panel").replaceChildren(...{ fields: fieldsPanel, links: linksPanel, filters: filtersPanel, parameters: parametersPanel, groups: groupsPanel, query: queryPanel, procedure: procedurePanel }[tab]().filter(Boolean));
+const drawPanel = () => $("panel").replaceChildren(...{ fields: fieldsPanel, links: linksPanel, filters: filtersPanel, parameters: parametersPanel, groups: groupsPanel, query: queryPanel, procedure: procedurePanel, combine: combinePanel, page: pagePanel }[tab]().filter(Boolean));
 const hint = textContent => el("p", { className: "hint", textContent });
 const move = (list, i, by) => { const j = i + by; if (j < 0 || j >= list.length) return; [list[i], list[j]] = [list[j], list[i]]; changed(); };
 const arrows = (list, i) => [button("↑", () => move(list, i, -1), { disabled: i === 0, ariaLabel: "הזזה למעלה" }), button("↓", () => move(list, i, 1), { disabled: i === list.length - 1, ariaLabel: "הזזה למטה" })];
@@ -241,8 +248,8 @@ const arrows = (list, i) => [button("↑", () => move(list, i, -1), { disabled: 
 const aggregatesFor = kind => AGGREGATES.filter(([a]) => a === "none" || a === "count" || (a === "sum" || a === "average" ? numeric(kind) : !["boolean", "other"].includes(kind)));
 let dragged = null, expanded = null;
 function fieldsPanel() {
-  const calculated = report.procedure || report.sql !== null ? "" : button("שדה מחושב…", () => formulaDialog(null)), chooser = report.procedure || report.sql !== null ? "" : button("בחירת שדות מרשימה…", fieldsDialog);
-  if (!report.fields.length) return [hint(report.procedure || report.sql !== null ? "השדות יופיעו כאן אחרי ההרצה הראשונה." : "מסמנים שדות ברשימת הטבלאות, או גוררים אותם לכאן. הקישורים בין הטבלאות נוצרים לבד לפי המפתחות."), el("div", { className: "row" }, chooser, calculated)];
+  const fixed = report.procedure || report.sql !== null || report.combine, calculated = fixed ? "" : button("שדה מחושב…", () => formulaDialog(null)), chooser = fixed ? "" : button("בחירת שדות מרשימה…", fieldsDialog);
+  if (!report.fields.length) return [hint(fixed ? "השדות יופיעו כאן אחרי ההרצה הראשונה." : "מסמנים שדות ברשימת הטבלאות, או גוררים אותם לכאן. הקישורים בין הטבלאות נוצרים לבד לפי המפתחות."), el("div", { className: "row" }, chooser, calculated)];
   const grouped = report.fields.some(f => f.aggregate !== "none" || f.isAggregate);
   return [hint("לחיצה על שדה פותחת את האפשרויות שלו. גרירה משנה את הסדר: השדה הראשון הוא העמודה הימנית."),
     grouped ? el("p", { className: "notice good", textContent: "נבחרה פונקציית סיכום, ולכן שאר השדות עברו ל-GROUP BY: שורה אחת לכל צירוף של הערכים שלהם." }) : "", ...report.fields.map((f, i) => {
@@ -513,6 +520,7 @@ function sqlParameters(sql) {
   return names.filter((n, i) => names.findIndex(x => x.toLowerCase() === n.toLowerCase()) === i);
 }
 const undefinedParameters = () => report.sql === null ? [] : sqlParameters(report.sql).filter(n => !report.parameters.some(p => p.name.toLowerCase() === n.toLowerCase()));
+const defineParameters = names => { for (const n of names) report.parameters.push({ name: n, label: null, kind: guessKind(n), default: null, required: false }); };
 /** ניחוש סוג לפי השם. אפשר לשנות אותו בלשונית הפרמטרים. */
 const guessKind = n => /month|period|חודש|תקופה/i.test(n) ? "month" : /date|from|until|תאריך|^מ?עד|^to$/i.test(n) ? "date" : /(id|count|year|number|qty|quantity)$|^(מספר|שנה|כמות)/i.test(n) ? "integer" : /amount|total|price|sum|סכום|מחיר/i.test(n) ? "decimal" : "text";
 function newParameterFor(f) {
@@ -785,7 +793,7 @@ function fieldDialog(original, target = original) {
   });
 }
 function parameterDialog(p, suggested = "") {
-  const x = { name: el("input", { value: p?.name || suggested, required: true, pattern: "[\\p{L}_][\\p{L}\\p{N}_]*", title: "אותיות, ספרות וקו תחתון, בלי רווחים" }), label: el("input", { value: p?.label || "", maxLength: 100 }), category: el("input", { value: p?.category || "", placeholder: NO_CATEGORY, maxLength: 60 }), hint: el("input", { value: p?.hint || "", maxLength: 200 }), required: el("input", { type: "checkbox", checked: !!p?.required }), multiple: el("input", { type: "checkbox", checked: !!p?.multiple }) };
+  const x = { name: el("input", { value: p?.name || suggested, required: true, readOnly: !!report.combine && !!p, pattern: "[\\p{L}_][\\p{L}\\p{N}_]*", title: "אותיות, ספרות וקו תחתון, בלי רווחים" }), label: el("input", { value: p?.label || "", maxLength: 100 }), category: el("input", { value: p?.category || "", placeholder: NO_CATEGORY, maxLength: 60 }), hint: el("input", { value: p?.hint || "", maxLength: 200 }), required: el("input", { type: "checkbox", checked: !!p?.required }), multiple: el("input", { type: "checkbox", checked: !!p?.multiple }) };
   x.multiple.onchange = () => { drawLimits(); };
   x.category.setAttribute("list", "categories");
   const categories = el("datalist", { id: "categories" }, ...[...new Set(report.parameters.map(q => q.category).filter(Boolean))].map(value => el("option", { value })));
@@ -838,31 +846,37 @@ function parameterDialog(p, suggested = "") {
 
 // ---- הרצה ברקע: המסך נשאר פעיל, ואפשר לבטל ----
 let running = null;
-async function work(text, action) {
+/** total: כמה שורות צפויות, אם ידוע. action מקבל את האות לביטול ואת הכותרת שלפיה השרת מדווח על ההתקדמות. */
+async function work(text, action, total = 0) {
   running?.abort();
-  const control = running = new AbortController(), start = Date.now();
-  const tick = () => { $("statusText").textContent = `${text} ${Math.floor((Date.now() - start) / 1000)} שניות`; };
-  tick(); const timer = setInterval(tick, 1000);
+  const control = running = new AbortController(), start = Date.now(), id = crypto.randomUUID?.() || "10000000-1000-4000-8000-100000000000".replace(/[018]/g, c => (c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16));
+  let state = null, asking = false;
+  const tick = () => { if (running === control) { const [percent, about] = progressOf(state, total); $("bar").hidden = false; if (percent === null) $("bar").removeAttribute("value"); else $("bar").value = percent; $("statusText").textContent = [`${text} ${Math.floor((Date.now() - start) / 1000)} שניות`, about, percent !== null && `${percent}%`].filter(Boolean).join("  |  "); } };
+  const poll = async () => { if (asking || control.parts) return tick(); asking = true; try { const r = await fetch(`/api/progress/${id}`, { signal: control.signal }); if (r.status === 200) state = await r.json(); } catch { } finally { asking = false; } tick(); };
+  control.progress = s => { control.parts = true; state = s; tick(); };
+  tick(); const timer = setInterval(poll, 400);
   $("status").hidden = false; $("run").disabled = $("export").disabled = $("letters").disabled = true;
-  try { return await action(control.signal); }
-  finally { clearInterval(timer); if (running === control) { running = null; $("status").hidden = true; $("run").disabled = false; $("export").disabled = $("letters").disabled = !last; } }
+  try { return await action(control.signal, { "X-Progress-Id": id }, control.progress); }
+  finally { clearInterval(timer); if (running === control) { running = null; $("status").hidden = true; $("run").disabled = false; $("export").disabled = $("letters").disabled = !last; if (isSeparate()) $("letters").disabled = true; } }
 }
-$("cancel").onclick = () => { if (!report.procedure || confirm("ביטול עלול לעצור את הפרוצדורה באמצע. לבטל?")) running?.abort(); };
+$("cancel").onclick = () => { if (!procedures().length || confirm("ביטול עלול לעצור את הפרוצדורה באמצע. לבטל?")) running?.abort(); };
 
 function startRun() {
   showError("");
-  if (!report.procedure && report.sql === null && !report.fields.length) return showError("יש לבחור לפחות שדה אחד.");
+  if (report.combine) { const n = report.combine.parts.length; if (n < (isSeparate() ? 1 : 2)) return showError(n ? "כדי לאחד צריך לפחות שתי שאילתות." : "עוד לא נוספו שאילתות לשילוב."); }
+  else if (!report.procedure && report.sql === null && !report.fields.length) return showError("יש לבחור לפחות שדה אחד.");
   // פרמטר שנכתב בשאילתה ועוד לא הוגדר נוסף לבד, והערך שלו מתבקש עכשיו
   const found = undefinedParameters();
-  if (found.length) { for (const n of found) report.parameters.push({ name: n, label: null, kind: guessKind(n), default: null, required: false }); changed(); }
-  if (!report.parameters.length && !report.procedure) return guard(execute)();
+  if (found.length) { defineParameters(found); changed(); }
+  const procs = procedures();
+  if (!report.parameters.length && !procs.length) return guard(execute)();
   const groups = byCategory(report.parameters), range = p => report.parameters.find(q => q.rangeStart === p.name && (q.category || "") === (p.category || "")), one = p => {
     if (p.rangeStart && report.parameters.some(q => q.name === p.rangeStart && range(q) === p)) return null; // מוצג יחד עם ההתחלה
     const end = range(p); if (!end) return single(p);
     return el("div", { className: "f" }, el("span", { textContent: `${p.label || p.name}${p.required || end.required ? " *" : ""}` }), el("div", { className: "row range" }, "מ", parameterInput({ ...p, label: `${p.label || p.name} מ` }, valueOf(p), v => values[p.name] = v), "עד", parameterInput(end, valueOf(end), v => values[end.name] = v)), p.hint ? el("span", { className: "type", textContent: p.hint }) : null);
   }, single = p => el("div", { className: "f" }, el("span", { textContent: `${p.label || p.name}${p.required ? " *" : ""}${found.includes(p.name) ? ` (פרמטר חדש, ${KINDS[p.kind]})` : ""}` }), parameterInput(p, valueOf(p), v => values[p.name] = v), p.hint ? el("span", { className: "type", textContent: p.hint }) : null);
   const inputs = groups.map(([category, list]) => groups.length > 1 || category !== NO_CATEGORY ? el("fieldset", {}, el("legend", { textContent: category }), ...list.map(one).filter(Boolean)) : el("div", { className: "form" }, ...list.map(one).filter(Boolean)));
-  dialog("הרצת הדוח", report.procedure ? "הרצת הפרוצדורה" : "הרצה", [report.parameters.length && !report.procedure ? hint("ערך ריק: התנאי שלו לא מופעל.") : null, ...inputs, report.procedure ? el("p", { className: "notice", textContent: `תורץ הפרוצדורה ${report.procedure.id}. פרוצדורה יכולה גם לשנות נתונים במסד.` }) : null], () => {
+  dialog("הרצת הדוח", report.procedure ? "הרצת הפרוצדורה" : "הרצה", [report.parameters.length && !procs.length ? hint("ערך ריק: התנאי שלו לא מופעל.") : null, ...inputs, procs.length ? el("p", { className: "notice", textContent: `${procs.length > 1 ? "ירוצו הפרוצדורות" : "תורץ הפרוצדורה"} ${procs.join(", ")}. פרוצדורה יכולה גם לשנות נתונים במסד.` }) : null], () => {
     const missing = report.parameters.find(p => p.required && !valueOf(p)); if (missing) throw new Error(`יש להזין ערך עבור ${missing.label || missing.name}.`);
     guard(execute)(); // לא ממתינים: הדיאלוג נסגר וההרצה ממשיכה ברקע
   });
@@ -871,20 +885,22 @@ async function execute() {
   const used = Object.fromEntries(report.parameters.map(p => [p.name, valueOf(p)])), owner = report;
   const sent = toServer(); let counted = null;
   if (!report.procedure) {
-    try { counted = await work("בודק כמה רשומות יחזרו,", signal => json("/api/count", { report: sent, values: used }, { signal })); }
-    catch (e) { if (e.status !== 502 || !await ask("ספירת הרשומות נכשלה", `${e.message}\nלהריץ את הדוח בלי לדעת כמה רשומות יחזרו?`, "הרצה")) throw e; }
+    try { counted = await work("בודק כמה רשומות יחזרו,", (signal, headers) => json("/api/count", { report: sent, values: used }, { signal, headers })); }
+    catch (e) { if (isSeparate() && e.status) counted = null; // השגיאה תוצג ליד השאילתה שלה, והאחרות ירוצו
+      else if (e.status !== 502 || !await ask("ספירת הרשומות נכשלה", `${e.message}\nלהריץ את הדוח בלי לדעת כמה רשומות יחזרו?`, "הרצה")) throw e; }
     if (owner !== report) return;
     if (counted?.confirm && !await ask("הדוח גדול", `הדוח יחזיר ${counted.exact ? "" : "יותר מ-"}${(counted.exact ? counted.rows : counted.limit).toLocaleString("en")} רשומות. להריץ אותו? אפשר גם לבטל ולהוסיף סינון.`, "הרצה")) return;
   }
-  const r = await work("הדוח רץ,", signal => json("/api/run", { report: sent, values: used }, { signal }));
+  if (isSeparate()) return executeSeparate(used, counted, owner);
+  const r = await work("הדוח רץ,", (signal, headers) => json("/api/run", { report: sent, values: used }, { signal, headers }), expected(counted, schema.previewRows));
   if (owner !== report) return; // בינתיים נפתח דוח אחר
-  if (report.procedure || report.sql !== null) {
+  if (report.procedure || report.sql !== null || report.combine) {
     // שדה שהוסר מהשאילתה מוסר גם מהדוח
-    if (report.sql !== null) for (const f of report.fields.filter(f => !r.sourceColumns.some(c => c.header === f.column))) dropField(f);
-    for (const c of r.sourceColumns) { const f = report.fields.find(x => x.column === c.header); if (f) f.kind = c.kind; else report.fields.push({ uid: uid(), table: "", column: c.header, header: "", kind: c.kind, aggregate: "none", format: {}, functions: [] }); }
+    if (!report.procedure) for (const f of report.fields.filter(f => !r.sourceColumns.some(c => c.header === f.column))) dropField(f);
+    for (const [i, c] of r.sourceColumns.entries()) { const f = report.fields.find(x => x.column === c.header); if (f) f.kind = c.kind; else report.fields.splice(report.combine ? i : report.fields.length, 0, { uid: uid(), table: "", column: c.header, header: "", kind: c.kind, aggregate: "none", format: report.combine ? c.format : {}, functions: [] }); }
     drawTabs(); drawPanel();
   }
-  drawResult(r, used, counted);
+  drawResult(r, used, counted); $("result").scrollIntoView({ behavior: "smooth", block: "start" });
   if (JSON.stringify(sent) !== JSON.stringify(toServer())) refreshLayout(); // הדוח נערך בזמן ההרצה
 }
 function reportTable(r) {
@@ -904,49 +920,205 @@ function reportTable(r) {
   }
   return el("table", { className: "report" }, el("thead", {}, el("tr", {}, ...r.columns.map(c => cell("th", c.header, { ...c, kind: "" })))), body);
 }
-function drawResult(r, used, counted = last?.counted) {
-  last = { runId: r.runId, values: used, counted };
+/** ההערות שמעל תוצאה אחת */
+function notesOf(r) {
+  const notes = [...r.warnings], outs = Object.entries(r.outputs), details = r.rows.filter(x => x.kind === "detail").length;
+  if (r.shortened) notes.push("מוצגת רק תחילת הדוח. הסיכומים שמוצגים והייצוא כוללים את כל השורות שהתקבלו.");
+  else if (r.truncated) notes.push(`מוצגות ${details.toLocaleString("en")} השורות הראשונות, והסיכומים כוללים רק אותן. בייצוא ייכללו עד ${schema.exportRows.toLocaleString("en")} שורות.`);
+  if (outs.length) notes.push("ערכים שהפרוצדורה החזירה: " + outs.map(([k, v]) => `\u2066${k} = ${v ?? "NULL"}\u2069`).join(", "));
+  return notes.map(textContent => el("p", { className: "notice", textContent }));
+}
+const resultBody = r => !r.columns.length ? hint("הפרוצדורה הסתיימה ולא החזירה טבלה.") : r.rows.some(x => x.kind === "detail") ? reportTable(r) : hint("לא נמצאו שורות שמתאימות לדוח.");
+/** כפתור שמביא עוד שורות למסך, כשלא הכול מוצג */
+const moreButton = (r, rows, action) => (r.truncated || r.shortened) && (rows || schema.previewRows) < schema.printRows ? button(`הצגת עד ${schema.printRows.toLocaleString("en")} שורות`, guard(action)) : "";
+/** הכותרות של הדוח, על המסך ובהדפסה */
+function headingOf(at, by) {
+  const p = report.page, about = [p.date && at && `בתאריך ${at}`, p.user && by && `על ידי \u2068${by}\u2069`].filter(Boolean);
+  return { title: p.title.trim() || report.name, subtitle: p.subtitle.trim(), produced: about.length ? "הופק " + about.join(" ") : "", footer: p.footer.trim(), pageNumbers: p.pageNumbers };
+}
+const headingBlock = (h, fallback = "") => el("div", { className: "heading" }, h.title || fallback ? el("h1", { textContent: h.title || fallback }) : null, h.subtitle ? el("p", { className: "subtitle", textContent: h.subtitle }) : null, h.produced ? el("p", { className: "produced", textContent: h.produced }) : null);
+function drawHeading() { if (last?.at) $("output").querySelector(".heading")?.replaceWith(headingBlock(headingOf(last.at, last.by))); }
+function drawResult(r, used, counted = last?.counted, rows = last?.rows) {
+  last = { runId: r.runId, values: used, counted, rows, at: r.at, by: r.by };
+  drawUsed(used, counted); $("views").hidden = true;
+  $("messages").replaceChildren(...notesOf(r), moreButton(r, rows, async () => {
+    const run = last, more = await work("מביא עוד שורות,", (signal, headers) => json("/api/run", { report: toServer(), values: run.values, runId: run.runId, cachedOnly: procedures().length > 0, rows: schema.printRows }, { signal, headers }), expected(counted, schema.printRows));
+    if (last === run) drawResult(more, run.values, counted, schema.printRows);
+  }));
+  $("output").replaceChildren(headingBlock(headingOf(r.at, r.by)), resultBody(r));
+  $("sql").textContent = r.sql || ""; $("sqlBox").hidden = !r.sql;
+}
+/** שורת הסיכום שמעל התוצאה: כמה רשומות, ועם אילו ערכים הדוח רץ */
+function drawUsed(used, counted) {
   const total = counted?.rows == null ? "" : `${counted.exact ? "" : "יותר מ-"}${(counted.exact ? counted.rows : counted.limit).toLocaleString("en")} רשומות`;
-  $("stale").hidden = true; $("export").disabled = $("letters").disabled = false;
-  const details = r.rows.filter(x => x.kind === "detail").length, notes = [...r.warnings];
-  if (r.shortened) notes.push("מוצג רק תחילת הדוח. הסיכומים שמוצגים והייצוא כוללים את כל השורות שהתקבלו.");
-  else if (r.truncated) notes.push(`מוצגות ${details} השורות הראשונות, והסיכומים כוללים רק אותן. בייצוא ייכללו עד ${schema.exportRows.toLocaleString("en")} שורות.`);
+  $("stale").hidden = true; $("export").disabled = false; $("letters").disabled = isSeparate();
   const title2 = p => report.parameters.some(q => q.rangeStart === p.name) ? `${p.label || p.name} מ` : p.label || p.name;
   const show = (p, v) => p.multiple ? (a => a.length ? a.slice(0, 4).map(x => one(p, x)).join(", ") + (a.length > 4 ? ` ועוד ${a.length - 4}` : "") : "ללא")(listOf(v)) : one(p, v), one = (p, v) => choiceKind(p) && choiceLabels.get(p.name)?.get(v) ? choiceLabels.get(p.name).get(v) : p.choice?.options?.find(o => o.value === v)?.label ? p.choice.options.find(o => o.value === v).label : v === "" || v === undefined ? "ללא" : p.kind === "date" || p.kind === "month" ? v.slice(0, 10).split("-").reverse().join("/") : p.kind === "boolean" ? (v === "true" ? "כן" : "לא") : v;
   last.summary = report.parameters.filter(p => p.name in used).map(p => `${title2(p)}: \u2068${show(p, used[p.name])}\u2069`).join("  |  ");
   $("used").hidden = !last.summary && !total; $("usedText").textContent = [total, last.summary].filter(Boolean).join("  |  "); $("changeValues").hidden = !report.parameters.length;
-  const outs = Object.entries(r.outputs);
-  if (outs.length) notes.push("ערכים שהפרוצדורה החזירה: " + outs.map(([k, v]) => `\u2066${k} = ${v ?? "NULL"}\u2069`).join(", "));
-  $("messages").replaceChildren(...notes.map(textContent => el("p", { className: "notice", textContent })));
-  $("output").replaceChildren(!r.columns.length ? hint("הפרוצדורה הסתיימה ולא החזירה טבלה.") : details ? reportTable(r) : hint("לא נמצאו שורות שמתאימות לדוח."));
-  $("sql").textContent = r.sql || ""; $("sqlBox").hidden = !r.sql;
 }
-function clearResult() { last = null; running?.abort(); $("export").disabled = $("letters").disabled = true; $("used").hidden = $("stale").hidden = $("sqlBox").hidden = true; $("messages").replaceChildren(); $("output").replaceChildren(hint("אחרי ההרצה הדוח יופיע כאן.")); }
+function clearResult() { last = null; running?.abort(); $("export").disabled = $("letters").disabled = true; $("used").hidden = $("stale").hidden = $("sqlBox").hidden = $("views").hidden = true; $("messages").replaceChildren(); $("output").replaceChildren(hint("אחרי ההרצה הדוח יופיע כאן.")); }
+
+// ---- התקדמות ----
+/** כמה שורות צפויות: לא יותר ממה שמותר להביא */
+const expected = (counted, limit) => counted?.rows != null && counted.exact ? Math.min(counted.rows, limit) : 0;
+/** מחזיר [אחוז או null אם אי אפשר לדעת, תיאור] */
+function progressOf(s, total) {
+  if (!s) return [null, ""];
+  const n = x => x.toLocaleString("en"), percent = (a, b) => Math.min(100, Math.floor(a * 100 / b));
+  if (s.stage === "parts") return [percent(s.done, s.total), `הסתיימו ${s.done} מתוך ${s.total} שאילתות`];
+  if (s.stage === "file") return [null, `נקראו ${n(s.rows)} שורות, כותב את הקובץ`];
+  if (s.stage === "letters") return [percent(s.done, s.total), `נוצרו ${n(s.done)} מתוך ${n(s.total)} מכתבים`];
+  if (s.stage === "convert") return [null, `ממיר ${n(s.total)} מכתבים ל-PDF`];
+  if (!s.rows) return [null, "מחכה לתשובה מהמסד"];
+  return total && s.rows <= total + 1 ? [percent(s.rows, total), `נקראו ${n(Math.min(s.rows, total))} מתוך ${n(total)} שורות`] : [null, `נקראו ${n(s.rows)} שורות`];
+}
+
+// ---- שילוב שאילתות ----
+const databaseName = d => d === "Default" ? "ברירת מחדל" : d;
+const MODES = [["separate", "כל שאילתה לחוד"], ["unionAll", "UNION ALL: כל השורות מכולן"], ["union", "UNION: כל השורות, בלי כפילויות"], ["intersect", "INTERSECT: רק שורות שנמצאות בכולן"], ["except", "EXCEPT: שורות מהראשונה שלא נמצאות באחרות"]];
+const MODE_HELP = { separate: "כל השאילתות רצות במקביל, ולכל אחת טבלה משלה. הקבוצות והסיכומים נקבעים בתוך כל שאילתה.", unionAll: "השורות של כל השאילתות בטבלה אחת, זו אחרי זו.", union: "כמו UNION ALL, אבל שורה שחוזרת מופיעה פעם אחת.", intersect: "רק שורות שמופיעות, עם אותם ערכים בדיוק, בכל השאילתות.", except: "שורות מהשאילתה הראשונה שלא מופיעות באף אחת מהאחרות. הסדר ברשימה משנה את התוצאה." };
+let outer = null; // השילוב שממנו נכנסו לעריכה של אחת השאילתות
+const isSeparate = () => report?.combine?.mode === "separate";
+const procedures = () => (report.combine ? report.combine.parts.map(p => p.report.procedure) : [report.procedure]).filter(Boolean).map(p => p.id);
+const sameName = (a, b) => a.name.toLowerCase() === b.name.toLowerCase();
+/** החלק עם ההגדרות של הפרמטרים מהשילוב, כי פרמטר משותף מוגדר פעם אחת */
+const partReport = p => ({ ...p.report, name: p.name, parameters: (p.report.parameters || []).map(x => ({ ...(report.parameters.find(y => sameName(x, y)) || x), name: x.name, rangeStart: x.rangeStart })) });
+const partBody = () => { const { name, page, letter, combine, ...d } = toServer(); return d; };
+const freeName = (n, parts) => { let u = n; for (let i = 2; parts.some(p => p.name === u); i++) u = `${n} (${i})`; return u; };
+function addPart(name, d) {
+  if (d.combine) { for (const p of d.combine.parts) addPart(p.name, p.report); return; }
+  if (report.combine.parts.length >= 20) throw new Error("אפשר לשלב עד 20 שאילתות.");
+  const { name: _, page, letter, combine, ...body } = structuredClone(d);
+  report.combine.parts.push({ name: freeName(name || `שאילתה ${report.combine.parts.length + 1}`, report.combine.parts), report: body });
+  for (const p of body.parameters || []) if (!report.parameters.some(x => sameName(x, p))) report.parameters.push(structuredClone(p));
+}
+/** פרמטר שאף שאילתה כבר לא משתמשת בו יורד מהשילוב */
+const dropUnusedParameters = () => { report.parameters = report.parameters.filter(p => report.combine.parts.some(q => (q.report.parameters || []).some(x => sameName(x, p)))); };
+
+async function savedChooser() {
+  const list = (await json("/api/reports")).filter(r => r.id !== report.id), chosen = [];
+  return { chosen, box: list.length ? dualList(list.map(r => ({ value: r.id, label: r.name + (r.database && databases.length > 1 ? ` (${r.database})` : "") })), [], v => chosen.splice(0, chosen.length, ...v), { ordered: true, names: ["דוחות שמורים", "בשילוב"], label: "דוחות" }) : hint("עדיין אין דוחות שמורים. אפשר להוסיף שאילתות חדשות גם בלעדיהם."),
+    add: async () => { for (const id of chosen) { const s = await json(`/api/reports/${id}`); addPart(s.definition.name, { ...s.definition, database: s.definition.database || databases[0] || null }); } } };
+}
+async function combineDialog() {
+  if (outer) return showError("קודם מסיימים את עריכת השאילתה הנוכחית.");
+  if (report.combine) { tab = "combine"; drawTabs(); return drawPanel(); }
+  const has = report.fields.length || report.procedure || report.sql !== null, mine = el("input", { type: "checkbox", checked: !!has }), saved = await savedChooser(); let mode = "separate"; const help = hint(MODE_HELP[mode]);
+  dialog("שילוב שאילתות", "המשך", [hint("מריצים כמה דוחות או שאילתות בלחיצה אחת. בוחרים דוחות שמורים, ובמסך הבא אפשר להוסיף גם שאילתות חדשות."), saved.box, has ? check(`לכלול את הדוח הפתוח (${report.name || "בלי שם"})`, mine) : null, labeled("איך להציג", select(MODES, mode, v => { mode = v; help.textContent = MODE_HELP[v]; })), help], async () => {
+    const current = report, body = has && mine.checked ? toServer() : null;
+    if (has && !mine.checked && unsaved() && !confirm("בדוח הפתוח יש שינויים שלא נשמרו, והם יאבדו. להמשיך?")) throw new Error("אפשר לסמן שהדוח הפתוח ייכלל, או לשמור אותו קודם.");
+    const next = { ...empty(), combine: { mode, source: false, parts: [] } }; report = next;
+    try { if (body) addPart(current.name, body); await saved.add(); } catch (e) { report = current; throw e; }
+    built = null; $("name").value = ""; clearResult(); tab = "combine"; changed({ replan: true }); setTitle();
+  });
+}
+function combinePanel() {
+  const c = report.combine, source = el("input", { type: "checkbox", checked: c.source }); source.onchange = () => { c.source = source.checked; changed(); };
+  const about = d => d.procedure ? "פרוצדורה" : d.sql !== null && d.sql !== undefined ? "שאילתת SQL" : d.fields.length === 1 ? "שדה אחד" : `${d.fields.length} שדות`;
+  return [el("div", { className: "row" }, labeled("איך להציג", select(MODES, c.mode, v => { c.mode = v; clearResult(); changed(); }, "איך להציג"))), hint(MODE_HELP[c.mode] + (c.mode === "separate" ? "" : " בכל השאילתות צריך להיות אותו מספר שדות, באותו סדר ומאותו סוג. הכותרות מגיעות מהשאילתה הראשונה.")),
+    c.mode === "union" || c.mode === "unionAll" ? check("להוסיף עמודה עם שם השאילתה שממנה הגיעה כל שורה" + (c.mode === "union" ? " (ואז כפילויות יורדות רק בתוך אותה שאילתה)" : ""), source) : "",
+    ...c.parts.map((p, i) => {
+      const n = el("input", { value: p.name, ariaLabel: `שם השאילתה ${i + 1}`, maxLength: 60 }); n.onchange = () => { const v = n.value.trim(); if (v && !c.parts.some(q => q !== p && q.name === v)) p.name = v; changed(); };
+      return el("div", { className: "item" }, el("span", { className: "type", textContent: `${i + 1}.` }), n, el("span", { className: "grow" }, el("span", { className: "badge", textContent: about(p.report) }), " ", databases.length > 1 ? el("span", { className: "badge", textContent: databaseName(p.report.database || databases[0]) }) : null),
+        el("span", { className: "icons" }, button("עריכה", () => editPart(i)), button("שכפול", guard(() => { addPart(p.name, p.report); c.parts.splice(i + 1, 0, c.parts.pop()); changed(); })), ...arrows(c.parts, i), button("✕", () => { c.parts.splice(i, 1); dropUnusedParameters(); changed(); }, { className: "quiet", ariaLabel: `הסרת ${p.name}` })));
+    }), c.parts.length ? "" : hint("עוד לא נוספו שאילתות."),
+    el("div", { className: "row" }, button("הוספת דוחות שמורים…", guard(async () => { const saved = await savedChooser(); dialog("הוספת דוחות לשילוב", "הוספה", [hint("נשמר עותק של הדוח. שינוי מאוחר יותר בדוח המקורי לא משנה את השילוב."), saved.box], async () => { await saved.add(); changed(); }); })),
+      button("שאילתה חדשה מטבלאות", guard(() => newPart(null))), me.allowSql ? button("שאילתת SQL חדשה", guard(() => newPart("SELECT "))) : null)];
+}
+function newPart(sql) { const at = report.combine.parts.length; addPart("", { fields: [], parameters: [], sql, database }); editPart(at, true); }
+function editPart(i, fresh = false) {
+  const p = report.combine.parts[i], home = report, d = partReport(p);
+  outer = { report: home, index: i, fresh, before: "", database };
+  built = null; report = { ...fromServer(null, d), name: p.name }; $("name").value = p.name; clearResult(); tab = report.sql !== null ? "query" : report.procedure ? "procedure" : "fields"; source = report.procedure ? "procedures" : "tables";
+  outer.parameters = structuredClone(report.parameters); drawPart();
+  if (report.database !== database) useDatabase(report.database); else changed({ replan: true });
+  outer.before = JSON.stringify(partBody());
+}
+function finishPart() {
+  defineParameters(undefinedParameters());
+  const { report: home, index, parameters: before } = outer, body = partBody(), name = $("name").value.trim();
+  if (!body.fields.length && !body.procedure && !body.sql?.trim()) throw new Error("עוד אין כאן שאילתה. בוחרים שדות, או מבטלים.");
+  const edited = report.parameters; home.combine.parts[index] = { name: freeName(name || home.combine.parts[index].name, home.combine.parts.filter((_, j) => j !== index)), report: body };
+  // פרמטר שנערך כאן מתעדכן לכל השאילתות. פרמטר שלא נגעו בו נשאר כמו שהיה.
+  for (const p of edited) { const at = home.parameters.findIndex(x => sameName(x, p)), old = before.find(x => sameName(x, p)); if (at < 0) home.parameters.push(structuredClone(p)); else if (JSON.stringify(old) !== JSON.stringify(p)) home.parameters[at] = structuredClone(p); }
+  outer.fresh = false; leavePart();
+}
+function leavePart() {
+  const { report: home, index, fresh, database: old } = outer; outer = null; built = null; if (fresh) home.combine.parts.splice(index, 1);
+  report = home; dropUnusedParameters(); $("name").value = report.name; tab = "combine"; clearResult(); drawPart();
+  if (old !== database) useDatabase(old); else changed({ replan: true });
+}
+function drawPart() { $("partBar").hidden = !outer; $("combine").disabled = !!outer; if (outer) $("partText").textContent = `עריכה של שאילתה ${outer.index + 1} בשילוב${outer.report.name ? ` "${outer.report.name}"` : ""}. ההרצה כאן מריצה רק אותה.`; }
+
+/** כל השאילתות במקביל. כל תוצאה מוצגת ברגע שהיא מגיעה, ושגיאה באחת לא עוצרת את האחרות. */
+async function executeSeparate(used, counted, owner) {
+  const parts = report.combine.parts.map(p => ({ name: p.name, body: partReport(p), result: null, error: "" }));
+  const run = last = { values: used, counted, parts, view: -1, sent: JSON.stringify(report.combine) }; drawSeparate(); $("result").scrollIntoView({ behavior: "smooth", block: "start" });
+  await work("השאילתות רצות,", async (signal, _, progress) => {
+    let done = 0; progress({ stage: "parts", done, total: parts.length });
+    await Promise.all(parts.map(async p => {
+      try { p.result = await json("/api/run", { report: p.body, values: used }, { signal }); } catch (e) { p.error = e.name === "AbortError" ? "ההרצה בוטלה." : e.message; }
+      if (owner !== report || last !== run) return;
+      progress({ stage: "parts", done: ++done, total: parts.length }); drawSeparate();
+    }));
+  });
+  if (last === run) $("export").disabled = !parts.some(p => p.result);
+}
+function drawSeparate() {
+  const { parts, values: used, counted } = last, stop = $("export").disabled, first = parts.find(p => p.result)?.result; Object.assign(last, { at: first?.at, by: first?.by });
+  drawUsed(used, counted); $("export").disabled = stop;
+  const state = p => p.error ? " !" : p.result ? ` (${p.result.rows.filter(x => x.kind === "detail").length.toLocaleString("en")}${p.result.truncated || p.result.shortened ? "+" : ""})` : " …";
+  $("views").hidden = false; $("views").replaceChildren(...[["הכול", -1], ...parts.map((p, i) => [p.name + state(p), i])].map(([t, i]) => button(t, () => { last.view = i; drawSeparate(); }, { role: "tab", ariaSelected: String(last.view === i), className: parts[i]?.error ? "failed" : "" })));
+  $("messages").replaceChildren(); const shownParts = last.view < 0 ? parts : [parts[last.view]];
+  $("output").replaceChildren(headingBlock(headingOf(last.at, last.by)), ...shownParts.flatMap(p => [el("h2", { textContent: p.name }), ...(p.error ? [el("p", { className: "notice error", textContent: p.error })] : !p.result ? [hint("עדיין רצה…")] : [...notesOf(p.result), moreButton(p.result, p.rows, async () => {
+    const run = last, r = await work("מביא עוד שורות,", (signal, headers) => json("/api/run", { report: p.body, values: run.values, runId: p.result.runId, cachedOnly: !!p.body.procedure, rows: schema.printRows }, { signal, headers }));
+    if (last === run) { p.result = r; p.rows = schema.printRows; drawSeparate(); }
+  }), resultBody(p.result)])]));
+  const sql = shownParts.filter(p => p.result?.sql).map(p => `-- ${p.name}\n${p.result.sql}`).join("\n\n"); $("sql").textContent = sql; $("sqlBox").hidden = !sql;
+}
+
+// ---- כותרות הדוח ----
+function pagePanel() {
+  const p = report.page, text = (key, label, placeholder = "") => { const i = el("input", { value: p[key], placeholder, maxLength: 200 }); i.oninput = () => { p[key] = i.value; drawHeading(); }; return labeled(label, i); };
+  const flag = (key, label) => { const i = el("input", { type: "checkbox", checked: p[key] }); i.onchange = () => { p[key] = i.checked; drawHeading(); }; return check(label, i); };
+  return [hint("הכותרות מופיעות על המסך, בהדפסה, ב-PDF ובקובץ Excel. בקובץ CSV נשמרים רק הנתונים."), el("div", { className: "form" }, text("title", "כותרת", report.name || "כשהשדה ריק, מופיע שם הדוח"), text("subtitle", "כותרת משנה"), text("footer", "כיתוב בתחתית כל דף"),
+    flag("date", "תאריך ושעת ההפקה"), flag("user", me.name || desktop ? "שם המשתמש שהפיק" : "שם המשתמש שהפיק (מופיע רק כשמוגדרים משתמשים והכניסה היא עם סיסמה)"), flag("pageNumbers", "מספר דף, למשל: עמוד 2 מתוך 5 (בהדפסה)"))];
+}
 
 // ---- ייצוא ----
 function exportDialog() {
-  const x = { file: el("input", { value: report.name || "דוח", required: true, maxLength: 100 }), headers: el("input", { type: "checkbox", checked: true }), totals: el("input", { type: "checkbox", checked: true }) };
+  const x = { file: el("input", { value: report.name || "דוח", required: true, maxLength: 100 }), headers: el("input", { type: "checkbox", checked: true }), totals: el("input", { type: "checkbox", checked: true }), heading: el("input", { type: "checkbox", checked: true }) };
   let format = "xlsx", scope = "all", separator = ",", orientation = "portrait";
   const extra = el("div", { className: "form" }), limit = el("p", { className: "hint" });
   const draw = () => {
     extra.replaceChildren(...(format === "csv" ? [labeled("מפריד בין השדות", select([[",", "פסיק"], [";", "נקודה-פסיק"], ["tab", "טאב"]], separator, v => separator = v))] : []),
-      ...(format === "pdf" ? [labeled("כיוון הדף", select([["portrait", "לאורך"], ["landscape", "לרוחב"]], orientation, v => orientation = v)), hint("ייפתח חלון ההדפסה של הדפדפן. בוחרים בו \"שמירה כ-PDF\".")] : [check("שורת כותרות", x.headers), check("קבוצות, סיכומי ביניים וסיכום כללי", x.totals)]));
+      ...(format === "pdf" ? [labeled("כיוון הדף", select([["portrait", "לאורך"], ["landscape", "לרוחב"]], orientation, v => orientation = v)), hint("ייפתח חלון ההדפסה של הדפדפן. בוחרים בו \"שמירה כ-PDF\".")] : [check("שורת כותרות", x.headers), check("קבוצות, סיכומי ביניים וסיכום כללי", x.totals), format === "xlsx" ? check("כותרת הדוח, תאריך ההפקה ושם המשתמש, ומספרי דפים בהדפסה", x.heading) : null, isSeparate() ? hint(format === "xlsx" ? "כל שאילתה בגיליון נפרד." : "כל שאילתה בקובץ נפרד, בתוך קובץ ZIP אחד.") : null].filter(Boolean)));
     limit.textContent = `עד ${(format === "pdf" ? schema.printRows : schema.exportRows).toLocaleString("en")} שורות.`;
   };
   draw();
   dialog("ייצוא הדוח", "ייצוא", [labeled("סוג הקובץ", select([["xlsx", "Excel (xlsx)"], ["csv", "CSV"], ["pdf", "PDF / הדפסה"]], format, v => { format = v; draw(); })), labeled("שם הקובץ", x.file),
     labeled("אילו שורות", select([["all", "כל הדוח"], ["preview", "רק מה שמוצג על המסך"]], scope, v => scope = v)), limit, extra], () => {
-    const body = { report: toServer(), values: last.values, runId: last.runId };
+    const body = { report: toServer(), values: last.values, runId: last.runId, runIds: last.parts?.map(p => p.result?.runId || null), rows: last.rows };
     guard(async () => {
-      if (format === "pdf") return printReport(await work("מכין להדפסה,", signal => json("/api/run", { ...body, forPrint: scope === "all", cachedOnly: !!report.procedure || scope !== "all" }, { signal })), x.file.value.trim(), orientation);
-      const r = await work("מייצא,", async signal => (await call("/api/export", { ...body, format, fileName: x.file.value.trim(), headers: x.headers.checked, totals: x.totals.checked, separator, previewOnly: scope !== "all" }, { signal })).blob());
-      const a = el("a", { href: URL.createObjectURL(r), download: `${x.file.value.trim().replace(/[\\/:*?"<>|]/g, "")}.${format}` }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+      if (format === "pdf") {
+        const get = (b, name, options) => json("/api/run", { ...b, forPrint: scope === "all", cachedOnly: scope !== "all" || !!b.report.procedure || procedures().length > 0 && !isSeparate() }, options).then(r => ({ name, r }));
+        const all = await work("מכין להדפסה,", (signal, headers) => isSeparate() ? Promise.all(last.parts.filter(p => p.result).map(p => get({ report: p.body, values: last.values, runId: p.result?.runId, rows: p.rows }, p.name, { signal }))) : get(body, "", { signal, headers }).then(r => [r]), isSeparate() ? 0 : expected(last.counted, schema.printRows));
+        return printReport(all, x.file.value.trim(), orientation);
+      }
+      const r = await work("מייצא,", async (signal, headers) => (await call("/api/export", { ...body, format, fileName: x.file.value.trim(), headers: x.headers.checked, totals: x.totals.checked, separator, previewOnly: scope !== "all", heading: x.heading.checked }, { signal, headers })).blob(), expected(last.counted, schema.exportRows));
+      const a = el("a", { href: URL.createObjectURL(r), download: `${x.file.value.trim().replace(/[\\/:*?"<>|]/g, "")}.${r.type === "application/zip" ? "zip" : format}` }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
     })();
   });
 }
-function printReport(r, heading, orientation) {
-  const note = r.truncated || r.shortened ? el("p", { textContent: "הדוח ארוך מהמותר בהדפסה ומוצג רק תחילתו. לכל הנתונים יש לייצא ל-Excel." }) : null;
-  $("print").replaceChildren(el("style", { textContent: `@page{size:A4 ${orientation};margin:12mm}` }), el("h1", { textContent: heading }), ...(last?.summary ? [el("p", { textContent: last.summary })] : []), ...(note ? [note] : []), reportTable(r));
+const cssText = s => `"${s.replace(/["\\]/g, "\\$&").replace(/\s+/g, " ")}"`;
+/** results: [{ name, r }], אחת או יותר. מספרי הדפים והכיתוב התחתון נכתבים בשולי הדף, ולכן הם חוזרים בכל דף. */
+function printReport(results, heading, orientation) {
+  const h = headingOf(results[0].r.at, results[0].r.by), font = `font:9pt "Segoe UI",Arial,sans-serif;color:#5b6b74`;
+  const margins = (h.pageNumbers ? `@bottom-center{content:"עמוד " counter(page) " מתוך " counter(pages);${font}}` : "") + (h.footer ? `@bottom-right{content:${cssText(h.footer)};${font};direction:rtl}` : "");
+  const note = r => r.truncated || r.shortened ? el("p", { textContent: "הדוח ארוך מהמותר בהדפסה ומוצגת רק תחילתו. לכל הנתונים יש לייצא ל-Excel." }) : null;
+  $("print").replaceChildren(el("style", { textContent: `@page{size:A4 ${orientation};margin:12mm 12mm ${margins ? 16 : 12}mm;${margins}}` }), headingBlock(h, heading), ...(last?.summary ? [el("p", { textContent: last.summary })] : []),
+    ...results.flatMap(({ name, r }) => [name ? el("h2", { textContent: name }) : null, note(r), r.columns.length ? reportTable(r) : null].filter(Boolean)));
   const old = document.title; document.title = heading; document.body.classList.add("printing");
   addEventListener("afterprint", () => { document.title = old; document.body.classList.remove("printing"); $("print").replaceChildren(); }, { once: true });
   window.print();
@@ -1162,7 +1334,7 @@ async function lettersDialog(message = "") {
   };
   const make = async first => {
     save(); const wanted = toServer(); wanted.letter.combine = L.by === "all" ? true : first ? true : L.combine;
-    const r = await work(first ? "מכין מכתב לדוגמה," : "מפיק מכתבים,", signal => call("/api/letters", { report: wanted, values: last.values, runId: last.runId, firstOnly: first }, { signal }));
+    const r = await work(first ? "מכין מכתב לדוגמה," : "מפיק מכתבים,", (signal, headers) => call("/api/letters", { report: wanted, values: last.values, runId: last.runId, firstOnly: first }, { signal, headers }));
     const disposition = r.headers.get("Content-Disposition") || "", name = decodeURIComponent(/filename\*=UTF-8''([^;]+)/.exec(disposition)?.[1] || "letters");
     const a = el("a", { href: URL.createObjectURL(await r.blob()), download: name }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
   };
@@ -1190,13 +1362,14 @@ function letterBuilder() {
 
 // ---- דוחות שמורים ----
 $("save").onclick = guard(async () => {
+  if (outer) finishPart();
   report.name = $("name").value.trim();
   if (!report.name) { $("name").focus(); throw new Error("יש לתת שם לדוח לפני השמירה."); }
   const saved = await json(report.id ? `/api/reports/${report.id}` : "/api/reports", toServer(), report.id ? { method: "PUT" } : {});
   report.id = saved.id; markSaved(); setTitle(); $("save").textContent = "נשמר"; setTimeout(() => $("save").textContent = "שמירה", 1800);
 });
 const setTitle = () => document.title = (report.name ? report.name + " - " : "") + "מחולל דוחות";
-const load = r => { built = null; const other = r.database !== database; report = r; values = {}; $("name").value = r.name; clearResult(); tab = "fields"; source = r.procedure ? "procedures" : "tables"; if (other) useDatabase(r.database); else changed({ replan: true }); setTitle(); markSaved(); };
+const load = r => { built = null; outer = null; drawPart(); const other = r.database !== database; report = r; values = {}; $("name").value = r.name; clearResult(); tab = r.combine ? "combine" : "fields"; source = r.procedure ? "procedures" : "tables"; if (other) useDatabase(r.database); else changed({ replan: true }); setTitle(); markSaved(); };
 $("new").onclick = () => { if (!unsaved() || confirm("לפתוח דוח חדש? שינויים שלא נשמרו יאבדו.")) load(empty()); };
 $("open").onclick = guard(async () => {
   const list = await json("/api/reports"), body = el("div"), notes = el("div");
@@ -1228,12 +1401,13 @@ $("api").onclick = () => {
 // ---- שינויים שלא נשמרו וקיצורי מקלדת ----
 let savedState = "";
 const markSaved = () => savedState = JSON.stringify(toServer());
-const unsaved = () => (report.fields.length > 0 || !!report.procedure || !!report.sql) && JSON.stringify(toServer()) !== savedState;
+const unsaved = () => !!outer || (report.fields.length > 0 || !!report.combine || !!report.procedure || !!report.sql) && JSON.stringify(toServer()) !== savedState;
 // תוכנת Windows שואלת את זה לפני שהיא נסגרת
 function closingState() { return running ? "running" : unsaved() ? "unsaved" : ""; }
 addEventListener("beforeunload", e => { if (closingState()) e.preventDefault(); });
 addEventListener("keydown", e => {
   if ($("dialog").open || e.repeat) return;
+  if (e.key === "Escape" && document.body.classList.contains("wide")) return setWide(false);
   const key = e.key === "F5" ? desktop && "run" : (e.ctrlKey || e.metaKey) && (e.altKey ? e.code === "KeyN" && "new" : !e.shiftKey && { KeyS: "save", KeyO: "open", KeyE: "export" }[e.code]);
   if (!key) return;
   e.preventDefault(); document.activeElement?.dispatchEvent(new Event("change")); $(key).click();
@@ -1242,6 +1416,11 @@ addEventListener("keydown", e => {
 // ---- הפעלה ----
 $("run").onclick = $("rerun").onclick = $("changeValues").onclick = startRun;
 $("export").onclick = exportDialog;
+const setWide = on => { document.body.classList.toggle("wide", on); $("wide").textContent = on ? "יציאה ממסך מלא" : "מסך מלא"; $("wide").setAttribute("aria-pressed", String(on)); };
+$("wide").onclick = () => setWide(!document.body.classList.contains("wide"));
+$("combine").onclick = guard(combineDialog);
+$("partDone").onclick = guard(() => finishPart());
+$("partCancel").onclick = () => { if (JSON.stringify(partBody()) === outer.before || confirm("השינויים בשאילתה הזאת יאבדו. לחזור לשילוב?")) leavePart(); };
 $("letters").onclick = guard(() => lettersDialog());
 $("name").oninput = () => report.name = $("name").value;
 let searchTimer;
@@ -1257,7 +1436,7 @@ $("refresh").onclick = guard(async () => { const before = databases.join("\n"); 
 // החלפת מסד משאירה את הדוח כמו שהוא, כדי שאפשר יהיה להריץ אותו על מסדים שונים
 function useDatabase(name) {
   database = report.database = name;
-  $("database").replaceChildren(...databases.map(d => el("option", { value: d, textContent: d === "Default" ? "ברירת מחדל" : d })), ...(databases.includes(name) || !name ? [] : [el("option", { value: name, textContent: `${name} (לא מוגדר)` })]));
+  $("database").replaceChildren(...databases.map(d => el("option", { value: d, textContent: databaseName(d) })), ...(databases.includes(name) || !name ? [] : [el("option", { value: name, textContent: `${name} (לא מוגדר)` })]));
   $("database").value = name; opened.clear(); clearResult(); drawTabs(); drawPanel(); loadSchema(false);
 }
 $("database").onchange = () => useDatabase($("database").value);

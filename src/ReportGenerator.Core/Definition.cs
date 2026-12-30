@@ -74,6 +74,24 @@ public sealed record GroupLevel(int Field, bool Descending = false, IReadOnlyLis
     IReadOnlyList<BandItem>? Footer = null, bool PageBreak = false);
 
 /// <summary>
+/// מה מופיע מסביב לטבלה: כותרות, מתי ועל ידי מי הדוח הופק, ומספרי דפים בהדפסה וב-Excel. כותרת ריקה היא שם הדוח.
+/// </summary>
+public sealed record PageSettings(string? Title = null, string? Subtitle = null, string? Footer = null, bool Date = true, bool User = true, bool PageNumbers = true);
+
+/// <summary>הכותרות כמו שהן מופיעות בפועל.</summary>
+public sealed record ReportHeading(string? Title, string? Subtitle, string? Produced, string? Footer, bool PageNumbers)
+{
+    public static ReportHeading Of(ReportDefinition report, DateTime at, string? by)
+    {
+        var p = report.Page ?? new PageSettings();
+        var about = new[] { p.Date ? "בתאריך " + at.ToString("dd/MM/yyyy HH:mm", System.Globalization.CultureInfo.InvariantCulture) : null, p.User && !string.IsNullOrWhiteSpace(by) ? "על ידי " + by : null }.OfType<string>().ToList();
+        return new ReportHeading(Text(p.Title) ?? Text(report.Name), Text(p.Subtitle), about.Count == 0 ? null : "הופק " + string.Join(" ", about), Text(p.Footer), p.PageNumbers);
+        static string? Text(string? s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
+    }
+}
+
+/// <summary>
+/// Combine הוא דוח שמריץ כמה דוחות יחד, ואז השדות מותאמים לתוצאה המאוחדת לפי שם.
 /// Sql הוא שאילתה שנערכה ביד, ואז הקישורים והסינונים לא בשימוש, ועמודות התוצאה מותאמות לשדות לפי שם.
 /// Database הוא שם של חיבור מההגדרות, ולא מחרוזת חיבור. null פירושו מסד ברירת המחדל.
 /// </summary>
@@ -89,4 +107,6 @@ public sealed record ReportDefinition(
     IReadOnlyList<BandItem>? Totals = null,
     string? Database = null,
     string? Sql = null,
-    LetterSettings? Letter = null);
+    LetterSettings? Letter = null,
+    CombineSettings? Combine = null,
+    PageSettings? Page = null);

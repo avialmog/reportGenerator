@@ -58,14 +58,15 @@ public sealed partial class LetterMaker(TemplateStore templates, PdfConverter co
         if (letters.Count > MaxLetters) throw new ReportException($"יצאו {letters.Count:N0} מכתבים, והמגבלה היא {MaxLetters:N0}. יש להוסיף סינון, או לבחור לפי איזה שדה מחלקים למכתבים.");
 
         var pdf = template.Kind == TemplateKind.Pdf || settings.Output == LetterOutput.Pdf; var extension = pdf ? "pdf" : "docx"; var single = letters.Count == 1 || settings.Combine;
-        List<byte[]> files;
+        List<byte[]> files; RunProgress.Stage("letters", letters.Count);
+        byte[] Word(WordTemplate word, Letter l) { ct.ThrowIfCancellationRequested(); var f = word.Create(data, l); RunProgress.Step(); return f; }
         if (template.Kind == TemplateKind.Pdf)
         {
             var form = new PdfForm(file); var font = new TrueTypeFont(File.ReadAllBytes(FontPath()));
             byte[] Fill(IReadOnlyList<Letter> group)
             {
                 var writer = new PdfWriter(); var own = new FormFont(font, writer);
-                foreach (var l in group) { ct.ThrowIfCancellationRequested(); form.Fill(writer, own, f => data.Raw(f, l, 0, out _), f => data.Text(f, l)); }
+                foreach (var l in group) { ct.ThrowIfCancellationRequested(); form.Fill(writer, own, f => data.Raw(f, l, 0, out _), f => data.Text(f, l)); RunProgress.Step(); }
                 own.Finish(); var m = new MemoryStream(); writer.Write(m); return m.ToArray();
             }
             files = single ? [Fill(letters)] : letters.Select(l => Fill([l])).ToList();
@@ -73,10 +74,11 @@ public sealed partial class LetterMaker(TemplateStore templates, PdfConverter co
         else
         {
             var word = new WordTemplate(file);
-            if (!pdf) files = single ? [word.Combine(data, letters)] : letters.Select(l => word.Create(data, l)).ToList();
+            if (!pdf) files = single ? [word.Combine(data, letters)] : letters.Select(l => Word(word, l)).ToList();
             else
             {
-                files = await converter.ConvertAsync(letters.Select(l => word.Create(data, l)).ToList(), ct);
+                var documents = letters.Select(l => Word(word, l)).ToList(); RunProgress.Stage("convert", letters.Count);
+                files = await converter.ConvertAsync(documents, ct);
                 if (single && files.Count > 1) { var writer = new PdfWriter(); foreach (var f in files) writer.AddPages(new PdfFile(f)); var m = new MemoryStream(); writer.Write(m); files = [m.ToArray()]; }
             }
         }

@@ -48,6 +48,56 @@ ReportQuery Build(ReportDefinition r) => SqlBuilder.Build(schema, r, JoinPlanner
 
 OutputColumn Out(string h, FieldKind k, FieldFormat? f = null) => new(h, k, f ?? new FieldFormat());
 
+// ---- שילוב שאילתות ----
+await Sync("UNION בתוך SQL Server", () =>
+{
+    var shared = new Dictionary<string, object>();
+    PartQuery Part(string name, ReportDefinition r) { var q = SqlBuilder.BuildPart(schema, r, JoinPlanner.Plan(schema, r), shared); return new(name, q.Sql, q.Columns.Select((_, i) => $"c{i}").ToList(), q.Columns.Index().Where(c => !c.Item.Format.Hidden).ToList()); }
+    var a = Part("א'ב", new(null, [F("Customers", "CustomerId", Aggregate.None, new(Hidden: true)), F("Customers", "Name")], Filters: [new("dbo.Customers", "City", FilterOperator.Equal, "חיפה")], Sorts: [new(1)]));
+    var b = Part("עובדים", new(null, [F("Employees", "FullName")], Filters: [new("dbo.Employees", "FullName", FilterOperator.NotEqual, "x")]));
+    Equal("@limit,@p0,@p1", string.Join(",", shared.Keys)); Contains("@p1", b.Sql);
+    var sql = Combiner.Sql(new(CombineMode.Union, [], true), [a, b]);
+    Contains("SELECT N'א''ב' AS [c0], x.[c1] AS [c1]", sql); Contains("AS x ([c0], [c1])\nUNION\nSELECT", sql); Equal(false, sql.Contains("ORDER BY")); Equal(false, sql.Contains("TOP"));
+    Equal(false, Combiner.Sql(new(CombineMode.Except, [], true), [a, b]).Contains("N'א"));
+});
+await Sync("איחוד בזיכרון", () =>
+{
+    ReportResult R(params object?[][] rows) => new([Out("עיר", FieldKind.Text), Out("n", FieldKind.Integer), Out("סמוי", FieldKind.Text, new(Hidden: true))], rows.Select(r => (object?[])[.. r, Guid.NewGuid()]).ToList(), false);
+    var a = R(["חיפה", 1], ["Aa ", 2], ["Aa", 2], [null, 3L]); var b = R(["aA", 2m], [null, 3]);
+    int Count(CombineMode m, bool source = false) => Combiner.InMemory(new(m, [], source), [("א", a), ("ב", b)]).Rows.Count;
+    Equal(6, Count(CombineMode.UnionAll)); Equal(3, Count(CombineMode.Union)); Equal(2, Count(CombineMode.Intersect)); Equal(1, Count(CombineMode.Except)); Equal(5, Count(CombineMode.Union, true));
+    var all = Combiner.InMemory(new(CombineMode.UnionAll, [], true), [("א", a), ("ב", b)]); Equal("מקור,עיר,n", string.Join(",", all.Columns.Select(c => c.Header))); Equal("ב", (string)all.Rows[^1][0]!);
+    Throws("אותו מספר שדות", () => Combiner.InMemory(new(CombineMode.Union, []), [("א", a), ("ב", new([Out("x", FieldKind.Text)], [], false))]));
+    Throws("לא מאותו סוג", () => Combiner.InMemory(new(CombineMode.Union, []), [("א", a), ("ב", new([Out("x", FieldKind.Date), Out("y", FieldKind.Integer)], [], false))]));
+    Throws("יותר מדי", () => Combiner.InMemory(new(CombineMode.Union, []), [("א", a with { Truncated = true }), ("ב", b)]));
+});
+await Sync("אילו שאילתות אפשר לשלב, ופרמטרים משותפים", () =>
+{
+    Equal(true, SqlGuard.CanNest("SELECT a, ROW_NUMBER() OVER (ORDER BY b) FROM t WITH (NOLOCK) -- ORDER BY"));
+    foreach (var bad in new[] { "SELECT a FROM t ORDER BY a", "WITH x AS (SELECT 1 a) SELECT a FROM x", "SELECT a FROM t FOR XML PATH", "SELECT 1;", "SELECT 1 OPTION (RECOMPILE)" }) Equal(false, SqlGuard.CanNest(bad));
+    var part = new ReportDefinition(null, [F("Orders", "OrderId")], Parameters: [new("Day", Kind: FieldKind.Date)]);
+    var r = new ReportDefinition("x", [], Parameters: [new("day", "יום", FieldKind.Date, Required: true)], Combine: new(CombineMode.UnionAll, [new("א", part), new("ב", part with { Parameters = [new("other")] })]));
+    Equal("day,other", string.Join(",", Combiner.Parameters(r).Select(p => p.Name))); Equal(true, Combiner.Parts(r)[0].Report.Parameters![0].Required); Equal(false, Combiner.HasProcedure(r));
+    Throws("בעצמו שילוב", () => Combiner.Parts(r with { Combine = r.Combine! with { Parts = [new("א", r), new("ב", r)] } })); Throws("לפחות שתי", () => Combiner.Parts(r with { Combine = r.Combine! with { Parts = [new("א", part)] } }));
+});
+await Sync("כותרות וכמה גיליונות ב-Excel", () =>
+{
+    var report = new ReportDefinition("מכירות", [], Page: new(Subtitle: "רבעון 4", Footer: "סודי & פנימי"));
+    var h = ReportHeading.Of(report, new DateTime(2026, 12, 30, 9, 5, 0), "דנה"); Equal("מכירות", h.Title); Equal("הופק בתאריך 30/12/2026 09:05 על ידי דנה", h.Produced); Equal(null, ReportHeading.Of(report with { Page = new(Date: false) }, DateTime.Now, null).Produced);
+    var layout = new ReportLayout([Out("א", FieldKind.Integer)], [new(RowKind.Detail, 0, [7])], false); var m = new MemoryStream();
+    XlsxExporter.Write(m, [("דוח", layout), ("דוח", layout), (new string('x', 40), layout)], new(), h);
+    using var zip = new ZipArchive(m); string Read(string n) { using var r = new StreamReader(zip.GetEntry(n)!.Open()); var t = r.ReadToEnd(); XDocument.Parse(t); return t; }
+    var book = Read("xl/workbook.xml"); Contains("name=\"דוח (2)\" sheetId=\"2\"", book); Contains("רבעון 4 - דוח", Read("xl/worksheets/sheet1.xml"));
+    var sheet = Read("xl/worksheets/sheet3.xml"); Contains("&amp;C&amp;P / &amp;N&amp;R סודי &amp;&amp; פנימי", sheet); Contains("ySplit=\"5\" topLeftCell=\"A6\"", sheet); Contains("sheet3.xml", Read("[Content_Types].xml")); Contains("rId3", Read("xl/_rels/workbook.xml.rels"));
+});
+
+await Test("התקדמות של בקשה", async () =>
+{
+    var id = Guid.NewGuid().ToString(); var c = new Microsoft.AspNetCore.Http.DefaultHttpContext(); c.Request.Headers["X-Progress-Id"] = id;
+    await RunProgress.Track(c, async () => { await Task.WhenAll(Enumerable.Range(0, 3).Select(_ => Task.Run(RunProgress.Row))); RunProgress.Stage("letters", 5); RunProgress.Step(); Equal("{ Stage = letters, Rows = 3, Done = 1, Total = 5 }", RunProgress.Find(id)!.View.ToString()!); });
+    Equal(null, RunProgress.Find(id)); RunProgress.Row();
+});
+
 // ---- קישורים ----
 await Sync("טבלאות ביניים מתווספות לבד", () =>
 {
@@ -530,6 +580,17 @@ if (Environment.GetEnvironmentVariable("REPORT_TEST_CONNECTION") is { Length: > 
         Contains("Nope", await database.DescribeAsync(null, "SELECT Nope FROM dbo.Customers", [], default) ?? "");
         Equal(true, await database.DescribeAsync(null, "SELECT FROM WHERE", [], default) is not null);
         var cut = await database.QueryTextAsync(null, "SELECT a.object_id FROM sys.all_columns AS a CROSS JOIN sys.all_columns AS b", [], 10, default); Equal(10, cut.Rows.Count); Equal(true, cut.Truncated);
+    });
+    await Test("שילוב שאילתות על SQL Server", async () =>
+    {
+        var runner = new ReportRunner(database, config, new Microsoft.Extensions.Caching.Memory.MemoryCache(new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions { SizeLimit = 100000 }));
+        Task<RunOutcome> Combined(CombineMode mode, bool source, params ReportDefinition[] parts) => runner.RunAsync(UserAccess.Full, new("x", [], Sorts: [new(0, true)], Combine: new(mode, parts.Select((p, i) => new CombinePart("ש" + i, p)).ToList(), source)), new Dictionary<string, string?> { ["עיר"] = "חיפה" }, 100, null, false, default);
+        ReportDefinition cities = new(null, [F("Customers", "City")]), one = new(null, [], Parameters: [new("עיר")], Sql: "SELECT City FROM dbo.Customers WHERE City = @עיר"), ordered = new(null, [], Sql: "SELECT City FROM dbo.Customers ORDER BY City"), unnamed = new(null, [], Sql: "SELECT UPPER(City) FROM dbo.Customers");
+        var customers = (await Query(cities)).Rows; var distinct = customers.Select(r => (string?)r[0]).Distinct().Count(); var haifa = customers.Count(r => (string?)r[0] == "חיפה");
+        async Task Rows(int n, bool nested, Task<RunOutcome> run) { var r = await run; Equal(n, r.Layout.Rows.Count); Equal(nested, r.Sql is not null); }
+        await Rows(customers.Count + haifa, true, Combined(CombineMode.UnionAll, true, cities, one)); await Rows(distinct, true, Combined(CombineMode.Union, false, cities, one)); await Rows(1, true, Combined(CombineMode.Intersect, false, cities, one)); await Rows(distinct - 1, true, Combined(CombineMode.Except, false, cities, one));
+        await Rows(distinct, false, Combined(CombineMode.Union, false, cities, ordered)); await Rows(distinct, true, Combined(CombineMode.Union, false, unnamed, cities));
+        Equal((long)distinct, (await runner.CountAsync(UserAccess.Full, new("x", [], Combine: new(CombineMode.Union, [new("א", cities), new("ב", unnamed)])), null, default)).Rows);
     });
     await Test("פרוצדורה עם פרמטר פלט", async () =>
     {

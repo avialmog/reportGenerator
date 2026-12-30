@@ -42,6 +42,24 @@ public static class SqlGuard
         return parameters.ToList();
     }
 
+    /// <summary>
+    /// האם אפשר לשים את השאילתה בתוך שאילתה אחרת. ב-SQL Server אי אפשר כשיש בה WITH בתחילה, או ORDER BY, OPTION או FOR XML ברמה העליונה.
+    /// </summary>
+    public static bool CanNest(string sql)
+    {
+        var (first, depth) = (true, 0);
+        foreach (var (token, _) in Tokens(sql))
+        {
+            if (token == ";") return false;
+            if (token == "(") { depth++; continue; }
+            if (token == ")") { depth--; continue; }
+            var word = token.ToUpperInvariant();
+            if (first && word == "WITH" || depth == 0 && word is ("ORDER" or "OPTION" or "FOR")) return false;
+            first = false;
+        }
+        return true;
+    }
+
     /// <summary>מפרק למילים וסימנים, ומדלג על הערות, מחרוזות ושמות בסוגריים מרובעים או במירכאות.</summary>
     private static IEnumerable<(string Token, int Line)> Tokens(string s)
     {

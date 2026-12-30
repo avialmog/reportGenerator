@@ -110,7 +110,7 @@ public static class ReportServer
                 return;
             }
             context.Items[typeof(UserAccess)] = access;
-            await next();
+            await RunProgress.Track(context, next);
         });
 
         // קובצי הממשק נמצאים בתוך ה-DLL, ולכן אותו ממשק זמין גם לאתר וגם לדסקטופ
@@ -119,6 +119,8 @@ public static class ReportServer
         app.UseStaticFiles(new StaticFileOptions { FileProvider = ui, OnPrepareResponse = c => c.Context.Response.Headers.CacheControl = "no-cache" });
 
         static UserAccess Me(HttpContext c) => c.Items[typeof(UserAccess)] as UserAccess ?? throw new InvalidOperationException("הבקשה לא עברה בדיקת משתמש");
+        // בתוכנת Windows אין כניסה, ולכן השם הוא של המשתמש במחשב
+        string? By(HttpContext c) => Me(c).Name ?? (windowKey is null ? null : Environment.UserName);
         static void DemandAdmin(HttpContext c) { if (!Me(c).IsAdmin) throw new ForbiddenException(); }
 
         // ---- משתמשים ----
@@ -190,17 +192,22 @@ public static class ReportServer
         });
         app.MapPost("/api/choices", (ChoicesRequest r, HttpContext c, ReportRunner runner, CancellationToken ct) => runner.ChoicesAsync(Me(c), r.Report, r.Parameter, ct));
 
+        app.MapGet("/api/progress/{id:guid}", (Guid id) => RunProgress.Find(id.ToString())?.View is { } p ? Results.Ok(p) : Results.NoContent());
         app.MapPost("/api/run", async (RunRequest r, HttpContext c, ReportRunner runner, CancellationToken ct) =>
         {
-            var limit = r.ForPrint ? runner.PrintRows : runner.PreviewRows;
-            return View(await runner.RunAsync(Me(c), r.Report, r.Values, limit, r.RunId, r.CachedOnly, ct), limit);
+            var limit = r.ForPrint ? runner.PrintRows : Math.Clamp(r.Rows ?? runner.PreviewRows, 1, Math.Max(runner.PreviewRows, runner.PrintRows));
+            return View(await runner.RunAsync(Me(c), r.Report, r.Values, limit, r.RunId, r.CachedOnly, ct), limit, By(c));
         });
 
         app.MapPost("/api/export", async (ExportRequest r, HttpContext c, ReportRunner runner, CancellationToken ct) =>
         {
-            var limit = r.PreviewOnly ? runner.PreviewRows : runner.ExportRows;
-            var run = await runner.RunAsync(Me(c), r.Report, r.Values, limit, r.RunId, cachedOnly: r.Report.Procedure is not null, ct); // ייצוא לא מריץ פרוצדורה פעם שנייה
-            return ExportFile(run.Layout, r.Format, r.FileName ?? r.Report.Name, new ExportOptions(r.Headers, r.Totals, Separator(r.Separator), r.Report.Name));
+            var limit = r.PreviewOnly ? Math.Clamp(r.Rows ?? runner.PreviewRows, 1, Math.Max(runner.PreviewRows, runner.PrintRows)) : runner.ExportRows;
+            var options = new ExportOptions(r.Headers, r.Totals, Separator(r.Separator), r.Report.Name);
+            // ייצוא לא מריץ פרוצדורה פעם שנייה
+            var runs = r.Report.Combine?.Mode == CombineMode.Separate
+                ? await runner.RunSeparateAsync(Me(c), r.Report, r.Values, limit, r.RunIds, cachedOnly: true, ct)
+                : [(r.Report.Name, await runner.RunAsync(Me(c), r.Report, r.Values, limit, r.RunId, cachedOnly: Combiner.HasProcedure(r.Report), ct))];
+            return ExportFile(runs, r.Format, r.FileName ?? r.Report.Name, options, r.Heading ? ReportHeading.Of(r.Report, runs.Min(x => x.Run.At), By(c)) : null);
         });
 
         // ---- מכתבים וטפסים ----
@@ -218,7 +225,7 @@ public static class ReportServer
         app.MapPost("/api/letters", async (LettersRequest r, HttpContext c, ReportRunner runner, LetterMaker maker, CancellationToken ct) =>
         {
             var settings = r.Report.Letter ?? throw new ReportException("לא נבחרה תבנית.");
-            var run = await runner.RunAsync(Me(c), r.Report, r.Values, runner.ExportRows, r.RunId, cachedOnly: r.Report.Procedure is not null, ct);
+            var run = await runner.RunAsync(Me(c), r.Report, r.Values, runner.ExportRows, r.RunId, cachedOnly: Combiner.HasProcedure(r.Report), ct);
             var file = await maker.CreateAsync(run.Raw, settings, r.FirstOnly, ct);
             return Results.File(file.Content, file.ContentType, file.Name);
         });
@@ -253,7 +260,7 @@ public static class ReportServer
         app.MapGet("/api/v1/reports/{id:guid}/run", async (Guid id, string? format, string? database, HttpRequest request, ReportStore store, ReportRunner runner, CancellationToken ct) =>
         {
             var saved = await store.GetAsync(id, ct);
-            if (saved.Definition.Procedure is not null) return Results.Json(new { error = "דוח שמריץ פרוצדורה מופעל רק ב-POST." }, statusCode: 405);
+            if (Combiner.HasProcedure(saved.Definition)) return Results.Json(new { error = "דוח שמריץ פרוצדורה מופעל רק ב-POST." }, statusCode: 405);
             return await RunSaved(saved, format, database, request.Query.Where(q => q.Key.ToLowerInvariant() is not ("format" or "database")).ToDictionary(q => q.Key, q => q.Value.Count > 1 ? JsonSerializer.Serialize(q.Value.ToArray()) : (string?)q.Value.ToString()), runner, ct);
         });
         app.MapPost("/api/v1/reports/{id:guid}/letters", async (Guid id, string? database, ApiRunRequest? body, ReportStore store, ReportRunner runner, LetterMaker maker, CancellationToken ct) =>
@@ -270,7 +277,7 @@ public static class ReportServer
 
         static ReportDefinition Prepare(SavedReport saved, string? database, IReadOnlyDictionary<string, string?>? values, out IReadOnlyDictionary<string, string?>? checkedValues)
         {
-            var known = (saved.Definition.Parameters ?? []).Select(p => p.Name).ToHashSet();
+            var known = Combiner.Parameters(saved.Definition).Select(p => p.Name).ToHashSet();
             // פרמטר עם שגיאת כתיב היה מתעלם מהסינון ומחזיר יותר מדי נתונים
             if (values?.Keys.FirstOrDefault(k => !known.Contains(k)) is { } unknown) throw new ReportException($"לדוח אין פרמטר בשם {unknown}.");
             checkedValues = values;
@@ -285,31 +292,33 @@ public static class ReportServer
             if (kind is not ("json" or "csv" or "xlsx")) throw new ReportException("format יכול להיות json, csv או xlsx.");
 
             var report = Prepare(saved, database, values, out var checkedValues);
-            var run = await runner.RunAsync(UserAccess.Full, report, checkedValues, runner.ExportRows, null, false, ct);
-            if (kind != "json") return ExportFile(run.Layout, kind, saved.Definition.Name, new ExportOptions(SheetName: saved.Definition.Name));
-            return Results.Ok(new
-            {
-                saved.Id, saved.Definition.Name, report.Database, run.Layout.Truncated, run.Warnings, run.Outputs,
-                Columns = run.Layout.Columns.Select(c => new { c.Header, c.Kind }),
-                Rows = run.Layout.Rows.Select(r => new { r.Kind, r.Level, r.Text, r.Cells }),
-            });
+            var separate = report.Combine?.Mode == CombineMode.Separate;
+            var runs = separate ? await runner.RunSeparateAsync(UserAccess.Full, report, checkedValues, runner.ExportRows, null, false, ct)
+                : [(report.Name, await runner.RunAsync(UserAccess.Full, report, checkedValues, runner.ExportRows, null, false, ct))];
+            // כותרות נכנסות לקובץ רק אם נקבעו בדוח, כדי לא לשנות קבצים שתוכנה אחרת כבר קוראת
+            if (kind != "json") return ExportFile(runs, kind, report.Name, new ExportOptions(SheetName: report.Name), report.Page is null ? null : ReportHeading.Of(report, runs.Min(r => r.Run.At), null));
+            if (separate) return Results.Ok(new { saved.Id, saved.Definition.Name, Results = runs.Select(r => new { r.Name, r.Run.Layout.Truncated, r.Run.Warnings, r.Run.Outputs, Columns = Columns(r.Run), Rows = Rows(r.Run) }) });
+            var run = runs[0].Run;
+            return Results.Ok(new { saved.Id, saved.Definition.Name, report.Database, run.Layout.Truncated, run.Warnings, run.Outputs, Columns = Columns(run), Rows = Rows(run) });
+            static object Columns(RunOutcome run) => run.Layout.Columns.Select(c => new { c.Header, c.Kind });
+            static object Rows(RunOutcome run) => run.Layout.Rows.Select(r => new { r.Kind, r.Level, r.Text, r.Cells });
         }
 
         static object Describe(SavedReport r) => new
         {
-            r.Id, r.Definition.Name, r.Definition.Database, r.SavedAt, Method = r.Definition.Procedure is null ? "GET, POST" : "POST", Letters = r.Definition.Letter is not null,
-            Parameters = (r.Definition.Parameters ?? []).Select(p => new { p.Name, p.Label, p.Category, p.Hint, p.Kind, p.Default, p.Required, p.Min, p.Max, p.MaxLength, p.Multiple, p.Choice?.Options }),
+            r.Id, r.Definition.Name, r.Definition.Database, r.SavedAt, Method = !Combiner.HasProcedure(r.Definition) ? "GET, POST" : "POST", Letters = r.Definition.Letter is not null,
+            Parameters = Combiner.Parameters(r.Definition).Select(p => new { p.Name, p.Label, p.Category, p.Hint, p.Kind, p.Default, p.Required, p.Min, p.Max, p.MaxLength, p.Multiple, p.Choice?.Options }),
         };
 
-        static object View(RunOutcome run, int limit)
+        static object View(RunOutcome run, int limit, string? by)
         {
             var rows = run.Layout.Rows;
             return new
             {
-                run.RunId, run.Sql, run.Warnings, run.Outputs, run.Layout.Truncated,
+                At = run.At.ToString("dd/MM/yyyy HH:mm", System.Globalization.CultureInfo.InvariantCulture), By = by, run.RunId, run.Sql, run.Warnings, run.Outputs, run.Layout.Truncated,
                 // בפרוצדורה כל התוצאה נשמרת, והתצוגה מקבלת רק את תחילתה
                 Shortened = rows.Count > limit * 2 ? rows.Count : 0,
-                SourceColumns = run.SourceColumns.Select(c => new { c.Header, c.Kind }),
+                SourceColumns = run.SourceColumns.Select(c => new { c.Header, c.Kind, c.Format }),
                 Columns = run.Layout.Columns.Select(c => new { c.Header, c.Kind, c.Format.Align, c.Format.Width }),
                 Rows = rows.Take(limit * 2).Select(r => new { r.Kind, r.Level, r.Text, r.PageBreakAfter, Cells = r.Cells.Select((c, i) => ValueFormatter.Format(c, run.Layout.Columns[i])) }),
             };
@@ -317,14 +326,20 @@ public static class ReportServer
 
         static char Separator(string? s) => s switch { null or "," => ',', ";" => ';', "tab" => '\t', _ => throw new ReportException("המפריד לא מוכר.") };
 
-        static IResult ExportFile(ReportLayout layout, string format, string? name, ExportOptions options)
+        static IResult ExportFile(IReadOnlyList<(string? Name, RunOutcome Run)> runs, string format, string? name, ExportOptions options, ReportHeading? heading)
         {
+            RunProgress.Stage("file");
             var clean = ReportStore.CleanName(name);
             var stream = new MemoryStream();
             switch (format.ToLowerInvariant())
             {
-                case "csv": CsvExporter.Write(stream, layout, options); break;
-                case "xlsx": XlsxExporter.Write(stream, layout, options); break;
+                case "csv" when runs.Count == 1: CsvExporter.Write(stream, runs[0].Run.Layout, options); break;
+                case "csv": // בקובץ CSV יש מקום לטבלה אחת, ולכן כמה תוצאות הן כמה קבצים
+                    using (var zip = new System.IO.Compression.ZipArchive(stream, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true))
+                        foreach (var (i, r) in runs.Index()) using (var file = zip.CreateEntry($"{i + 1} {ReportStore.CleanName(r.Name)}.csv").Open()) CsvExporter.Write(file, r.Run.Layout, options);
+                    stream.Position = 0;
+                    return Results.File(stream, "application/zip", clean + ".zip");
+                case "xlsx": XlsxExporter.Write(stream, runs.Count == 1 ? [(options.SheetName, runs[0].Run.Layout)] : runs.Select(r => (r.Name, r.Run.Layout)).ToList(), options, heading); break;
                 default: throw new ReportException("סוג הקובץ לא מוכר.");
             }
             stream.Position = 0;
@@ -348,9 +363,9 @@ public sealed class ForbiddenException() : Exception("רק מנהל יכול ל�
 public sealed record LoginRequest(string? Name, string? Password);
 public sealed record FormulaRequest(string? Database, string? Formula);
 public sealed record ChoicesRequest(ReportDefinition Report, string Parameter);
-public sealed record RunRequest(ReportDefinition Report, Dictionary<string, string?>? Values = null, string? RunId = null, bool CachedOnly = false, bool ForPrint = false);
+public sealed record RunRequest(ReportDefinition Report, Dictionary<string, string?>? Values = null, string? RunId = null, bool CachedOnly = false, bool ForPrint = false, int? Rows = null);
 public sealed record ExportRequest(ReportDefinition Report, string Format, Dictionary<string, string?>? Values = null, string? RunId = null,
-    string? FileName = null, bool Headers = true, bool Totals = true, bool PreviewOnly = false, string? Separator = null);
+    string? FileName = null, bool Headers = true, bool Totals = true, bool PreviewOnly = false, string? Separator = null, int? Rows = null, IReadOnlyList<string?>? RunIds = null, bool Heading = true);
 public sealed record BuildTemplateRequest(string? Name, LetterDraft Draft);
 public sealed record LettersRequest(ReportDefinition Report, Dictionary<string, string?>? Values = null, string? RunId = null, bool FirstOnly = false);
 

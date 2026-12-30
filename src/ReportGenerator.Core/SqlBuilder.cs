@@ -12,7 +12,7 @@ public sealed record ReportQuery(string Sql, IReadOnlyDictionary<string, object>
 /// </summary>
 public static class SqlBuilder
 {
-    public static ReportQuery Build(DatabaseSchema schema, ReportDefinition report, JoinPlan plan, int limit)
+    public static ReportQuery Build(DatabaseSchema schema, ReportDefinition report, JoinPlan plan, int limit, Dictionary<string, object>? shared = null)
     {
         if (report.Fields.Count == 0) throw new ReportException("יש לבחור לפחות שדה אחד.");
         if (plan.Unlinked.Count > 0)
@@ -20,7 +20,7 @@ public static class SqlBuilder
 
         var alias = new Dictionary<string, string> { [plan.Root] = "t0" };
         foreach (var s in plan.Steps) alias[s.Right] = "t" + alias.Count;
-        var parameters = new Dictionary<string, object> { ["@limit"] = limit };
+        var parameters = shared ?? []; parameters["@limit"] = limit;
         string Ref(string table, string column) => $"{alias[table]}.{Quote(column)}";
 
         // הביטוי של השדה אחרי הפונקציות שלו. אותו ביטוי בדיוק חייב להופיע גם ב-GROUP BY.
@@ -203,12 +203,18 @@ public static class SqlBuilder
         };
     }
 
+    /// <summary>הדוח כחלק משאילתה גדולה יותר, בלי מגבלת שורות ובלי מיון. הפרמטרים נוספים ל-shared, וכך לכל חלק יש שמות משלו.</summary>
+    public static ReportQuery BuildPart(DatabaseSchema schema, ReportDefinition report, JoinPlan plan, Dictionary<string, object> shared)
+    {
+        var query = Build(schema, report with { Sorts = null, Groups = null }, plan, 0, shared);
+        return query with { Sql = "SELECT" + query.Sql["SELECT TOP (@limit)".Length..] };
+    }
+
     /// <summary>סופר כמה שורות הדוח יחזיר, בלי להביא אותן.</summary>
     public static ReportQuery BuildCount(DatabaseSchema schema, ReportDefinition report, JoinPlan plan)
     {
-        var query = Build(schema, report with { Sorts = null, Groups = null }, plan, 0);
-        var inner = "SELECT" + query.Sql["SELECT TOP (@limit)".Length..];
-        return new ReportQuery($"SELECT COUNT_BIG(*) AS [c0]\nFROM (\n{inner}\n) AS q", query.Parameters.Where(p => p.Key != "@limit").ToDictionary(p => p.Key, p => p.Value),
+        var query = BuildPart(schema, report, plan, []);
+        return new ReportQuery($"SELECT COUNT_BIG(*) AS [c0]\nFROM (\n{query.Sql}\n) AS q", query.Parameters.Where(p => p.Key != "@limit").ToDictionary(p => p.Key, p => p.Value),
             [new OutputColumn("count", FieldKind.Integer, new FieldFormat())]);
     }
 

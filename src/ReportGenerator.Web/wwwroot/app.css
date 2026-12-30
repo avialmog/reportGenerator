@@ -49,13 +49,19 @@ details.table .tag{color:var(--muted);font-size:12px}
 .item.drag{opacity:.45}.item.over{border-color:var(--main);box-shadow:0 -3px 0 var(--main)}
 .grip{cursor:grab;color:var(--muted);user-select:none}
 .grow{flex:1;min-width:140px;overflow-wrap:anywhere}
-.badge{background:var(--soft);border-radius:4px;padding:0 6px;font-size:12px;white-space:nowrap}
+.badge{display:inline-block;unicode-bidi:isolate;background:var(--soft);border-radius:4px;padding:0 6px;font-size:12px;white-space:nowrap}
 .icons{display:flex;flex-wrap:wrap;gap:4px}.icons select{padding:2px 4px;font-size:13px}.icons button{padding:2px 8px}
 .band{border:1px solid var(--line);border-radius:8px;padding:10px;margin-bottom:10px}
 .band h3{margin:8px 0 4px;font-size:14px}
 .band .item{padding:4px 8px}
 .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px}
 #output{overflow:auto;max-height:70vh}
+progress{width:180px;accent-color:var(--main)}.resultBar{margin-bottom:6px}#views{margin-bottom:10px}#views .failed{color:var(--badInk)}
+.heading h1{font-size:20px;margin:0 0 2px}.heading p{margin:0 0 4px}.heading .produced{color:var(--muted);font-size:13px}.heading:not(:empty){margin-bottom:10px}
+#output h2{font-size:16px;margin:18px 0 6px;color:var(--main)}
+label.f{display:grid;gap:3px}
+.part{display:flex;flex-wrap:wrap;gap:10px;align-items:center;background:var(--soft)}
+body.wide #result{position:fixed;inset:0;z-index:4;overflow:auto;border-radius:0;display:flex;flex-direction:column}body.wide #output{max-height:none;flex:1 1 auto;min-height:200px}body.wide{overflow:hidden}body.wide #status{position:fixed;inset-inline:0;top:0}
 table.report{border-collapse:collapse;min-width:100%;background:#fff}
 .report th,.report td{border:1px solid var(--line);padding:4px 9px;text-align:start;vertical-align:top;overflow-wrap:anywhere}
 .report th{background:var(--soft);position:sticky;top:0}
@@ -81,7 +87,7 @@ dialog h2{margin:0 0 12px;font-size:19px}
   body{background:#fff;font-size:10pt}
   body.printing>*:not(#print){display:none!important}
   body.printing #print{display:block}
-  #print h1{font-size:16pt;margin:0 0 8px}
+  #print h1{font-size:16pt;margin:0 0 4px}#print h2{font-size:12pt;margin:14pt 0 4pt;break-after:avoid}#print .heading{border-bottom:1px solid var(--line);padding-bottom:4pt}
   #print thead{display:table-header-group}#print tr{break-inside:avoid}
   #print .break{break-after:page}
   .report th{position:static}

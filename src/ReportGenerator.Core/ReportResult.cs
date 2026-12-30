@@ -14,7 +14,7 @@ public sealed record ReportResult(IReadOnlyList<OutputColumn> Columns, IReadOnly
         foreach (var f in fields)
         {
             var i = Columns.ToList().FindIndex(c => c.Header == f.Column);
-            var format = f.Format ?? new FieldFormat();
+            var format = f.Format ?? (i < 0 ? new FieldFormat() : Columns[i].Format);
             order.Add(i);
             columns.Add(new OutputColumn(string.IsNullOrWhiteSpace(f.Header) ? f.Column : f.Header.Trim(),
                 i < 0 ? FieldKind.Other : Columns[i].Kind, i < 0 ? format with { Hidden = true } : format));

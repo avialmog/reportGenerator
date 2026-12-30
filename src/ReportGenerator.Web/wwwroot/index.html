@@ -12,13 +12,14 @@
   <strong class="brand">מחולל דוחות</strong>
   <input id="name" class="name" placeholder="שם הדוח" aria-label="שם הדוח" maxlength="100">
   <label class="group db">מסד נתונים <select id="database"></select></label>
-  <span class="group"><button id="new">חדש</button><button id="open">פתיחה</button><button id="save">שמירה</button><button id="api">API</button><button id="users" hidden>משתמשים</button></span>
+  <span class="group"><button id="new">חדש</button><button id="open">פתיחה</button><button id="save">שמירה</button><button id="combine" title="הרצה של כמה דוחות או שאילתות יחד, לחוד או עם UNION">שילוב שאילתות…</button><button id="api">API</button><button id="users" hidden>משתמשים</button></span>
   <span class="group end"><button id="letters" disabled>מכתבים…</button><button id="export" disabled>ייצוא…</button><button id="run" class="main">הרצה</button></span>
   <span id="account" class="group" hidden><span id="userName"></span><button id="logout" class="small">יציאה</button></span>
 </header>
 <form id="login" class="card" hidden><h1>מחולל דוחות</h1><label>שם משתמש<input id="loginName" autocomplete="username" required></label><label>סיסמה<input id="loginPassword" type="password" autocomplete="current-password" required></label><p id="loginError" class="notice error" role="alert" hidden></p><button class="main">כניסה</button></form>
-<div id="status" class="status" role="status" hidden><span class="spin" aria-hidden="true"></span><span id="statusText"></span><button id="cancel">ביטול</button></div>
+<div id="status" class="status" role="status" hidden><span class="spin" aria-hidden="true"></span><progress id="bar" max="100" aria-label="התקדמות" hidden></progress><span id="statusText"></span><button id="cancel">ביטול</button></div>
 <div id="error" class="notice error" role="alert" hidden></div>
+<div id="partBar" class="notice part" hidden><span id="partText" class="grow"></span><button id="partDone" class="main">סיום וחזרה לשילוב</button><button id="partCancel">ביטול השינויים</button></div>
 <div class="layout">
   <aside class="source">
     <div class="tabs" role="tablist"><button id="srcTables" role="tab">טבלאות</button><button id="srcProcs" role="tab">פרוצדורות</button><button id="refresh" class="small" title="קריאה מחדש של מבנה המסד">רענון</button><button id="dictionary" class="small" title="אילו טבלאות ושדות נכללים, תיאורים בעברית ונושאים">ניהול</button></div>
@@ -31,9 +32,11 @@
       <div class="tabs" id="tabs" role="tablist"></div>
       <div id="panel"></div>
     </section>
-    <section class="card result">
+    <section class="card result" id="result">
+      <div class="row resultBar"><strong class="grow">תוצאות</strong><button id="wide" class="small" aria-pressed="false" title="Esc ליציאה">מסך מלא</button></div>
       <div id="stale" class="notice" hidden>הדוח השתנה מאז ההרצה האחרונה. <button id="rerun">הרצה מחדש</button></div>
       <div id="used" class="row" hidden><span id="usedText"></span><button id="changeValues" class="small">שינוי ערכים והרצה</button></div>
+      <div id="views" class="tabs" role="tablist" hidden></div>
       <div id="messages"></div>
       <div id="output"><p class="hint">בוחרים שדות מהרשימה שבצד ולוחצים על הרצה.</p></div>
       <details id="sqlBox" hidden><summary>השאילתה שרצה</summary><pre id="sql" dir="ltr"></pre></details>

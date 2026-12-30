@@ -93,7 +93,7 @@ public sealed class SqlServerDatabase(IConfiguration config, DictionaryStore? di
         foreach (var (name, value) in query.Parameters) AddParameter(cmd, name, value);
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         var rows = new List<object?[]>();
-        while (rows.Count <= limit && await reader.ReadAsync(ct)) rows.Add(ReadRow(reader));
+        while (rows.Count <= limit && await reader.ReadAsync(ct)) { rows.Add(ReadRow(reader)); RunProgress.Row(); }
         return Limited(query.Columns, rows, limit);
     }
 
@@ -124,10 +124,20 @@ public sealed class SqlServerDatabase(IConfiguration config, DictionaryStore? di
         await using (var reader = await cmd.ExecuteReaderAsync(CommandBehavior.SingleResult, ct))
         {
             columns = ResultColumns(reader);
-            while (rows.Count <= limit && await reader.ReadAsync(ct)) rows.Add(ReadRow(reader));
+            while (rows.Count <= limit && await reader.ReadAsync(ct)) { rows.Add(ReadRow(reader)); RunProgress.Row(); }
             if (rows.Count > limit) cmd.Cancel(); // בלי זה הסגירה הייתה קוראת את כל שאר השורות
         }
         return Limited(columns, rows, limit);
+    }
+
+    /// <summary>העמודות ששאילתה ערוכה מחזירה, בלי להריץ אותה.</summary>
+    public async Task<IReadOnlyList<OutputColumn>> ColumnsAsync(string? database, string sql, IReadOnlyList<QueryParameter> parameters, CancellationToken ct)
+    {
+        await using var db = await OpenAsync(database, ct);
+        await using var cmd = Command(db, sql);
+        foreach (var p in parameters) AddParameter(cmd, "@" + p.Name, p.Value, p.SqlType);
+        await using var reader = await cmd.ExecuteReaderAsync(CommandBehavior.SchemaOnly, ct);
+        return ResultColumns(reader);
     }
 
     /// <summary>סופר שורות של שאילתה ערוכה, ועוצר מיד אחרי הגבול. אי אפשר לעטוף אותה ב-COUNT, כי ייתכן שיש בה ORDER BY או WITH.</summary>
@@ -171,7 +181,7 @@ public sealed class SqlServerDatabase(IConfiguration config, DictionaryStore? di
                 if (reader.FieldCount == 0) continue;
                 if (++sets == 1) columns = ResultColumns(reader);
                 // קוראים עד הסוף גם מעבר למגבלה: עצירה באמצע הייתה קוטעת את הפרוצדורה לפני שסיימה
-                while (await reader.ReadAsync(ct)) if (sets == 1 && rows.Count <= limit) rows.Add(ReadRow(reader));
+                while (await reader.ReadAsync(ct)) { RunProgress.Row(); if (sets == 1 && rows.Count <= limit) rows.Add(ReadRow(reader)); }
             }
             while (await reader.NextResultAsync(ct));
         }
