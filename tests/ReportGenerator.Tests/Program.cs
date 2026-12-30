@@ -3,6 +3,7 @@
 using System.Data.Common;
 using System.IO.Compression;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Microsoft.Data.SqlClient;
@@ -166,6 +167,39 @@ await Sync("XLSX תקין", () =>
     if (cells.Any(c => int.Parse(c.Attribute("s")?.Value ?? "0") >= styles)) throw new Exception("תא מפנה לעיצוב שלא קיים");
 });
 
+// ---- מסדי נתונים וקבצים ----
+await Sync("בחירת מסד לפי שם", () =>
+{
+    var d = new SqlServerDatabase(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["ConnectionStrings:Archive"] = "a", ["ConnectionStrings:Default"] = "b", ["ConnectionStrings:Empty"] = "" }).Build());
+    Equal("Default,Archive", string.Join(",", d.Names)); Equal("Default", d.Resolve(null)); Equal("Archive", d.Resolve("archive"));
+    Throws("לא מוגדר", () => d.Resolve("Server=evil"));
+    Throws("שמור", () => ParameterResolver.Resolve(new(null, [], Parameters: [new("Database")]), null));
+});
+await Test("דוחות נשמרים בדיסק כ-JSON ונקלטים מקובץ", async () =>
+{
+    var folder = Directory.CreateTempSubdirectory().FullName;
+    try
+    {
+        var store = new ReportStore(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Reports:Folder"] = folder }).Build(), new FakeEnvironment(), Microsoft.Extensions.Logging.Abstractions.NullLogger<ReportStore>.Instance);
+        var saved = await store.SaveAsync(null, new("מכירות/2026", [F("Orders", "OrderId")], Database: "Archive"), default);
+        Equal($"מכירות2026_{saved.Id:N}.json", Path.GetFileName(Directory.GetFiles(folder).Single()));
+        await store.SaveAsync(saved.Id, saved.Definition with { Name = "שם חדש" }, default);
+        var file = Directory.GetFiles(folder).Single(); Contains("שם חדש_", file); Contains("\"name\": \"שם חדש\"", File.ReadAllText(file));
+        var json = JsonDocument.Parse(File.ReadAllText(file)).RootElement;
+        var copy = await store.ImportAsync(json, default);
+        Equal("שם חדש (2)", copy.Definition.Name); Equal("Archive", copy.Definition.Database); Equal(false, copy.Id == saved.Id); Equal(2, (await store.ListAsync(default)).Count);
+        Equal("שם חדש (3)", (await store.ImportAsync(json.GetProperty("definition"), default)).Definition.Name);
+        foreach (var bad in new[] { "[]", "{}", "{\"fields\":[null]}", "{\"fields\":[{\"table\":\"dbo.A\"}]}", "{\"fields\":\"x\"}" })
+        {
+            var refused = false;
+            try { await store.ImportAsync(JsonDocument.Parse(bad).RootElement, default); } catch (ReportException) { refused = true; }
+            if (!refused) throw new Exception("נקלט קובץ לא תקין: " + bad);
+        }
+        File.WriteAllText(Path.Combine(folder, $"x_{Guid.NewGuid():N}.json"), "{ broken"); Equal(3, (await store.ListAsync(default)).Count);
+    }
+    finally { Directory.Delete(folder, true); }
+});
+
 // ---- מול SQL Server אמיתי ----
 if (Environment.GetEnvironmentVariable("REPORT_TEST_CONNECTION") is { Length: > 0 } connection)
 {
@@ -180,9 +214,9 @@ if (Environment.GetEnvironmentVariable("REPORT_TEST_CONNECTION") is { Length: > 
     }
     var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["ConnectionStrings:Default"] = connection + ";Initial Catalog=ReportDemo" }).Build();
     var database = new SqlServerDatabase(config);
-    var real = await database.GetSchemaAsync(false, default);
+    var real = await database.GetSchemaAsync(null, false, default);
     await Sync("קריאת המבנה", () => { Equal(8, real.Tables.Count); Equal(7, real.ForeignKeys.Count); Equal(3, real.Procedures.Single().Parameters.Count); Equal(true, real.GetColumn("dbo.Orders", "OrderId").IsKey); });
-    async Task<ReportResult> Query(ReportDefinition r, int limit = 100) => await database.QueryAsync(SqlBuilder.Build(real, r, JoinPlanner.Plan(real, r), limit + 1), limit, default);
+    async Task<ReportResult> Query(ReportDefinition r, int limit = 100) => await database.QueryAsync(null, SqlBuilder.Build(real, r, JoinPlanner.Plan(real, r), limit + 1), limit, default);
     await Test("דוח עם צירוף, סיכום, קיבוץ ומיון", async () =>
     {
         var r = await Query(new(null, [F("Customers", "Name"), F("OrderLines", "LineTotal", Aggregate.Sum), F("OrderLines", "Quantity", Aggregate.Average)], Sorts: [new(1, true)]));
@@ -198,7 +232,7 @@ if (Environment.GetEnvironmentVariable("REPORT_TEST_CONNECTION") is { Length: > 
     await Test("פרוצדורה עם פרמטר פלט", async () =>
     {
         var p = real.GetProcedure("dbo.SalesByCustomer");
-        var o = await database.ExecuteAsync(p, ParameterResolver.BindArguments(p, new(p.Id, [new("@FromDate", Value: "2026-11-01"), new("@MinTotal", ArgumentMode.Null)]), new Dictionary<string, string?>()), 100, default);
+        var o = await database.ExecuteAsync(null, p, ParameterResolver.BindArguments(p, new(p.Id, [new("@FromDate", Value: "2026-11-01"), new("@MinTotal", ArgumentMode.Null)]), new Dictionary<string, string?>()), 100, default);
         Equal(3, o.Result.Rows.Count); Equal(3, Convert.ToInt32(o.Outputs["@RowsFound"])); Equal("CustomerName", o.Result.Columns[0].Header);
     });
 }
@@ -206,3 +240,13 @@ else Console.WriteLine("הבדיקות מול SQL Server דולגו: REPORT_TEST
 
 Console.WriteLine($"עברו {passed}, נכשלו {failed}.");
 return failed == 0 ? 0 : 1;
+
+sealed class FakeEnvironment : Microsoft.AspNetCore.Hosting.IWebHostEnvironment
+{
+    public string ContentRootPath { get; set; } = Path.GetTempPath();
+    public string EnvironmentName { get; set; } = "Test";
+    public string ApplicationName { get; set; } = "Test";
+    public string WebRootPath { get; set; } = "";
+    public Microsoft.Extensions.FileProviders.IFileProvider ContentRootFileProvider { get; set; } = null!;
+    public Microsoft.Extensions.FileProviders.IFileProvider WebRootFileProvider { get; set; } = null!;
+}

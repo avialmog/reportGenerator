@@ -4,6 +4,8 @@
 body{margin:0;font:15px/1.5 "Segoe UI",Arial,"Open Sans",sans-serif;color:var(--ink);background:var(--bg)}
 button,input,select{font:inherit;color:inherit}
 button{background:#fff;border:1px solid var(--line);border-radius:6px;padding:5px 12px;cursor:pointer}
+.button{display:inline-block;background:#fff;border:1px solid var(--line);border-radius:6px;padding:5px 12px;color:inherit;text-decoration:none}
+.button:hover{border-color:var(--main)}
 button:hover:not(:disabled){border-color:var(--main)}
 button:disabled{opacity:.5;cursor:default}
 button.main{background:var(--main);border-color:var(--main);color:#fff}
@@ -13,7 +15,7 @@ input:not([type=checkbox]):not([type=radio]),select{background:#fff;border:1px s
 .bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:10px 16px;background:#fff;border-bottom:1px solid var(--line)}
 .brand{font-size:18px;color:var(--main)}
 .name{flex:0 1 260px;min-width:140px}
-.group{display:flex;gap:6px}.end{margin-inline-start:auto}
+.group{display:flex;gap:6px}.db{align-items:center}.db select{max-width:200px}.end{margin-inline-start:auto}
 .status{position:sticky;top:0;z-index:5;display:flex;gap:10px;align-items:center;padding:7px 16px;background:var(--soft)}
 .spin{width:16px;height:16px;border:2px solid var(--main);border-inline-start-color:transparent;border-radius:50%;animation:spin 1s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}

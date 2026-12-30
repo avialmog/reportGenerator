@@ -57,14 +57,16 @@ app.UseDefaultFiles();
 app.UseStaticFiles();
 
 // ---- הממשק ----
-app.MapGet("/api/schema", async (bool? refresh, SqlServerDatabase db, ReportRunner runner, CancellationToken ct) =>
+app.MapGet("/api/databases", (SqlServerDatabase db) => db.Names);
+
+app.MapGet("/api/schema", async (string? database, bool? refresh, SqlServerDatabase db, ReportRunner runner, CancellationToken ct) =>
 {
-    var s = await db.GetSchemaAsync(refresh ?? false, ct);
+    var s = await db.GetSchemaAsync(database, refresh ?? false, ct);
     return new { s.Tables, s.ForeignKeys, s.Procedures, FieldFormat.DateFormats, runner.PreviewRows, runner.PrintRows, runner.ExportRows };
 });
 
 app.MapPost("/api/plan", async (ReportDefinition report, SqlServerDatabase db, CancellationToken ct) =>
-    JoinPlanner.Plan(await db.GetSchemaAsync(false, ct), report));
+    JoinPlanner.Plan(await db.GetSchemaAsync(report.Database, false, ct), report));
 
 app.MapPost("/api/run", async (RunRequest r, ReportRunner runner, CancellationToken ct) =>
 {
@@ -80,29 +82,37 @@ app.MapPost("/api/export", async (ExportRequest r, ReportRunner runner, Cancella
 });
 
 app.MapGet("/api/reports", async (ReportStore store, CancellationToken ct) =>
-    (await store.ListAsync(ct)).Select(r => new { r.Id, r.Definition.Name, r.SavedAt }));
+    (await store.ListAsync(ct)).Select(r => new { r.Id, r.Definition.Name, r.Definition.Database, r.SavedAt }));
 app.MapGet("/api/reports/{id:guid}", (Guid id, ReportStore store, CancellationToken ct) => store.GetAsync(id, ct));
+app.MapGet("/api/reports/{id:guid}/file", async (Guid id, ReportStore store, CancellationToken ct) =>
+{
+    var saved = await store.GetAsync(id, ct);
+    return Results.File(JsonSerializer.SerializeToUtf8Bytes(saved, Json.Options), "application/json", ReportStore.CleanName(saved.Definition.Name) + ".json");
+});
+app.MapPost("/api/reports/import", (JsonElement file, ReportStore store, CancellationToken ct) => store.ImportAsync(file, ct))
+    .WithMetadata(new Microsoft.AspNetCore.Mvc.RequestSizeLimitAttribute(2_000_000));
 app.MapPost("/api/reports", (ReportDefinition report, ReportStore store, CancellationToken ct) => store.SaveAsync(null, report, ct));
 app.MapPut("/api/reports/{id:guid}", (Guid id, ReportDefinition report, ReportStore store, CancellationToken ct) => store.SaveAsync(id, report, ct));
 app.MapDelete("/api/reports/{id:guid}", (Guid id, ReportStore store) => { store.Delete(id); return Results.NoContent(); });
 
 // ---- API חיצוני: הפעלת דוחות שמורים בלבד ----
+app.MapGet("/api/v1/databases", (SqlServerDatabase db) => db.Names);
 app.MapGet("/api/v1/reports", async (ReportStore store, CancellationToken ct) => (await store.ListAsync(ct)).Select(Describe));
 app.MapGet("/api/v1/reports/{id:guid}", async (Guid id, ReportStore store, CancellationToken ct) => Describe(await store.GetAsync(id, ct)));
 
 // ב-GET הפרמטרים מגיעים בכתובת. פרוצדורה יכולה לשנות נתונים, ולכן היא רצה רק ב-POST.
-app.MapGet("/api/v1/reports/{id:guid}/run", async (Guid id, string? format, HttpRequest request, ReportStore store, ReportRunner runner, CancellationToken ct) =>
+app.MapGet("/api/v1/reports/{id:guid}/run", async (Guid id, string? format, string? database, HttpRequest request, ReportStore store, ReportRunner runner, CancellationToken ct) =>
 {
     var saved = await store.GetAsync(id, ct);
     if (saved.Definition.Procedure is not null) return Results.Json(new { error = "דוח שמריץ פרוצדורה מופעל רק ב-POST." }, statusCode: 405);
-    return await RunSaved(saved, format, request.Query.Where(q => q.Key != "format").ToDictionary(q => q.Key, q => (string?)q.Value.ToString()), runner, ct);
+    return await RunSaved(saved, format, database, request.Query.Where(q => q.Key.ToLowerInvariant() is not ("format" or "database")).ToDictionary(q => q.Key, q => (string?)q.Value.ToString()), runner, ct);
 });
-app.MapPost("/api/v1/reports/{id:guid}/run", async (Guid id, string? format, ApiRunRequest? body, ReportStore store, ReportRunner runner, CancellationToken ct) =>
-    await RunSaved(await store.GetAsync(id, ct), format, body?.Parameters, runner, ct));
+app.MapPost("/api/v1/reports/{id:guid}/run", async (Guid id, string? format, string? database, ApiRunRequest? body, ReportStore store, ReportRunner runner, CancellationToken ct) =>
+    await RunSaved(await store.GetAsync(id, ct), format, database, body?.Parameters, runner, ct));
 
 app.Run();
 
-static async Task<IResult> RunSaved(SavedReport saved, string? format, IReadOnlyDictionary<string, string?>? values, ReportRunner runner, CancellationToken ct)
+static async Task<IResult> RunSaved(SavedReport saved, string? format, string? database, IReadOnlyDictionary<string, string?>? values, ReportRunner runner, CancellationToken ct)
 {
     var known = (saved.Definition.Parameters ?? []).Select(p => p.Name).ToHashSet();
     // פרמטר עם שגיאת כתיב היה מתעלם מהסינון ומחזיר יותר מדי נתונים
@@ -110,11 +120,13 @@ static async Task<IResult> RunSaved(SavedReport saved, string? format, IReadOnly
     var kind = (format ?? "json").ToLowerInvariant();
     if (kind is not ("json" or "csv" or "xlsx")) throw new ReportException("format יכול להיות json, csv או xlsx.");
 
-    var run = await runner.RunAsync(saved.Definition, values, runner.ExportRows, null, false, ct);
+    // אותו דוח יכול לרוץ על מסד אחר מזה שנשמר בו
+    var report = string.IsNullOrWhiteSpace(database) ? saved.Definition : saved.Definition with { Database = database };
+    var run = await runner.RunAsync(report, values, runner.ExportRows, null, false, ct);
     if (kind != "json") return ExportFile(run.Layout, kind, saved.Definition.Name, new ExportOptions(SheetName: saved.Definition.Name));
     return Results.Ok(new
     {
-        saved.Id, saved.Definition.Name, run.Layout.Truncated, run.Warnings, run.Outputs,
+        saved.Id, saved.Definition.Name, report.Database, run.Layout.Truncated, run.Warnings, run.Outputs,
         Columns = run.Layout.Columns.Select(c => new { c.Header, c.Kind }),
         Rows = run.Layout.Rows.Select(r => new { r.Kind, r.Level, r.Text, r.Cells }),
     });
@@ -122,7 +134,7 @@ static async Task<IResult> RunSaved(SavedReport saved, string? format, IReadOnly
 
 static object Describe(SavedReport r) => new
 {
-    r.Id, r.Definition.Name, r.SavedAt, Method = r.Definition.Procedure is null ? "GET, POST" : "POST",
+    r.Id, r.Definition.Name, r.Definition.Database, r.SavedAt, Method = r.Definition.Procedure is null ? "GET, POST" : "POST",
     Parameters = (r.Definition.Parameters ?? []).Select(p => new { p.Name, p.Label, p.Kind, p.Default, p.Required }),
 };
 
@@ -144,8 +156,7 @@ static char Separator(string? s) => s switch { null or "," => ',', ";" => ';', "
 
 static IResult ExportFile(ReportLayout layout, string format, string? name, ExportOptions options)
 {
-    var clean = new string((name ?? "").Where(c => !Path.GetInvalidFileNameChars().Contains(c) && !"\\/:*?\"<>|".Contains(c) && !char.IsControl(c)).ToArray()).Trim(' ', '.');
-    if (clean.Length == 0) clean = "דוח";
+    var clean = ReportStore.CleanName(name);
     var stream = new MemoryStream();
     switch (format.ToLowerInvariant())
     {

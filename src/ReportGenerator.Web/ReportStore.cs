@@ -5,11 +5,14 @@ namespace ReportGenerator.Web;
 
 public sealed record SavedReport(Guid Id, ReportDefinition Definition, DateTime SavedAt);
 
-/// <summary>שומר כל דוח כקובץ JSON. נשמרת ההגדרה בלבד, בלי נתונים.</summary>
+/// <summary>
+/// שומר כל דוח בדיסק כקובץ JSON בשם "שם הדוח_מזהה.json". נשמרת ההגדרה בלבד, בלי נתונים ובלי מחרוזת חיבור.
+/// </summary>
 public sealed class ReportStore
 {
     private readonly string _folder;
     private readonly ILogger<ReportStore> _log;
+    private readonly SemaphoreSlim _write = new(1, 1);
 
     public ReportStore(IConfiguration config, IWebHostEnvironment env, ILogger<ReportStore> log)
     {
@@ -18,33 +21,99 @@ public sealed class ReportStore
         Directory.CreateDirectory(_folder);
     }
 
-    private string PathOf(Guid id) => Path.Combine(_folder, id.ToString("N") + ".json");
+    /// <summary>המזהה בסוף שם הקובץ קובע, כך שאפשר למצוא דוח גם אחרי ששמו השתנה.</summary>
+    private string? Find(Guid id) => Directory.EnumerateFiles(_folder, $"*{id:N}.json").FirstOrDefault();
 
     public async Task<IReadOnlyList<SavedReport>> ListAsync(CancellationToken ct)
     {
         var all = new List<SavedReport>();
         foreach (var file in Directory.EnumerateFiles(_folder, "*.json"))
+        {
+            if (IdOf(file) is null) continue;
             try { all.Add(await ReadAsync(file, ct)); }
-            catch (JsonException e) { _log.LogWarning(e, "קובץ דוח פגום: {File}", file); }
+            catch (Exception e) when (e is JsonException or IOException) { _log.LogWarning(e, "לא ניתן לקרוא את קובץ הדוח {File}", file); }
+        }
         return all.OrderBy(r => r.Definition.Name, StringComparer.CurrentCulture).ToList();
     }
 
     public async Task<SavedReport> GetAsync(Guid id, CancellationToken ct) =>
-        File.Exists(PathOf(id)) ? await ReadAsync(PathOf(id), ct) : throw new KeyNotFoundException("הדוח לא נמצא.");
+        Find(id) is { } file ? await ReadAsync(file, ct) : throw new KeyNotFoundException("הדוח לא נמצא.");
 
     public async Task<SavedReport> SaveAsync(Guid? id, ReportDefinition definition, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(definition.Name)) throw new ReportException("יש לתת שם לדוח לפני השמירה.");
-        if (id is { } old && !File.Exists(PathOf(old))) throw new KeyNotFoundException("הדוח לא נמצא.");
-        var saved = new SavedReport(id ?? Guid.NewGuid(), definition with { Name = definition.Name.Trim() }, DateTime.UtcNow);
-        var temp = PathOf(saved.Id) + ".tmp"; // כתיבה לקובץ זמני, כדי שתקלה באמצע לא תשאיר דוח חצי כתוב
+        await _write.WaitAsync(ct);
+        try { return await WriteAsync(id, definition with { Name = definition.Name.Trim() }, ct); }
+        finally { _write.Release(); }
+    }
+
+    /// <summary>קולט קובץ שהורד מהמערכת, או הגדרת דוח בלבד. תמיד נוצר דוח חדש, ודוח קיים לא נדרס.</summary>
+    public async Task<SavedReport> ImportAsync(JsonElement file, CancellationToken ct)
+    {
+        ReportDefinition? d = null;
+        try
+        {
+            if (file.ValueKind == JsonValueKind.Object)
+                d = (file.TryGetProperty("definition", out var inner) ? inner : file).Deserialize<ReportDefinition>(Json.Options);
+        }
+        catch (JsonException) { }
+        if (d is null || !IsComplete(d)) throw new ReportException("הקובץ אינו קובץ דוח תקין.");
+
+        await _write.WaitAsync(ct);
+        try
+        {
+            var names = (await ListAsync(ct)).Select(r => r.Definition.Name!).ToHashSet(StringComparer.CurrentCultureIgnoreCase);
+            var wanted = string.IsNullOrWhiteSpace(d.Name) ? "דוח" : d.Name.Trim();
+            var name = wanted;
+            for (var n = 2; names.Contains(name); n++) name = $"{wanted} ({n})";
+            return await WriteAsync(null, d with { Name = name }, ct);
+        }
+        finally { _write.Release(); }
+    }
+
+    public void Delete(Guid id) { if (Find(id) is { } file) File.Delete(file); }
+
+    public static string CleanName(string? name)
+    {
+        var clean = new string((name ?? "").Where(c => !Path.GetInvalidFileNameChars().Contains(c) && !"\\/:*?\"<>|".Contains(c) && !char.IsControl(c)).ToArray()).Trim(' ', '.');
+        // מגבלת אורך השם בדיסק היא בבתים, ואות עברית תופסת שניים
+        return clean.Length == 0 ? "דוח" : clean.Length > 80 ? clean[..80].Trim() : clean;
+    }
+
+    private async Task<SavedReport> WriteAsync(Guid? id, ReportDefinition definition, CancellationToken ct)
+    {
+        var old = id is { } existing ? Find(existing) ?? throw new KeyNotFoundException("הדוח לא נמצא.") : null;
+        var saved = new SavedReport(id ?? Guid.NewGuid(), definition, DateTime.UtcNow);
+        var path = Path.Combine(_folder, $"{CleanName(definition.Name)}_{saved.Id:N}.json");
+        var temp = path + ".tmp"; // כתיבה לקובץ זמני, כדי שתקלה באמצע לא תשאיר דוח חצי כתוב
         await File.WriteAllTextAsync(temp, JsonSerializer.Serialize(saved, Json.Options), ct);
-        File.Move(temp, PathOf(saved.Id), true);
+        File.Move(temp, path, true);
+        if (old is not null && Path.GetFullPath(old) != Path.GetFullPath(path)) File.Delete(old); // שם הדוח השתנה
         return saved;
     }
 
-    public void Delete(Guid id) => File.Delete(PathOf(id));
+    private static Guid? IdOf(string file)
+    {
+        var name = Path.GetFileNameWithoutExtension(file);
+        return name.Length >= 32 && Guid.TryParseExact(name[^32..], "N", out var id) ? id : null;
+    }
 
-    private static async Task<SavedReport> ReadAsync(string file, CancellationToken ct) =>
-        JsonSerializer.Deserialize<SavedReport>(await File.ReadAllTextAsync(file, ct), Json.Options) ?? throw new JsonException("קובץ ריק");
+    private static async Task<SavedReport> ReadAsync(string file, CancellationToken ct)
+    {
+        var saved = JsonSerializer.Deserialize<SavedReport>(await File.ReadAllTextAsync(file, ct), Json.Options);
+        if (saved?.Definition is null || !IsComplete(saved.Definition)) throw new JsonException("חסרה הגדרת דוח");
+        return saved with { Id = IdOf(file) ?? saved.Id };
+    }
+
+    /// <summary>קובץ שנערך ביד יכול להיות JSON תקין ועדיין לחסור ערכים שהקוד מסתמך עליהם.</summary>
+    private static bool IsComplete(ReportDefinition d) =>
+        (d.Fields is { Count: > 0 } || d.Procedure?.Id is not null)
+        && All(d.Fields, f => f.Table is not null && f.Column is not null)
+        && All(d.Links, l => l.Left is not null && l.Right is not null && All(l.Columns, p => p.Left is not null && p.Right is not null))
+        && All(d.Filters, f => f.Table is not null && f.Column is not null)
+        && All(d.Parameters, p => p.Name is not null) && All(d.Procedure?.Arguments, a => a.Name is not null)
+        && All(d.Sorts, _ => true) && All(d.Totals, _ => true)
+        && All(d.Groups, g => All(g.Header, _ => true) && All(g.Footer, _ => true));
+
+    private static bool All<T>(IReadOnlyList<T>? list, Func<T, bool> ok) where T : class => list is null || list.All(x => x is not null && ok(x));
 }

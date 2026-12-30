@@ -47,6 +47,7 @@ public sealed record BandItem(int Field, Summary Function = Summary.Value, strin
 public sealed record GroupLevel(int Field, bool Descending = false, IReadOnlyList<BandItem>? Header = null,
     IReadOnlyList<BandItem>? Footer = null, bool PageBreak = false);
 
+/// <summary>Database הוא שם של חיבור מההגדרות, ולא מחרוזת חיבור. null פירושו מסד ברירת המחדל.</summary>
 public sealed record ReportDefinition(
     string? Name,
     IReadOnlyList<ReportField> Fields,
@@ -56,4 +57,5 @@ public sealed record ReportDefinition(
     IReadOnlyList<ReportParameter>? Parameters = null,
     ProcedureCall? Procedure = null,
     IReadOnlyList<GroupLevel>? Groups = null,
-    IReadOnlyList<BandItem>? Totals = null);
+    IReadOnlyList<BandItem>? Totals = null,
+    string? Database = null);

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Data;
 using System.Data.Common;
 using Microsoft.Data.SqlClient;
@@ -7,32 +8,48 @@ namespace ReportGenerator.Web;
 
 public sealed record ProcedureOutcome(ReportResult Result, IReadOnlyDictionary<string, object?> Outputs, bool MoreResultSets);
 
-/// <summary>קורא את המבנה של מסד הנתונים ומריץ שאילתות ופרוצדורות.</summary>
+/// <summary>קורא את המבנה של מסדי הנתונים ומריץ שאילתות ופרוצדורות. כל חיבור תחת ConnectionStrings הוא מסד שאפשר לבחור.</summary>
 public sealed class SqlServerDatabase(IConfiguration config)
 {
-    private readonly SemaphoreSlim _lock = new(1, 1);
-    private DatabaseSchema? _schema;
+    /// <summary>מנעול לכל מסד בנפרד, כדי ששרת שלא עונה לא יעכב עבודה מול האחרים.</summary>
+    private sealed class Entry { public readonly SemaphoreSlim Lock = new(1, 1); public DatabaseSchema? Schema; }
+    private readonly ConcurrentDictionary<string, Entry> _entries = new(StringComparer.OrdinalIgnoreCase);
 
-    public async Task<DatabaseSchema> GetSchemaAsync(bool refresh, CancellationToken ct)
+    /// <summary>שמות המסדים. ברירת המחדל ראשונה.</summary>
+    public IReadOnlyList<string> Names => config.GetSection("ConnectionStrings").GetChildren().Where(c => !string.IsNullOrWhiteSpace(c.Value)).Select(c => c.Key)
+        .OrderByDescending(n => n.Equals("Default", StringComparison.OrdinalIgnoreCase)).ThenBy(n => n, StringComparer.CurrentCulture).ToList();
+
+    /// <summary>מאמת שם של מסד. שם ריק הוא מסד ברירת המחדל.</summary>
+    public string Resolve(string? name)
     {
-        if (!refresh && _schema is { } ready) return ready;
-        await _lock.WaitAsync(ct);
+        var names = Names;
+        if (names.Count == 0) throw new ReportException("לא הוגדר חיבור למסד נתונים. יש להוסיף חיבור תחת ConnectionStrings (ראו README).");
+        if (string.IsNullOrWhiteSpace(name)) return names[0];
+        return names.FirstOrDefault(n => n.Equals(name, StringComparison.OrdinalIgnoreCase)) ?? throw new ReportException($"מסד הנתונים {name} לא מוגדר בשרת הזה. יש לבחור מסד אחר.");
+    }
+
+    public async Task<DatabaseSchema> GetSchemaAsync(string? database, bool refresh, CancellationToken ct)
+    {
+        var name = Resolve(database);
+        var entry = _entries.GetOrAdd(name, _ => new Entry());
+        if (!refresh && entry.Schema is { } ready) return ready;
+        await entry.Lock.WaitAsync(ct);
         try
         {
-            if (!refresh && _schema is { } other) return other;
-            await using var db = await OpenAsync(ct);
+            if (!refresh && entry.Schema is { } other) return other;
+            await using var db = await OpenAsync(name, ct);
             var tables = await ReadTablesAsync(db, ct);
             var ids = tables.Select(t => t.Id).ToHashSet();
             var keys = (await ReadKeysAsync(db, ct)).Where(k => ids.Contains(k.Child) && ids.Contains(k.Parent)).ToList();
             var procedures = config.GetValue("Reports:AllowProcedures", true) ? await ReadProceduresAsync(db, ct) : [];
-            return _schema = new DatabaseSchema(tables, keys, procedures);
+            return entry.Schema = new DatabaseSchema(tables, keys, procedures);
         }
-        finally { _lock.Release(); }
+        finally { entry.Lock.Release(); }
     }
 
-    public async Task<ReportResult> QueryAsync(ReportQuery query, int limit, CancellationToken ct)
+    public async Task<ReportResult> QueryAsync(string? database, ReportQuery query, int limit, CancellationToken ct)
     {
-        await using var db = await OpenAsync(ct);
+        await using var db = await OpenAsync(database, ct);
         await using var cmd = Command(db, query.Sql);
         foreach (var (name, value) in query.Parameters) AddParameter(cmd, name, value);
         await using var reader = await cmd.ExecuteReaderAsync(ct);
@@ -41,9 +58,9 @@ public sealed class SqlServerDatabase(IConfiguration config)
         return Limited(query.Columns, rows, limit);
     }
 
-    public async Task<ProcedureOutcome> ExecuteAsync(Procedure procedure, IReadOnlyList<BoundArgument> arguments, int limit, CancellationToken ct)
+    public async Task<ProcedureOutcome> ExecuteAsync(string? database, Procedure procedure, IReadOnlyList<BoundArgument> arguments, int limit, CancellationToken ct)
     {
-        await using var db = await OpenAsync(ct);
+        await using var db = await OpenAsync(database, ct);
         await using var cmd = Command(db, $"{SqlBuilder.Quote(procedure.Schema)}.{SqlBuilder.Quote(procedure.Name)}");
         cmd.CommandType = CommandType.StoredProcedure;
         var outputs = new List<DbParameter>();
@@ -112,11 +129,9 @@ public sealed class SqlServerDatabase(IConfiguration config)
         return row;
     }
 
-    private async Task<DbConnection> OpenAsync(CancellationToken ct)
+    private async Task<DbConnection> OpenAsync(string? database, CancellationToken ct)
     {
-        var text = config.GetConnectionString("Default");
-        if (string.IsNullOrWhiteSpace(text)) throw new ReportException("לא הוגדר חיבור למסד הנתונים. יש להגדיר את ConnectionStrings:Default (ראו README).");
-        DbConnection db = new SqlConnection(text);
+        DbConnection db = new SqlConnection(config.GetConnectionString(Resolve(database)));
         try { await db.OpenAsync(ct); return db; }
         catch { await db.DisposeAsync(); throw; }
     }

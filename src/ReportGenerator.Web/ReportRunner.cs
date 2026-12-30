@@ -26,7 +26,8 @@ public sealed class ReportRunner(SqlServerDatabase database, IConfiguration conf
     public async Task<RunOutcome> RunAsync(ReportDefinition report, IReadOnlyDictionary<string, string?>? values, int limit, string? runId, bool cachedOnly, CancellationToken ct)
     {
         report = report with { Fields = report.Fields ?? [] };
-        var schema = await database.GetSchemaAsync(false, ct);
+        var name = database.Resolve(report.Database);
+        var schema = await database.GetSchemaAsync(name, false, ct);
         var resolved = ParameterResolver.Resolve(report, values);
         var cached = runId is not null && cache.TryGetValue(runId, out CachedRun? hit) ? hit : null;
 
@@ -34,11 +35,11 @@ public sealed class ReportRunner(SqlServerDatabase database, IConfiguration conf
         {
             var procedure = schema.GetProcedure(call.Id);
             var arguments = ParameterResolver.BindArguments(procedure, call, resolved);
-            var signature = "exec " + procedure.Id + JsonSerializer.Serialize(arguments.Select(a => new { a.Parameter.Name, Value = a.Value?.ToString() }));
+            var signature = $"{name}\nexec {procedure.Id}" + JsonSerializer.Serialize(arguments.Select(a => new { a.Parameter.Name, Value = a.Value?.ToString() }));
             if (cached?.Signature != signature)
             {
                 if (cachedOnly) throw new StaleResultException();
-                var outcome = await database.ExecuteAsync(procedure, arguments, ExportRows, ct);
+                var outcome = await database.ExecuteAsync(name, procedure, arguments, ExportRows, ct);
                 cached = new CachedRun(signature, outcome.Result, outcome.Outputs,
                     outcome.MoreResultSets ? ["הפרוצדורה החזירה כמה טבלאות תוצאה. מוצגת הראשונה."] : []);
                 runId = Store(cached);
@@ -50,11 +51,11 @@ public sealed class ReportRunner(SqlServerDatabase database, IConfiguration conf
         var filtered = ParameterResolver.ApplyToFilters(report, resolved);
         var plan = JoinPlanner.Plan(schema, filtered);
         var query = SqlBuilder.Build(schema, filtered, plan, limit + 1); // שורה נוספת, כדי לדעת אם יש עוד
-        var key = query.Sql + JsonSerializer.Serialize(query.Parameters);
+        var key = name + "\n" + query.Sql + JsonSerializer.Serialize(query.Parameters);
         if (cached?.Signature != key)
         {
             if (cachedOnly) throw new StaleResultException();
-            cached = new CachedRun(key, await database.QueryAsync(query, limit, ct), new Dictionary<string, object?>(), plan.Warnings);
+            cached = new CachedRun(key, await database.QueryAsync(name, query, limit, ct), new Dictionary<string, object?>(), plan.Warnings);
             runId = Store(cached);
         }
         // הכותרות והעיצוב נלקחים מההגדרה הנוכחית ולא מההרצה השמורה

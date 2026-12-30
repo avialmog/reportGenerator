@@ -13,8 +13,9 @@ const numeric = kind => kind === "integer" || kind === "decimal";
 const name = (list, key) => list.find(x => x[0] === key)?.[1] || "";
 
 let schema = { tables: [], foreignKeys: [], procedures: [], dateFormats: [] };
+let databases = [], database = ""; // המסד הנבחר
 let report, plan = null, planError = "", last = null, tab = "fields", source = "tables", values = {};
-const empty = () => ({ id: null, name: "", fields: [], links: [], filters: [], sorts: [], parameters: [], groups: [], totals: [], procedure: null });
+const empty = () => ({ id: null, name: "", fields: [], links: [], filters: [], sorts: [], parameters: [], groups: [], totals: [], procedure: null, database });
 
 // ---- תקשורת ----
 async function call(url, body, options = {}) {
@@ -42,7 +43,7 @@ function toServer() {
   const items = list => list.filter(i => at(i.uid) >= 0).map(i => ({ field: at(i.uid), function: i.fn, label: i.label || null }));
   const proc = report.procedure;
   return {
-    name: report.name || null,
+    name: report.name || null, database: report.database || null,
     fields: report.fields.map(f => ({ table: f.table, column: f.column, header: f.header || null, aggregate: f.aggregate, format: f.format })),
     links: proc ? [] : report.links.filter(l => !l.columns || (l.columns.length && l.columns.every(p => p.left && p.right))),
     filters: proc ? [] : report.filters.map(f => ({ table: f.table, column: f.column, operator: f.operator, value: f.parameter ? null : f.value, parameter: f.parameter || null })),
@@ -55,7 +56,7 @@ function toServer() {
 function fromServer(id, d) {
   const fields = (d.fields || []).map(f => ({ uid: uid(), table: f.table || "", column: f.column, header: f.header || "", aggregate: f.aggregate || "none", format: f.format || {} }));
   const items = list => (list || []).map(i => ({ uid: fields[i.field]?.uid, fn: i.function, label: i.label || "" }));
-  return { ...empty(), id, name: d.name || "", fields, links: d.links || [], filters: (d.filters || []).map(f => ({ ...f, value: f.value || "" })), parameters: d.parameters || [], procedure: d.procedure || null,
+  return { ...empty(), id, name: d.name || "", database: d.database || databases[0] || "", fields, links: d.links || [], filters: (d.filters || []).map(f => ({ ...f, value: f.value || "" })), parameters: d.parameters || [], procedure: d.procedure || null,
     sorts: (d.sorts || []).map(s => ({ uid: fields[s.field]?.uid, descending: s.descending })),
     groups: (d.groups || []).map(g => ({ uid: fields[g.field]?.uid, descending: g.descending, pageBreak: g.pageBreak, header: items(g.header), footer: items(g.footer) })), totals: items(d.totals) };
 }
@@ -456,20 +457,33 @@ $("save").onclick = guard(async () => {
   const saved = await json(report.id ? `/api/reports/${report.id}` : "/api/reports", toServer(), report.id ? { method: "PUT" } : {});
   report.id = saved.id; $("save").textContent = "נשמר"; setTimeout(() => $("save").textContent = "שמירה", 1800);
 });
-const load = r => { report = r; values = {}; $("name").value = r.name; clearResult(); tab = "fields"; source = r.procedure ? "procedures" : "tables"; changed({ replan: true }); };
+const load = r => { const other = r.database !== database; report = r; values = {}; $("name").value = r.name; clearResult(); tab = "fields"; source = r.procedure ? "procedures" : "tables"; if (other) useDatabase(r.database); else changed({ replan: true }); };
 $("new").onclick = () => { if (!(report.fields.length || report.procedure) || confirm("לפתוח דוח חדש? שינויים שלא נשמרו יאבדו.")) load(empty()); };
 $("open").onclick = guard(async () => {
-  const list = await json("/api/reports"), body = el("div");
-  const draw = () => body.replaceChildren(...(list.length ? list.map(r => el("div", { className: "item" }, el("span", { className: "grow", textContent: r.name }),
+  const list = await json("/api/reports"), body = el("div"), notes = el("div");
+  const files = el("input", { type: "file", accept: ".json,application/json", multiple: true, hidden: true });
+  files.onchange = async () => {
+    const messages = [];
+    for (const f of files.files) {
+      try {
+        let content; try { content = JSON.parse(await f.text()); } catch { throw new Error("הקובץ אינו קובץ דוח תקין."); }
+        const s = await json("/api/reports/import", content);
+        list.push({ id: s.id, name: s.definition.name, database: s.definition.database }); messages.push([`${f.name}: נשמר בשם "${s.definition.name}".`, ""]);
+      } catch (e) { messages.push([`${f.name}: ${e.message}`, " error"]); }
+    }
+    files.value = ""; notes.replaceChildren(...messages.map(([t, c]) => el("p", { className: "notice" + c, textContent: t }))); draw();
+  };
+  const draw = () => body.replaceChildren(...(list.length ? list.map(r => el("div", { className: "item" }, el("span", { className: "grow" }, r.name, " ", r.database && databases.length > 1 ? el("span", { className: "badge", textContent: r.database }) : null),
     button("פתיחה", guard(async () => { const s = await json(`/api/reports/${r.id}`); $("dialog").close(); load(fromServer(s.id, s.definition)); })),
+    el("a", { className: "button", href: `/api/reports/${r.id}/file`, download: "", textContent: "הורדה" }),
     button("מחיקה", guard(async () => { if (!confirm(`למחוק את הדוח ${r.name}?`)) return; await call(`/api/reports/${r.id}`, undefined, { method: "DELETE" }); if (report.id === r.id) report.id = null; list.splice(list.indexOf(r), 1); draw(); })))) : [hint("עדיין אין דוחות שמורים.")]));
-  draw(); dialog("דוחות שמורים", null, [body], null, "סגירה");
+  draw(); dialog("דוחות שמורים", null, [el("div", { className: "row" }, button("העלאת קובצי JSON…", () => files.click()), files), notes, body], null, "סגירה");
 });
 $("api").onclick = () => {
   if (!report.id) return dialog("הפעלה דרך API", null, [hint("קודם שומרים את הדוח. אחרי השמירה תופיע כאן הכתובת להפעלתו.")], null, "סגירה");
-  const url = `${location.origin}/api/v1/reports/${report.id}/run?format=json`, params = Object.fromEntries(report.parameters.map(p => [p.name, p.default || ""]));
+  const url = `${location.origin}/api/v1/reports/${report.id}/run?format=json`, other = databases.length > 1 ? "&database=" + encodeURIComponent(database) : "", params = Object.fromEntries(report.parameters.map(p => [p.name, p.default || ""]));
   dialog("הפעלה דרך API", null, [hint("format יכול להיות json, xlsx או csv. המפתח מוגדר בשרת, תחת Api:Keys. הדוגמה היא של הגרסה השמורה."),
-    el("pre", { dir: "ltr", textContent: `curl -X POST "${url}" \\\n  -H "X-Api-Key: YOUR_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '${JSON.stringify({ parameters: params })}'` })], null, "סגירה");
+    el("pre", { dir: "ltr", textContent: `curl -X POST "${url}${other}" \\\n  -H "X-Api-Key: YOUR_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '${JSON.stringify({ parameters: params })}'` })], null, "סגירה");
 };
 
 // ---- הפעלה ----
@@ -479,6 +493,15 @@ $("name").oninput = () => report.name = $("name").value;
 $("search").oninput = drawTree;
 $("srcTables").onclick = () => { source = "tables"; drawTree(); };
 $("srcProcs").onclick = () => { source = "procedures"; drawTree(); };
-const loadSchema = guard(async refresh => { $("tree").replaceChildren(hint("קורא את מבנה המסד…")); try { schema = await json("/api/schema" + (refresh ? "?refresh=true" : "")); } finally { drawTree(); } changed({ replan: true }); });
+const loadSchema = guard(async refresh => { $("tree").replaceChildren(hint("קורא את מבנה המסד…")); try { const wanted = database, s = await json(`/api/schema?database=${encodeURIComponent(wanted)}&refresh=${!!refresh}`); if (wanted !== database) return; schema = s; }
+  catch (e) { schema = { ...schema, tables: [], foreignKeys: [], procedures: [] }; throw e; } finally { drawTree(); } changed({ replan: true }); });
 $("refresh").onclick = () => loadSchema(true);
-report = empty(); drawTabs(); drawPanel(); loadSchema(false);
+// החלפת מסד משאירה את הדוח כמו שהוא, כדי שאפשר יהיה להריץ אותו על מסדים שונים
+function useDatabase(name) {
+  database = report.database = name;
+  $("database").replaceChildren(...databases.map(d => el("option", { value: d, textContent: d === "Default" ? "ברירת מחדל" : d })), ...(databases.includes(name) || !name ? [] : [el("option", { value: name, textContent: `${name} (לא מוגדר)` })]));
+  $("database").value = name; opened.clear(); clearResult(); drawTabs(); drawPanel(); loadSchema(false);
+}
+$("database").onchange = () => useDatabase($("database").value);
+report = empty(); drawTabs(); drawPanel();
+guard(async () => { databases = await json("/api/databases"); useDatabase(databases[0] || ""); })();

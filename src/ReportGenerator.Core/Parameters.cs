@@ -40,6 +40,7 @@ public static partial class ParameterResolver
         foreach (var p in report.Parameters ?? [])
         {
             if (!NamePattern().IsMatch(p.Name)) throw new ReportException($"שם הפרמטר \"{p.Name}\" לא תקין. מותר אותיות, ספרות וקו תחתון.");
+            if (p.Name.ToLowerInvariant() is "format" or "database") throw new ReportException($"השם {p.Name} שמור לשימוש ה-API. יש לבחור שם אחר לפרמטר.");
             // ערך ריק שהוזן במפורש נשאר ריק, כדי שאפשר יהיה לנקות ברירת מחדל
             var value = supplied is not null && supplied.TryGetValue(p.Name, out var given) ? given : p.Default;
             if (string.IsNullOrEmpty(value)) value = null;
