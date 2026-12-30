@@ -141,12 +141,25 @@ public static class ReportServer
         app.MapGet("/api/users", (HttpContext c) =>
         {
             DemandAdmin(c);
-            return new { Users = users.Data.Users.Select(u => new { u.Name, u.IsAdmin, u.Profile }), users.Data.Profiles };
+            return new { Users = users.Data.Users.Select(u => new { u.Name, u.IsAdmin, u.Profile }), users.Data.Profiles, users.Data.Rows };
         });
-        app.MapPut("/api/users", async (UsersEdit edit, HttpContext c) =>
+        app.MapPost("/api/rows/check", async (RowCheckRequest r, HttpContext c, SqlServerDatabase db, CancellationToken ct) =>
+        {
+            DemandAdmin(c);
+            if (r.Rule.Columns is not { Count: > 0 }) throw new ReportException("יש לבחור לפחות שדה עובד אחד.");
+            var filters = await db.FiltersAsync(r.Database, r.Rule, ct);
+            var allowed = await db.AllowedAsync(r.Rule, r.User ?? "", ct);
+            return new { allowed.Count, Sample = allowed.Take(20).Select(v => Convert.ToString(v, System.Globalization.CultureInfo.InvariantCulture)), filters.Direct, filters.Inherited, filters.Open };
+        });
+        app.MapPut("/api/users", async (UsersEdit edit, HttpContext c, SqlServerDatabase db, CancellationToken ct) =>
         {
             DemandAdmin(c);
             if (windowKey is not null) throw new ReportException("משתמשים מוגדרים רק בשרת משותף.");
+            if (edit.Rows is { } rows)
+            {
+                if (rows.Columns is not { Count: > 0 } || string.IsNullOrWhiteSpace(rows.Key) || string.IsNullOrWhiteSpace(rows.Sql)) throw new ReportException("בהרשאות הרוחב צריך לבחור שדה עובד ולכתוב שאילתה.");
+                await db.AllowedAsync(rows, "", ct); // שאילתה שגויה הייתה חוסמת את כל המשתמשים
+            }
             users.Save(edit);
             // מי שהגדיר את המנהל הראשון, או החליף לעצמו סיסמה, נשאר בפנים
             var name = Me(c).Name ?? edit.Users.FirstOrDefault(u => u.IsAdmin)?.Name;
@@ -367,6 +380,7 @@ public static class ReportServer
 
 public sealed class ForbiddenException() : Exception("רק מנהל יכול לעשות את זה.");
 public sealed record LoginRequest(string? Name, string? Password);
+public sealed record RowCheckRequest(RowRule Rule, string? User, string? Database = null);
 public sealed record FormulaRequest(string? Database, string? Formula);
 public sealed record ChoicesRequest(ReportDefinition Report, string Parameter);
 public sealed record RunRequest(ReportDefinition Report, Dictionary<string, string?>? Values = null, string? RunId = null, bool CachedOnly = false, bool ForPrint = false, int? Rows = null);

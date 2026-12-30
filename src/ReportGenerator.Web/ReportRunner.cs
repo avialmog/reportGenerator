@@ -38,6 +38,7 @@ public sealed partial class ReportRunner(SqlServerDatabase database, IConfigurat
 
         if (report.Procedure is { } call)
         {
+            if (access.Rows is not null) throw new ReportException("המשתמש הזה רואה רק נתונים של עובדים מסוימים, ולכן הוא לא יכול להריץ פרוצדורות. אי אפשר לסנן לפי עובד את מה שפרוצדורה מחזירה.");
             var procedure = schema.GetProcedure(call.Id);
             var arguments = ParameterResolver.BindArguments(procedure, call, resolved, report.Parameters);
             var signature = $"{identity}\nexec {procedure.Id}" + JsonSerializer.Serialize(arguments.Select(a => new { a.Parameter.Name, Value = a.Value?.ToString() }));
@@ -160,6 +161,7 @@ public sealed partial class ReportRunner(SqlServerDatabase database, IConfigurat
 
     private static void DemandSql(UserAccess access)
     {
+        if (access.Rows is not null) throw new ReportException("המשתמש הזה רואה רק נתונים של עובדים מסוימים, ולכן הוא יכול להריץ רק דוחות שנבנו מטבלאות. אי אפשר לסנן לפי עובד שאילתה שנכתבה ביד.");
         if (!access.AllowSql) throw new ReportException("למשתמש הזה אין הרשאה לערוך ולהריץ שאילתות חופשיות.");
     }
 

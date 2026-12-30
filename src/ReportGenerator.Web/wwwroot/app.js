@@ -1327,17 +1327,44 @@ $("users").onclick = guard(async () => {
     const drawExtra = () => { const w = q.value.trim().toLowerCase(), found = schema.tables.filter(t => has(p.tables, t.id) || (w && `${t.id} ${describeTable(t)}`.toLowerCase().includes(w))).slice(0, 60); extra.replaceChildren(found.length ? checks(found.map(t => t.id), p.tables, tableName) : hint("לא נוספו טבלאות בודדות.")); };
     q.oninput = drawExtra; drawExtra();
     const drawFields = id => { const t = table(id); fields.replaceChildren(t ? checks(t.columns.map(c => `${t.id}.${c.name}`), p.hiddenFields, v => fieldName(t.id, v.slice(t.id.length + 1)), true) : ""); };
-    const sql = el("input", { type: "checkbox", checked: p.allowSql }); sql.onchange = () => p.allowSql = sql.checked;
+    const sql = el("input", { type: "checkbox", checked: p.allowSql }), rows = el("input", { type: "checkbox", checked: !!p.allRows }); sql.onchange = () => p.allowSql = sql.checked; rows.onchange = () => p.allRows = rows.checked;
     const visible = () => schema.tables.filter(t => has(p.tables, t.id) || has(p.topics, topicOf(t))), pick = el("div");
     const drawPick = () => pick.replaceChildren(select([["", "בחירת טבלה"], ...visible().map(t => [t.id, tableName(t.id) + (p.hiddenFields.some(h => h.toLowerCase().startsWith(t.id.toLowerCase() + ".")) ? " *" : "")])], "", drawFields, "טבלה לבחירת שדות")); pick.onfocusin = null; drawPick();
     profileBox.replaceChildren(head, el("strong", { textContent: "נושאים מותרים" }), topics.length ? checks(topics, p.topics) : hint("עוד אין נושאים. מגדירים אותם במילון."), el("div", { className: "row", style: "margin-top:8px" }, el("strong", { textContent: "טבלאות נוספות" }), q), extra,
       el("div", { className: "row", style: "margin-top:8px" }, el("strong", { textContent: "שדות מותרים בטבלה" }), pick, button("עדכון הרשימה", () => { drawPick(); fields.replaceChildren(); }, { className: "small", title: "אחרי שינוי בנושאים או בטבלאות" })), fields,
-      ...(schema.procedures.length ? [el("strong", { textContent: "פרוצדורות מותרות" }), checks(schema.procedures.filter(x => !x.blocked).map(x => x.id), p.procedures)] : []), check("לאפשר שאילתות חופשיות (עוקף את כל ההגבלות שלמעלה)", sql));
+      ...(schema.procedures.length ? [el("strong", { textContent: "פרוצדורות מותרות" }), checks(schema.procedures.filter(x => !x.blocked).map(x => x.id), p.procedures)] : []), check("לאפשר שאילתות חופשיות (עוקף את כל ההגבלות שלמעלה)", sql), check("לראות נתונים של כל העובדים (בלי הרשאות הרוחב)", rows));
   };
-  drawUsers(); drawProfile();
-  dialog("משתמשים והרשאות", "שמירה", [me.usersEnabled ? null : hint("כרגע אין כניסה עם סיסמה. אחרי שמירת המנהל הראשון, כל מי שפותח את האתר יצטרך להיכנס."), el("strong", { textContent: "משתמשים" }), userRows, el("strong", { textContent: "פרופילים" }), profileBox], async () => {
+  // ---- הרשאות רוחב ----
+  const rowsBox = el("div", { className: "form" }), full = await json(`/api/schema?database=${encodeURIComponent(database)}&all=true`); let rule = data.rows ? structuredClone(data.rows) : null;
+  const findField = path => { for (const t of full.tables) if (path.toLowerCase().startsWith(t.id.toLowerCase() + ".")) { const c = t.columns.find(c => `${t.id}.${c.name}`.toLowerCase() === path.toLowerCase()); if (c) return { t, c, path: `${t.id}.${c.name}` }; } return null; };
+  /** השדה עצמו, שדות שמצביעים אליו במפתח זר, ושדות באותו שם. בטבלה עם כמה שדות עובד המנהל בוחר. */
+  const candidates = key => {
+    const f = findField(key); if (!f) return [];
+    const linked = full.foreignKeys.filter(k => k.parent === f.t.id && k.child !== f.t.id).flatMap(k => k.columns.filter(p => p.right === f.c.name).map(p => `${k.child}.${p.left}`)), same = full.tables.filter(t => t.id !== f.t.id).flatMap(t => t.columns.filter(c => c.name.toLowerCase() === f.c.name.toLowerCase()).map(c => `${t.id}.${c.name}`));
+    return [...new Set([f.path, ...linked, ...same])].map(path => ({ path, table: findField(path).t.id, same: same.includes(path) }));
+  };
+  const drawRows = () => {
+    if (!rule) return rowsBox.replaceChildren(hint("שאילתה חיצונית קובעת לכל משתמש רשימה של עובדים, וכל דוח שלו מציג רק שורות ששייכות להם."), el("div", { className: "row" }, button("הגדרת הרשאות רוחב", () => { rule = { key: "", columns: [], sql: "SELECT EmployeeId FROM dbo.UserEmployees WHERE UserName = @user", database: null }; drawRows(); }, { className: "small" })));
+    const key = el("input", { value: rule.key, placeholder: "למשל dbo.Employees.EmployeeId", dir: "ltr" }), options = el("datalist", { id: "keyFields" }, ...full.tables.flatMap(t => t.columns.filter(c => c.isKey && t.columns.filter(x => x.isKey).length === 1).map(c => el("option", { value: `${t.id}.${c.name}` })))), fields = el("div"), sql = el("textarea", { className: "code", dir: "ltr", rows: 4, value: rule.sql, spellcheck: false }), who = el("input", { placeholder: "שם משתמש", ariaLabel: "משתמש לבדיקה", size: 14 }), result = el("div");
+    key.setAttribute("list", "keyFields"); sql.oninput = () => rule.sql = sql.value;
+    const drawFields = () => { const all = candidates(rule.key), known = new Set(all.map(c => c.path)), extra = rule.columns.filter(c => !known.has(c)); fields.replaceChildren(all.length ? checks([...all.map(c => c.path), ...extra], rule.columns) : hint(rule.key ? "השדה לא נמצא במסד שנבחר." : "בוחרים שדה, ואז מוצגים כל השדות שקשורים אליו."));
+      const open = [...new Set(all.map(c => c.table))].filter(t => !rule.columns.some(c => all.some(a => a.table === t && a.path === c))); if (open.length) fields.append(el("p", { className: "notice", textContent: `בטבלאות האלה יש שדה עובד שלא סומן, ולכן הן לא מסוננות: ${open.map(short).join(", ")}.` })); };
+    fields.onchange = drawFields;
+    key.onchange = () => { const f = findField(key.value.trim()); rule.key = f?.path || key.value.trim(); const all = candidates(rule.key); rule.columns = all.filter(c => { const own = all.filter(x => x.table === c.table); return own.length === 1 || c.same || c.path === rule.key; }).map(c => c.path); drawFields(); };
+    const test = button("בדיקה", async () => { test.disabled = true; try {
+      const r = await json("/api/rows/check", { rule, user: who.value.trim(), database });
+      const part = (heading, list) => list.length ? lazyDetails("keys", [`${heading} (${list.length})`], false, () => [hint(list.map(short).join(", "))], () => {}) : null;
+      result.replaceChildren(...[el("p", { className: "notice good", textContent: r.count ? `${who.value.trim() || "משתמש בלי שם"} רואה ${r.count.toLocaleString("en")} עובדים: ${r.sample.join(", ")}${r.count > r.sample.length ? " ועוד" : ""}.` : "השאילתה לא החזירה עובדים, ולכן המשתמש הזה לא יראה אף שורה בטבלאות המסוננות." }), part("מסוננות לפי שדה עובד", r.direct), part("מסוננות דרך טבלה אחרת", r.inherited), part("לא מסוננות", r.open)].filter(Boolean));
+    } catch (e) { result.replaceChildren(el("p", { className: "notice error", textContent: e.message })); } finally { test.disabled = false; } }, { className: "small" });
+    drawFields();
+    rowsBox.replaceChildren(...[labeled("שדה העובד הראשי", key), options, el("div", { className: "f" }, el("span", { textContent: "השדות שלפיהם מסננים. בטבלה עם כמה שדות מסומנים, שורה מוצגת רק אם כולם מותרים." }), fields), labeled("השאילתה שמחזירה את מספרי העובדים. @user הוא שם המשתמש במחולל.", sql),
+      databases.length > 1 ? labeled("באיזה מסד השאילתה רצה", select(databases.map(d => [d, databaseName(d)]), rule.database || databases[0], v => rule.database = v)) : null, el("div", { className: "row" }, "בדיקה עבור", who, test, button("ביטול הרשאות הרוחב", () => { if (confirm("כל המשתמשים יראו את כל השורות בטבלאות שמותרות להם. להמשיך?")) { rule = null; drawRows(); } }, { className: "small" })), result,
+      hint("מנהלים לא מסוננים. משתמש מסונן לא יכול להריץ פרוצדורות ושאילתות שנכתבו ביד, כי אי אפשר לסנן אותן.")].filter(Boolean));
+  };
+  drawUsers(); drawProfile(); drawRows();
+  dialog("משתמשים והרשאות", "שמירה", [me.usersEnabled ? null : hint("כרגע אין כניסה עם סיסמה. אחרי שמירת המנהל הראשון, כל מי שפותח את האתר יצטרך להיכנס."), el("strong", { textContent: "משתמשים" }), userRows, el("strong", { textContent: "פרופילים" }), profileBox, el("strong", { textContent: "הרשאות רוחב: אילו עובדים כל משתמש רואה" }), rowsBox], async () => {
     if (!list.length && !confirm("בלי משתמשים האתר יהיה פתוח בלי כניסה. להמשיך?")) throw new Error("השמירה בוטלה.");
-    await call("/api/users", { users: list.map(({ name, isAdmin, profile, password, oldName }) => ({ name, isAdmin, profile, password: password || null, oldName: oldName || null })), profiles }, { method: "PUT" }); await loadMe();
+    await call("/api/users", { users: list.map(({ name, isAdmin, profile, password, oldName }) => ({ name, isAdmin, profile, password: password || null, oldName: oldName || null })), profiles, rows: rule }, { method: "PUT" }); await loadMe();
   });
 });
 

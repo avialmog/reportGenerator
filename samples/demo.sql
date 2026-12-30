@@ -29,6 +29,10 @@ INSERT dbo.Payments VALUES (1, 101, 2000.00, '2026-10-06'), (2, 101, 2264.00, '2
 INSERT dbo.MonthlyTargets VALUES (202610, 1, 20260915, 4000.00), (202611, 1, 20261020, 5000.00), (202611, 2, 20261031, 3000.00), (202612, 1, 20261130, 6000.00), (202612, 2, 20261201, 3500.00);
 INSERT dbo.CityRegions VALUES (N'חיפה', N'צפון'), (N'תל אביב', N'מרכז'), (N'באר שבע', N'דרום');
 GO
+-- אילו עובדים כל משתמש רואה, להדגמה של הרשאות רוחב. בלי מפתח זר, כמו טבלה שמגיעה ממערכת אחרת.
+CREATE TABLE dbo.UserEmployees (UserName nvarchar(60) NOT NULL, EmployeeId int NOT NULL, PRIMARY KEY (UserName, EmployeeId));
+INSERT dbo.UserEmployees VALUES (N'דנה', 1), (N'יוסי', 2), (N'יוסי', 3);
+GO
 EXEC sys.sp_addextendedproperty N'MS_Description', N'עיר מגורים', N'SCHEMA', N'dbo', N'TABLE', N'Customers', N'COLUMN', N'City';
 GO
 CREATE PROCEDURE dbo.SalesByCustomer @FromDate date, @MinTotal decimal(12, 2) = NULL, @RowsFound int = 0 OUTPUT

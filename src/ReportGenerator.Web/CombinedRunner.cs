@@ -39,7 +39,9 @@ public sealed partial class ReportRunner
         }
         else
         {
-            var signature = "memory\n" + string.Concat(parts.Select(p => database.Identity(database.Resolve(p.Report.Database)) + "\n")) + settings.Mode + settings.ShowSource
+            // התוצאה המאוחדת תקפה רק להרשאות שאיתן היא נוצרה
+            var rows = await Task.WhenAll(parts.Select(async p => (await database.GetSchemaAsync(p.Report.Database, false, access, ct)).RowValues));
+            var signature = "memory\n" + JsonSerializer.Serialize(new { access, rows }) + string.Concat(parts.Select(p => database.Identity(database.Resolve(p.Report.Database)) + "\n")) + settings.Mode + settings.ShowSource
                 + JsonSerializer.Serialize(parts.Select(p => new { p.Name, p.Report.Database, p.Report.Fields, p.Report.Links, p.Report.Filters, p.Report.Procedure, p.Report.Sql, Values = ParameterResolver.Resolve(p.Report, values) }));
             if (cached?.Signature != signature)
             {

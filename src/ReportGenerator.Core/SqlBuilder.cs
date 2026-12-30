@@ -21,6 +21,7 @@ public static class SqlBuilder
         var alias = new Dictionary<string, string> { [plan.Root] = "t0" };
         foreach (var s in plan.Steps) alias[s.Right] = "t" + alias.Count;
         var parameters = shared ?? []; parameters["@limit"] = limit;
+        if (plan.Steps.Select(s => s.Right).Append(plan.Root).Any(t => schema.GetTable(t).RowFilter is not null)) parameters[RowRule.ValuesParameter] = schema.RowValues ?? "[]";
         string Ref(string table, string column) => $"{alias[table]}.{Quote(column)}";
 
         // הביטוי של השדה אחרי הפונקציות שלו. אותו ביטוי בדיוק חייב להופיע גם ב-GROUP BY.
@@ -223,7 +224,9 @@ public static class SqlBuilder
     private static string TableName(DatabaseSchema schema, string id)
     {
         var t = schema.GetTable(id);
-        return $"{Quote(t.Schema)}.{Quote(t.Name)}";
+        var name = $"{Quote(t.Schema)}.{Quote(t.Name)}";
+        // הסינון נמצא בתוך מקור הטבלה, ולכן שורה אסורה לא משפיעה גם על צירופים ועל סיכומים
+        return t.RowFilter is null ? name : $"(SELECT r0.* FROM {name} AS r0 WHERE {t.RowFilter})";
     }
 
     private static (string, FieldKind) Aggregated(ReportField f, (string Expression, FieldKind Kind) value)

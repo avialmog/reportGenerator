@@ -9,6 +9,8 @@ public sealed record Column(string Name, string SqlType, FieldKind Kind, bool Is
 public sealed record Table(string Schema, string Name, bool IsView, IReadOnlyList<Column> Columns, string? Description = null)
 {
     public string Id => $"{Schema}.{Name}";
+    /// <summary>תנאי על השורות שהמשתמש רואה, לפי הרשאות הרוחב. הוא נכנס לכל שאילתה שהטבלה מופיעה בה.</summary>
+    [System.Text.Json.Serialization.JsonIgnore] public string? RowFilter { get; init; }
 }
 
 public sealed record ColumnPair(string Left, string Right);
@@ -34,6 +36,13 @@ public sealed class DatabaseSchema(IReadOnlyList<Table> tables, IReadOnlyList<Fo
     public IReadOnlyList<Table> Tables { get; } = tables;
     public IReadOnlyList<ForeignKey> ForeignKeys { get; } = foreignKeys;
     public IReadOnlyList<Procedure> Procedures { get; } = procedures ?? [];
+
+    /// <summary>מספרי העובדים שמותרים למשתמש, כמערך JSON.</summary>
+    public string? RowValues { get; private init; }
+
+    /// <summary>המבנה עם הרשאות הרוחב. זה תמיד השלב האחרון, כי עותק נוסף של המבנה היה מאבד את הערכים.</summary>
+    public DatabaseSchema WithRows(RowFilters filters, string values) =>
+        new(Tables.Select(t => filters.Conditions.TryGetValue(t.Id, out var condition) ? t with { RowFilter = condition } : t).ToList(), ForeignKeys, Procedures) { RowValues = values };
 
     /// <summary>מסמן שדות מספר וטקסט שמייצגים תאריך. המפתח הוא שם שדה, או "סכמה.טבלה.שדה" שגובר עליו.</summary>
     public DatabaseSchema WithDates(IReadOnlyDictionary<string, NumberDate> dates)

@@ -133,6 +133,26 @@ await Test("רצות רק פרוצדורות שלא משנות נתונים", as
     Throws("חסומה", () => new DatabaseSchema([], [], [new("dbo", "x", [], "סיבה")]).GetProcedure("dbo.x"));
 });
 
+// ---- הרשאות רוחב ----
+await Sync("סינון שורות לפי עובד", () =>
+{
+    var rule = new RowRule("dbo.Employees.EmployeeId", ["dbo.Employees.EmployeeId", "dbo.orders.createdby"], "SELECT 1");
+    var f = RowFilters.Of(schema, rule); Equal("dbo.Employees,dbo.Orders", string.Join(",", f.Direct)); Equal("dbo.OrderLines,dbo.Payments", string.Join(",", f.Inherited)); Equal(true, f.Open.Contains("dbo.Customers"));
+    const string list = "IN (SELECT v FROM OPENJSON(@rows) WITH (v bigint '$'))";
+    // הטבלה Orders מוסתרת, והסינון דרכה ממשיך לפעול
+    var limited = schema.Only(t => t.Id != "dbo.Orders", (_, _) => true).WithRows(f, "[1,2]");
+    var lines = new ReportDefinition(null, [F("OrderLines", "LineTotal", Aggregate.Sum)], Filters: [new("dbo.OrderLines", "LineNumber", FilterOperator.Greater, "0")]);
+    var q = SqlBuilder.Build(limited, lines, JoinPlanner.Plan(limited, lines), 10);
+    Contains($"FROM (SELECT r0.* FROM [dbo].[OrderLines] AS r0 WHERE EXISTS (SELECT 1 FROM [dbo].[Orders] AS r1 WHERE r1.[OrderId] = r0.[OrderId] AND r1.[CreatedBy] {list})) AS t0", q.Sql);
+    Equal("@limit,@p1,@rows", string.Join(",", q.Parameters.Keys.Order())); Equal("[1,2]", (string)q.Parameters["@rows"]);
+    var full = schema.WithRows(f, "[]"); var joined = new ReportDefinition(null, [F("Customers", "Name"), F("Orders", "OrderId")]);
+    foreach (var sql in new[] { SqlBuilder.Build(full, joined, JoinPlanner.Plan(full, joined), 1).Sql, SqlBuilder.BuildCount(full, joined, JoinPlanner.Plan(full, joined)).Sql, SqlBuilder.BuildEditable(full, joined, JoinPlanner.Plan(full, joined)).Sql, SqlBuilder.BuildPart(full, joined, JoinPlanner.Plan(full, joined), []).Sql }) Contains($"(SELECT r0.* FROM [dbo].[Orders] AS r0 WHERE r0.[CreatedBy] {list}) AS t", sql);
+    Contains(" AND r0.[ApprovedBy] IN", RowFilters.Of(schema, rule with { Columns = [.. rule.Columns, "dbo.Orders.ApprovedBy"] }).Conditions["dbo.Orders"]);
+    Throws("לא קיים במסד", () => RowFilters.Of(schema, rule with { Columns = ["dbo.Orders.Gone"] })); Equal(0, RowFilters.Of(schema, rule with { Columns = ["hr.Other.X"] }).Conditions.Count);
+    var user = new UserAccess("דנה", false, new Profile("p", Procedures: ["dbo.x"], AllowSql: true), rule); Equal(false, user.AllowSql); Equal(true, (user with { Rows = null }).AllowSql);
+    var withProcedure = new DatabaseSchema([], [], [new("dbo", "x", [])]); Equal(0, user.Filter(withProcedure, new Dictionary<string, string>()).Procedures.Count); Equal(1, (user with { Rows = null }).Filter(withProcedure, new Dictionary<string, string>()).Procedures.Count);
+});
+
 // ---- תזמון ----
 await Sync("מתי הריצה הבאה", () =>
 {
@@ -655,6 +675,14 @@ if (Environment.GetEnvironmentVariable("REPORT_TEST_CONNECTION") is { Length: > 
         await Rows(customers.Count + haifa, true, Combined(CombineMode.UnionAll, true, cities, one)); await Rows(distinct, true, Combined(CombineMode.Union, false, cities, one)); await Rows(1, true, Combined(CombineMode.Intersect, false, cities, one)); await Rows(distinct - 1, true, Combined(CombineMode.Except, false, cities, one));
         await Rows(distinct, false, Combined(CombineMode.Union, false, cities, ordered)); await Rows(distinct, true, Combined(CombineMode.Union, false, unnamed, cities));
         Equal((long)distinct, (await runner.CountAsync(UserAccess.Full, new("x", [], Combine: new(CombineMode.Union, [new("א", cities), new("ב", unnamed)])), null, default)).Rows);
+    });
+    await Test("הרשאות רוחב על SQL Server", async () =>
+    {
+        var rule = new RowRule("dbo.Employees.EmployeeId", ["dbo.Employees.EmployeeId", "dbo.Orders.CreatedBy"], "SELECT EmployeeId FROM dbo.UserEmployees WHERE UserName = @user"); var tables = new Profile("p", Tables: ["dbo.Orders", "dbo.OrderLines", "dbo.Employees", "dbo.Customers"]);
+        async Task<ReportResult> As(string user, ReportDefinition r) { var s = await database.GetSchemaAsync(null, false, new UserAccess(user, false, tables, rule), default); return await database.QueryAsync(null, SqlBuilder.Build(s, r, JoinPlanner.Plan(s, r), 100), 99, default); }
+        ReportDefinition orders = new(null, [F("Orders", "OrderId")], Sorts: [new(0)]), total = new(null, [F("OrderLines", "LineTotal", Aggregate.Sum)]);
+        Equal("101,103", string.Join(",", (await As("דנה", orders)).Rows.Select(r => r[0]))); Equal(6753m, (decimal)(await As("דנה", total)).Rows[0][0]!); Equal("102,104", string.Join(",", (await As("יוסי", orders)).Rows.Select(r => r[0]))); Equal(0, (await As("אחר", orders)).Rows.Count);
+        try { await database.AllowedAsync(rule with { Sql = "SELECT Nope FROM dbo.UserEmployees" }, "x", default); throw new Exception("לא נכשל"); } catch (ReportException e) { Contains("הרשאות הרוחב", e.Message); }
     });
     await Test("פרוצדורה עם פרמטר פלט", async () =>
     {

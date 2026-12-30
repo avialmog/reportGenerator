@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Data;
 using System.Data.Common;
+using System.Text.Json;
 using Microsoft.Data.SqlClient;
 using ReportGenerator.Core;
 
@@ -58,14 +59,53 @@ public sealed class SqlServerDatabase(IConfiguration config, DictionaryStore? di
     public async Task<DatabaseSchema> GetSchemaAsync(string? database, bool refresh, UserAccess access, CancellationToken ct, bool everything = false)
     {
         var schema = await GetSchemaAsync(database, refresh, ct);
-        if (dictionary is null) return access.Filter(schema, new Dictionary<string, string>());
+        if (dictionary is null) return await RowsAsync(access.Filter(schema, new Dictionary<string, string>()), schema, access, refresh, ct);
         var words = await dictionary.GetAsync(ct);
         if (everything && access.IsAdmin) return schema;
         if (refresh) _linked.Clear();
         if (!_linked.TryGetValue(schema, out var known) || !ReferenceEquals(known.Words, words))
             _linked[schema] = known = (words, words.Catalog!.Apply(schema, words.Topics!).WithDates(words.Dates!).WithLinks(words.Links!));
-        return access.Filter(known.Schema, words.Topics!);
+        return await RowsAsync(access.Filter(known.Schema, words.Topics!), schema, access, refresh, ct);
     }
+
+    private readonly ConcurrentDictionary<(DatabaseSchema, RowRule), RowFilters> _filters = new();
+    private readonly ConcurrentDictionary<string, (DateTime Until, string Values)> _allowed = new();
+
+    /// <summary>מוסיף את הרשאות הרוחב. אם השאילתה שלהן נכשלת גם הבקשה נכשלת, כדי שתקלה לא תפתח את כל השורות.</summary>
+    private async Task<DatabaseSchema> RowsAsync(DatabaseSchema visible, DatabaseSchema full, UserAccess access, bool refresh, CancellationToken ct)
+    {
+        if (access.Rows is not { } rule) return visible;
+        if (_filters.Count > 100) _filters.Clear(); // כללים ומבנים ישנים
+        var filters = _filters.GetOrAdd((full, rule), k => RowFilters.Of(k.Item1, k.Item2));
+        // הרשימה נשמרת לדקה, כדי לא להריץ את השאילתה בכל שינוי עיצוב
+        var key = $"{Identity(Resolve(rule.Database))}\n{access.Name}\n{rule.Sql}";
+        if (refresh || !_allowed.TryGetValue(key, out var known) || known.Until < DateTime.UtcNow)
+        {
+            if (_allowed.Count > 1000) _allowed.Clear();
+            _allowed[key] = known = (DateTime.UtcNow.AddMinutes(1), JsonSerializer.Serialize(await AllowedAsync(rule, access.Name ?? "", ct)));
+        }
+        return visible.WithRows(filters, known.Values);
+    }
+
+    /// <summary>מספרי העובדים שמותרים למשתמש: העמודה הראשונה של השאילתה.</summary>
+    public async Task<IReadOnlyList<object>> AllowedAsync(RowRule rule, string user, CancellationToken ct)
+    {
+        try
+        {
+            var used = SqlGuard.Check(rule.Sql);
+            if (used.FirstOrDefault(p => !p.Equals(RowRule.UserParameter, StringComparison.OrdinalIgnoreCase)) is { } other) throw new ReportException($"אפשר להשתמש רק בפרמטר @user, ולא ב-@{other}.");
+            List<QueryParameter> parameters = used.Count == 0 ? [] : [new(used[0], user, "nvarchar")];
+            if (await DescribeAsync(rule.Database, rule.Sql, parameters, ct) is { } error) throw new ReportException(error);
+            var result = await QueryTextAsync(rule.Database, rule.Sql, parameters, RowRule.MaxValues, ct);
+            if (result.Truncated) throw new ReportException($"היא החזירה יותר מ-{RowRule.MaxValues:N0} עובדים. למשתמשים שרואים את כולם מסמנים את זה בפרופיל.");
+            return result.Rows.Select(r => r[0]).OfType<object>().Select(v => v is string s ? s.TrimEnd() : v).Distinct().ToList();
+        }
+        catch (ReportException e) { throw new ReportException("השאילתה של הרשאות הרוחב נכשלה: " + e.Message); }
+        catch (SqlException e) { throw new ReportException("השאילתה של הרשאות הרוחב נכשלה: " + e.Message); }
+    }
+
+    /// <summary>המבנה המלא, בלי סינון. רק למסך של מנהל.</summary>
+    public async Task<RowFilters> FiltersAsync(string? database, RowRule rule, CancellationToken ct) => RowFilters.Of(await GetSchemaAsync(database, false, ct), rule);
 
     private async Task<DatabaseSchema> GetSchemaAsync(string? database, bool refresh, CancellationToken ct)
     {

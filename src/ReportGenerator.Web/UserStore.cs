@@ -6,11 +6,11 @@ using ReportGenerator.Core;
 namespace ReportGenerator.Web;
 
 public sealed record StoredUser(string Name, string PasswordHash, bool IsAdmin = false, string? Profile = null);
-public sealed record UserFile(IReadOnlyList<StoredUser> Users, IReadOnlyList<Profile> Profiles);
+public sealed record UserFile(IReadOnlyList<StoredUser> Users, IReadOnlyList<Profile> Profiles, RowRule? Rows = null);
 
 /// <summary>Password ריק: הסיסמה לא משתנה.</summary>
 public sealed record UserEdit(string Name, bool IsAdmin = false, string? Profile = null, string? Password = null, string? OldName = null);
-public sealed record UsersEdit(IReadOnlyList<UserEdit> Users, IReadOnlyList<Profile> Profiles);
+public sealed record UsersEdit(IReadOnlyList<UserEdit> Users, IReadOnlyList<Profile> Profiles, RowRule? Rows = null);
 
 /// <summary>המשתמשים והפרופילים, בקובץ JSON אחד. סיסמאות נשמרות רק כגיבוב. כל עוד אין משתמשים, אין כניסה.</summary>
 public sealed class UserStore
@@ -60,7 +60,8 @@ public sealed class UserStore
 
     private UserAccess AccessOf(StoredUser user)
     {
-        return new UserAccess(user.Name, user.IsAdmin, _data.Profiles.FirstOrDefault(p => p.Name.Equals(user.Profile, StringComparison.OrdinalIgnoreCase)));
+        var profile = _data.Profiles.FirstOrDefault(p => p.Name.Equals(user.Profile, StringComparison.OrdinalIgnoreCase));
+        return new UserAccess(user.Name, user.IsAdmin, profile, user.IsAdmin || profile?.AllRows == true ? null : _data.Rows);
     }
 
     public static string Stamp(StoredUser user) => Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(user.PasswordHash)))[..32];
@@ -85,7 +86,7 @@ public sealed class UserStore
             if (profiles.Any(p => string.IsNullOrWhiteSpace(p.Name))) throw new ReportException("חסר שם לפרופיל.");
             if (profiles.GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase).Any(g => g.Count() > 1)) throw new ReportException("יש שני פרופילים באותו שם.");
 
-            var data = new UserFile(users, profiles);
+            var data = new UserFile(users, profiles, edit.Rows);
             File.WriteAllText(_file + ".tmp", JsonSerializer.Serialize(data, Json.Options));
             File.Move(_file + ".tmp", _file, true);
             _data = data;
