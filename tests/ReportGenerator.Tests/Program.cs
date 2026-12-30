@@ -107,6 +107,9 @@ await Test("רצות רק פרוצדורות שלא משנות נתונים", as
         "CREATE TABLE #a (Id int); INSERT INTO #a SELECT Id FROM t; INSERT #a VALUES (1); CREATE CLUSTERED INDEX ix ON #a (Id); ALTER TABLE #a DROP COLUMN Id; TRUNCATE TABLE #a; DROP TABLE IF EXISTS #a, #b",
         "DECLARE @t TABLE (a int); INSERT TOP (5) INTO @t SELECT 1; UPDATE @t SET a = 2; DELETE FROM @t; SELECT * INTO #z FROM t",
         "UPDATE x SET a = (SELECT MAX(b) FROM t WHERE t.i = x.i) FROM t2 AS y JOIN #a AS x ON x.i = y.i WHERE x.i > 1", "DELETE x FROM #a x JOIN t ON t.i = x.i",
+        // משתני טבלה: כל צורות הכתיבה
+        "DECLARE @t AS TABLE (Id int PRIMARY KEY, n int DEFAULT 0, INDEX ix (n)); INSERT @t (Id) VALUES (1); INSERT INTO @t (Id) EXEC dbo.other @x; SELECT * FROM @t", "UPDATE a SET n = 1 FROM @t a JOIN dbo.Orders o ON o.OrderId = a.Id", "UPDATE a SET a.n = o.n FROM dbo.Orders o JOIN @t AS a ON o.i = a.Id",
+        "DELETE a FROM @t AS a WHERE EXISTS (SELECT 1 FROM dbo.Orders)", "DELETE TOP (3) @t WHERE Id = 1", "DELETE @t OUTPUT deleted.Id INTO @u", "MERGE INTO @t AS t USING dbo.Orders AS o ON t.Id = o.OrderId WHEN MATCHED THEN UPDATE SET n = 1 WHEN NOT MATCHED THEN INSERT (Id) VALUES (1) WHEN NOT MATCHED BY SOURCE THEN DELETE;",
         "SELECT * FROM a INNER MERGE JOIN b ON a.i = b.i", "DECLARE c CURSOR FOR SELECT a FROM t; OPEN c; FETCH NEXT FROM c INTO @x; CLOSE c",
     }) Equal(null, Reason(ok));
     foreach (var (bad, why) in new[]
@@ -115,6 +118,7 @@ await Test("רצות רק פרוצדורות שלא משנות נתונים", as
         ("UPDATE x SET a = 1 WHERE i IN (1) SELECT * FROM #a x", "UPDATE x"), ("UPDATE dbo.x SET a = 1 FROM #a x", "dbo.x"), ("DELETE TOP (1) FROM [dbo].[Or ders]", "DELETE dbo.Or ders"), ("INSERT Orders VALUES (1)", "INSERT Orders"), ("INSERT INTO ##g VALUES (1)", "##g"),
         ("SELECT * INTO dbo.New FROM t", "INTO dbo.New"), ("INSERT #a OUTPUT inserted.i INTO dbo.Log SELECT 1", "INTO dbo.Log"), ("MERGE dbo.t USING #a ON 1 = 1 WHEN MATCHED THEN DELETE;", "MERGE dbo.t"), ("TRUNCATE TABLE t", "TRUNCATE t"), ("DROP TABLE #a, t", "DROP t"),
         ("CREATE TABLE t (a int)", "CREATE t"), ("CREATE INDEX i ON t (a)", "CREATE"), ("ALTER TABLE t ADD b int", "ALTER t"), ("EXEC('DELETE t')", "דינמי"), ("EXEC sp_executesql N'x'", "דינמי"), ("EXEC sys.sp_executesql N'x'", "דינמי"), ("EXEC @p", "דינמי"), ("EXEC other.dbo.p", "מסד או בשרת אחר"), ("EXEC other..p", "מסד או בשרת אחר"),
+        ("DECLARE @t TABLE (i int); INSERT @t SELECT 1; INSERT dbo.Orders SELECT i FROM @t", "INSERT dbo.Orders"), ("UPDATE o SET a = 1 FROM dbo.Orders o JOIN @t t ON t.i = o.i", "UPDATE o"), ("DELETE FROM dbo.Orders OUTPUT deleted.i INTO @t", "DELETE dbo.Orders"), ("MERGE dbo.Orders AS o USING @t AS t ON 1 = 1 WHEN MATCHED THEN DELETE;", "MERGE dbo.Orders"),
         ("BEGIN TRAN; SELECT 1; COMMIT", "טרנזקציה"), ("ROLLBACK", "אי אפשר לנתח"), ("SELECT NEXT VALUE FOR s", "מונה"), ("sp_rename 'a', 'b'", "אי אפשר לנתח"), ("SELECT * FROM OPENROWSET(BULK 'x', SINGLE_CLOB) x", "OPENROWSET"), ("EXECUTE AS LOGIN = 'sa'; SELECT 1", "EXECUTE AS"), ("SELECT 'x", "לנתח"),
     }) Contains(why, Reason(bad) ?? "(מותר)");
     Contains("UPDATE t", Reason("UPDATE t SET a = 1", "(@x AS int, @y int) WITH EXECUTE AS OWNER") ?? "(מותר)"); Equal(null, Reason("SELECT 1", "(@x AS int) WITH RECOMPILE, EXECUTE AS OWNER"));

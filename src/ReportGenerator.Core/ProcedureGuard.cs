@@ -74,6 +74,8 @@ public static class ProcedureGuard
                 case "TRANSACTION" when !(Is(i - 1, "SET") && Is(i + 1, "ISOLATION")):
                     return new("היא מנהלת טרנזקציה בעצמה", calls);
                 case "INTO" when !Temporary(i + 1): return Writes("INTO", i + 1);
+                // THEN לפני הפקודה קיים רק בתוך MERGE, והטבלה שלו כבר נבדקה
+                case "INSERT" or "UPDATE" or "DELETE" when Is(i - 1, "THEN"): break;
                 case "INSERT":
                     if (!Temporary(Target(i + 1, "INTO"))) return Writes(word, Target(i + 1, "INTO"));
                     break;
