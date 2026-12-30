@@ -36,7 +36,7 @@ public static partial class ParameterResolver
     /// <summary>ערך לכל פרמטר: מה שהוזן בהרצה, ואם לא הוזן דבר, ברירת המחדל. null פירושו ריק.</summary>
     public static Dictionary<string, string?> Resolve(ReportDefinition report, IReadOnlyDictionary<string, string?>? supplied)
     {
-        var values = new Dictionary<string, string?>();
+        var values = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
         foreach (var p in report.Parameters ?? [])
         {
             if (!NamePattern().IsMatch(p.Name)) throw new ReportException($"שם הפרמטר \"{p.Name}\" לא תקין. מותר אותיות, ספרות וקו תחתון.");
@@ -47,6 +47,7 @@ public static partial class ParameterResolver
             var label = string.IsNullOrWhiteSpace(p.Label) ? p.Name : p.Label;
             if (value is null && p.Required) throw new ReportException($"יש להזין ערך לפרמטר {label}.");
             if (value is not null) ValueParser.Parse(value, p.Kind, "", label);
+            // ב-SQL אין הבדל בין אותיות גדולות לקטנות בשמות פרמטרים
             if (!values.TryAdd(p.Name, value)) throw new ReportException($"יש שני פרמטרים בשם {p.Name}.");
         }
         return values;

@@ -95,6 +95,47 @@ await Sync("קבוצות קודמות למיון, וסיכום במסד מקבץ
     Contains("ORDER BY [c0], [c2] DESC", q.Sql); Contains("GROUP BY t0.[City], t0.[Name]", q.Sql);
 });
 
+// ---- פונקציות ----
+await Sync("פונקציות על שדות, גם בקיבוץ", () =>
+{
+    ReportField Fn(string t, string c, Aggregate a, params FieldFunction[] f) => new("dbo." + t, c, null, a, null, f);
+    var q = Build(new(null, [Fn("Orders", "OrderDate", Aggregate.None, new("monthStart"), new("year")), Fn("Customers", "Name", Aggregate.None, new("trim"), new("left", "3"), new("ifEmpty", "א\'")), Fn("OrderLines", "LineTotal", Aggregate.Sum, new FieldFunction("round", "1"))]));
+    var year = "YEAR(DATEFROMPARTS(YEAR(t0.[OrderDate]), MONTH(t0.[OrderDate]), 1))"; var name = "COALESCE(NULLIF(LEFT(LTRIM(RTRIM(t1.[Name])), 3), N\'\'), N\'א\'\'\')";
+    Contains($"    {year} AS [c0],\n    {name} AS [c1],\n    SUM(ROUND(t2.[LineTotal], 1)) AS [c2]", q.Sql); Contains($"GROUP BY {year}, {name}", q.Sql); Equal(FieldKind.Integer, q.Columns[0].Kind);
+    Throws("לא מתאימה", () => Build(new(null, [Fn("Orders", "OrderDate", Aggregate.None, new FieldFunction("upper"))])));
+    Equal(20, SqlFunctions.All.Count);
+    Throws("לא מוכרת", () => Build(new(null, [Fn("Customers", "Name", Aggregate.None, new FieldFunction("xp_cmdshell"))])));
+    Throws("מספר שלם", () => Build(new(null, [Fn("Customers", "Name", Aggregate.None, new FieldFunction("left", "3) --"))])));
+});
+
+// ---- שאילתה ערוכה ----
+await Sync("רק SELECT אחד מתקבל", () =>
+{
+    Equal("from,ל", string.Join(",", SqlGuard.Check("WITH x AS (SELECT 1 AS a) -- DELETE\nSELECT [update], 'DROP; it''s', \"set\" /* a /* EXEC */ b */ FROM x WHERE d > @from AND @FROM < @ל AND @@ROWCOUNT = 0;")));
+    foreach (var (sql, why) in new[] { ("DELETE FROM t", "להתחיל"), ("SELECT 1; SELECT 2", "אחת בלבד"), ("SELECT 1\nEXEC p", "שורה 2"), ("SELECT * INTO x FROM t", "INTO"), ("SELECT 1 /* x", "לא נסגרה"), ("SELECT 'a", "חסר"),
+        ("SELECT (1", "חסר סוגר"), ("SELECT 1)", "בלי פותח"), (" -- רק הערה", "ריקה"), ("SELECT 1 /* */ dRoP TABLE x", "DROP"), ("WITH x AS (SELECT 1 a) UPDATE x SET a = 2", "UPDATE") })
+        Throws(why, () => SqlGuard.Check(sql));
+});
+await Sync("השאילתה לעריכה קריאה ושומרת על הסינון", () =>
+{
+    var r = new ReportDefinition(null, [F("Customers", "Name"), F("Orders", "OrderId"), new("dbo.Orders", "OrderDate", "Name")], Sorts: [new(2, true), new(0)], Filters: [
+        new("dbo.Customers", "Name", FilterOperator.Equal, "ד'ר @p0"), new("dbo.Orders", "OrderDate", FilterOperator.LessOrEqual, Parameter: "עד"), new("dbo.Orders", "OrderId", FilterOperator.Greater, "5")]);
+    var (sql, names) = SqlBuilder.BuildEditable(schema, r, JoinPlanner.Plan(schema, r));
+    Equal("""
+        SELECT
+            t0.[Name] AS [Name],
+            t1.[OrderId] AS [OrderId],
+            t1.[OrderDate] AS [Name (2)]
+        FROM [dbo].[Customers] AS t0
+        LEFT JOIN [dbo].[Orders] AS t1 ON t0.[CustomerId] = t1.[CustomerId]
+        WHERE t0.[Name] = N'ד''ר @p0'
+          AND (@עד IS NULL OR t1.[OrderDate] < DATEADD(day, 1, @עד))
+          AND t1.[OrderId] > 5
+        ORDER BY [Name (2)] DESC, [Name]
+        """, sql);
+    Equal("עד", SqlGuard.Check(sql).Single());
+});
+
 // ---- פרמטרים ----
 await Sync("פרמטרים: חובה, ברירת מחדל, וריק שמבטל סינון", () =>
 {
@@ -228,6 +269,26 @@ if (Environment.GetEnvironmentVariable("REPORT_TEST_CONNECTION") is { Length: > 
         var cut = await Query(new(null, [F("Orders", "OrderId")]), 3); Equal(3, cut.Rows.Count); Equal(true, cut.Truncated);
         Equal(1, (await Query(new(null, [F("Customers", "Name")], Filters: [new("dbo.Customers", "Name", FilterOperator.Contains, "שיווק")]))).Rows.Count);
         Equal(3, (await Query(new(null, [F("Customers", "Name"), F("CityRegions", "Region")], Links: [new("dbo.Customers", "dbo.CityRegions", Columns: [new("City", "CityName")], Type: JoinType.Inner)]))).Rows.Count);
+    });
+    await Test("כל הפונקציות רצות על SQL Server", async () =>
+    {
+        ReportField Fn(string t, string c, SqlFunction s) => new("dbo." + t, c, s.Name, Functions: [new(s.Name, s.Argument == FunctionArgument.None ? null : "2")]);
+        var fields = SqlFunctions.All.Select(s => s.Accepts.Contains(FieldKind.Text) ? Fn("Customers", "Name", s) : s.Accepts.Contains(FieldKind.Date) ? Fn("Orders", "OrderDate", s) : Fn("OrderLines", "LineTotal", s)).ToList();
+        var r = await Query(new(null, [F("Orders", "OrderId"), .. fields, F("OrderLines", "Quantity", Aggregate.Sum)], Sorts: [new(0)], Filters: [new("dbo.Orders", "OrderId", FilterOperator.Equal, "104")]));
+        object? At(string n) => r.Rows[0][r.Columns.ToList().FindIndex(c => c.Header == n)];
+        Equal(1, r.Rows.Count); Equal("שלישי", (string)At("weekday")!); Equal(4, Convert.ToInt32(At("quarter"))); Equal(new DateTime(2026, 12, 31), (DateTime)At("monthEnd")!); Equal("נג", (string)At("left")!);
+    });
+    await Test("בדיקה והרצה של שאילתה ערוכה", async () =>
+    {
+        var r = new ReportDefinition(null, [F("Customers", "Name"), F("Orders", "OrderDate"), F("OrderLines", "LineTotal", Aggregate.Sum)], Sorts: [new(2, true)],
+            Filters: [new("dbo.Orders", "OrderDate", FilterOperator.LessOrEqual, Parameter: "עד"), new("dbo.Customers", "Name", FilterOperator.Contains, Parameter: "שם"), new("dbo.Orders", "OrderDate", FilterOperator.Greater, "2026-01-01")]);
+        var (sql, _) = SqlBuilder.BuildEditable(real, r, JoinPlanner.Plan(real, r));
+        QueryParameter[] p = [new("עד", new DateTime(2026, 11, 12), "datetime2"), new("שם", null, "nvarchar")];
+        Equal(null, await database.DescribeAsync(null, sql, p, default));
+        var result = await database.QueryTextAsync(null, sql, p, 100, default); Equal(3, result.Rows.Count); Equal(4264m, (decimal)result.Rows[0][2]!);
+        Contains("Nope", await database.DescribeAsync(null, "SELECT Nope FROM dbo.Customers", [], default) ?? "");
+        Equal(true, await database.DescribeAsync(null, "SELECT FROM WHERE", [], default) is not null);
+        var cut = await database.QueryTextAsync(null, "SELECT a.object_id FROM sys.all_columns AS a CROSS JOIN sys.all_columns AS b", [], 10, default); Equal(10, cut.Rows.Count); Equal(true, cut.Truncated);
     });
     await Test("פרוצדורה עם פרמטר פלט", async () =>
     {

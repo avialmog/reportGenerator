@@ -13,8 +13,12 @@ public sealed record FieldFormat(int? Decimals = null, bool? Thousands = null, s
     public static readonly IReadOnlyList<string> DateFormats = ["dd/MM/yyyy", "dd/MM/yyyy HH:mm", "dd/MM/yy", "MM/yyyy", "yyyy-MM-dd", "yyyy"];
 }
 
+/// <summary>פונקציית SQL על שדה, לפי השם ב-<see cref="SqlFunctions"/>.</summary>
+public sealed record FieldFunction(string Name, string? Argument = null);
+
 /// <summary>שדה בדוח. בדוח של פרוצדורה Table ריק ו-Column הוא שם העמודה בתוצאה.</summary>
-public sealed record ReportField(string Table, string Column, string? Header = null, Aggregate Aggregate = Aggregate.None, FieldFormat? Format = null);
+public sealed record ReportField(string Table, string Column, string? Header = null, Aggregate Aggregate = Aggregate.None, FieldFormat? Format = null,
+    IReadOnlyList<FieldFunction>? Functions = null);
 
 /// <summary>
 /// קישור שהמשתמש קבע בין שתי טבלאות: מפתח זר לפי שמו, או זוגות של שדות קישור.
@@ -47,7 +51,10 @@ public sealed record BandItem(int Field, Summary Function = Summary.Value, strin
 public sealed record GroupLevel(int Field, bool Descending = false, IReadOnlyList<BandItem>? Header = null,
     IReadOnlyList<BandItem>? Footer = null, bool PageBreak = false);
 
-/// <summary>Database הוא שם של חיבור מההגדרות, ולא מחרוזת חיבור. null פירושו מסד ברירת המחדל.</summary>
+/// <summary>
+/// Sql הוא שאילתה שנערכה ביד, ואז הקישורים והסינונים לא בשימוש, ועמודות התוצאה מותאמות לשדות לפי שם.
+/// Database הוא שם של חיבור מההגדרות, ולא מחרוזת חיבור. null פירושו מסד ברירת המחדל.
+/// </summary>
 public sealed record ReportDefinition(
     string? Name,
     IReadOnlyList<ReportField> Fields,
@@ -58,4 +65,5 @@ public sealed record ReportDefinition(
     ProcedureCall? Procedure = null,
     IReadOnlyList<GroupLevel>? Groups = null,
     IReadOnlyList<BandItem>? Totals = null,
-    string? Database = null);
+    string? Database = null,
+    string? Sql = null);

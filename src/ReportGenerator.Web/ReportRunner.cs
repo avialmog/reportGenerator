@@ -48,6 +48,21 @@ public sealed class ReportRunner(SqlServerDatabase database, IConfiguration conf
             return new RunOutcome(runId!, layout, null, cached.Warnings, cached.Outputs, cached.Raw.Columns);
         }
 
+        if (report.Sql is not null)
+        {
+            var parameters = QueryParameters(report, resolved);
+            var signature = $"{name}\nsql {limit}\n{report.Sql}\n" + JsonSerializer.Serialize(parameters.Select(p => new { p.Name, Value = p.Value?.ToString() }));
+            if (cached?.Signature != signature)
+            {
+                if (cachedOnly) throw new StaleResultException();
+                await CheckAsync(name, report.Sql, parameters, ct);
+                cached = new CachedRun(signature, await database.QueryTextAsync(name, report.Sql, parameters, limit, ct), new Dictionary<string, object?>(), []);
+                runId = Store(cached);
+            }
+            var layout = LayoutBuilder.Build(cached.Raw.MatchByName(report.Fields), report, sortRows: true);
+            return new RunOutcome(runId!, layout, report.Sql, cached.Warnings, cached.Outputs, cached.Raw.Columns);
+        }
+
         var filtered = ParameterResolver.ApplyToFilters(report, resolved);
         var plan = JoinPlanner.Plan(schema, filtered);
         var query = SqlBuilder.Build(schema, filtered, plan, limit + 1); // שורה נוספת, כדי לדעת אם יש עוד
@@ -61,6 +76,31 @@ public sealed class ReportRunner(SqlServerDatabase database, IConfiguration conf
         // הכותרות והעיצוב נלקחים מההגדרה הנוכחית ולא מההרצה השמורה
         var raw = cached.Raw with { Columns = query.Columns };
         return new RunOutcome(runId!, LayoutBuilder.Build(raw, report, sortRows: false), query.Sql, cached.Warnings, cached.Outputs, query.Columns);
+    }
+
+    /// <summary>בדיקה של שאילתה ערוכה בלי להריץ אותה.</summary>
+    public Task CheckAsync(ReportDefinition report, CancellationToken ct)
+    {
+        // בבדיקה אין עדיין ערכים, ולכן פרמטר חובה ריק הוא לא שגיאה
+        var optional = report with { Parameters = (report.Parameters ?? []).Select(p => p with { Required = false }).ToList() };
+        return CheckAsync(database.Resolve(report.Database), report.Sql ?? "", QueryParameters(optional, ParameterResolver.Resolve(optional, null)), ct);
+    }
+
+    private async Task CheckAsync(string name, string sql, IReadOnlyList<QueryParameter> parameters, CancellationToken ct)
+    {
+        if (await database.DescribeAsync(name, sql, parameters, ct) is { } error) throw new ReportException("השאילתה לא תקינה: " + error);
+    }
+
+    private List<QueryParameter> QueryParameters(ReportDefinition report, IReadOnlyDictionary<string, string?> values)
+    {
+        if (!config.GetValue("Reports:AllowSql", true)) throw new ReportException("הרצת שאילתות ערוכות כבויה בהגדרות השרת.");
+        return SqlGuard.Check(report.Sql).Select(used =>
+        {
+            var p = report.Parameters?.FirstOrDefault(x => x.Name.Equals(used, StringComparison.OrdinalIgnoreCase))
+                ?? throw new ReportException($"הפרמטר @{used} מופיע בשאילתה ולא מוגדר בדוח. יש להוסיף אותו בלשונית הפרמטרים.");
+            var type = QueryParameter.TypeOf(p.Kind);
+            return new QueryParameter(p.Name, values[p.Name] is { } v ? ValueParser.Parse(v, p.Kind, type, p.Label ?? p.Name) : null, type);
+        }).ToList();
     }
 
     private string Store(CachedRun run)

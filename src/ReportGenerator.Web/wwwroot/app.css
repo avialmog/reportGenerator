@@ -46,7 +46,7 @@ details.table .tag{color:var(--muted);font-size:12px}
 .grip{cursor:grab;color:var(--muted);user-select:none}
 .grow{flex:1;min-width:140px;overflow-wrap:anywhere}
 .badge{background:var(--soft);border-radius:4px;padding:0 6px;font-size:12px;white-space:nowrap}
-.icons{display:flex;gap:4px}.icons button{padding:2px 8px}
+.icons{display:flex;flex-wrap:wrap;gap:4px}.icons select{padding:2px 4px;font-size:13px}.icons button{padding:2px 8px}
 .band{border:1px solid var(--line);border-radius:8px;padding:10px;margin-bottom:10px}
 .band h3{margin:8px 0 4px;font-size:14px}
 .band .item{padding:4px 8px}
@@ -61,6 +61,9 @@ table.report{border-collapse:collapse;min-width:100%;background:#fff}
 .report .groupHeader td{background:#f1f6f6;font-weight:600}
 .report .groupFooter td{background:#fafbf4;font-weight:600}
 .report .total td{background:var(--soft);font-weight:700;border-top:2px solid var(--main)}
+.notice.good{background:#dff1e2}
+textarea.code{width:100%;font:14px/1.5 Consolas,"Liberation Mono",monospace;text-align:left;border:1px solid var(--line);border-radius:6px;padding:10px;color:inherit;resize:vertical;margin-bottom:8px}
+textarea.code[readonly]{background:#f6f8f9}
 pre{white-space:pre-wrap;background:#f6f8f9;padding:10px;border-radius:6px;text-align:left;margin:8px 0 0}
 dialog{border:0;border-radius:10px;padding:18px 20px;width:min(520px,calc(100vw - 24px));box-shadow:0 12px 40px #0004}
 dialog::backdrop{background:#1c2b3366}

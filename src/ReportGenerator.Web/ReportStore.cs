@@ -107,8 +107,8 @@ public sealed class ReportStore
 
     /// <summary>קובץ שנערך ביד יכול להיות JSON תקין ועדיין לחסור ערכים שהקוד מסתמך עליהם.</summary>
     private static bool IsComplete(ReportDefinition d) =>
-        (d.Fields is { Count: > 0 } || d.Procedure?.Id is not null)
-        && All(d.Fields, f => f.Table is not null && f.Column is not null)
+        (d.Fields is { Count: > 0 } || d.Procedure?.Id is not null || d.Sql is not null)
+        && All(d.Fields, f => f.Table is not null && f.Column is not null && All(f.Functions, x => x.Name is not null))
         && All(d.Links, l => l.Left is not null && l.Right is not null && All(l.Columns, p => p.Left is not null && p.Right is not null))
         && All(d.Filters, f => f.Table is not null && f.Column is not null)
         && All(d.Parameters, p => p.Name is not null) && All(d.Procedure?.Arguments, a => a.Name is not null)

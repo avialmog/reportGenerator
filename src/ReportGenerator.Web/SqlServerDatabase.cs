@@ -8,6 +8,13 @@ namespace ReportGenerator.Web;
 
 public sealed record ProcedureOutcome(ReportResult Result, IReadOnlyDictionary<string, object?> Outputs, bool MoreResultSets);
 
+public sealed record QueryParameter(string Name, object? Value, string SqlType)
+{
+    public string Declaration => SqlType switch { "nvarchar" => "nvarchar(max)", "decimal" => "decimal(38, 10)", _ => SqlType };
+
+    public static string TypeOf(FieldKind kind) => kind switch { FieldKind.Integer => "bigint", FieldKind.Decimal => "decimal", FieldKind.Date => "datetime2", FieldKind.Boolean => "bit", _ => "nvarchar" };
+}
+
 /// <summary>קורא את המבנה של מסדי הנתונים ומריץ שאילתות ופרוצדורות. כל חיבור תחת ConnectionStrings הוא מסד שאפשר לבחור.</summary>
 public sealed class SqlServerDatabase(IConfiguration config)
 {
@@ -23,7 +30,7 @@ public sealed class SqlServerDatabase(IConfiguration config)
     public string Resolve(string? name)
     {
         var names = Names;
-        if (names.Count == 0) throw new ReportException("לא הוגדר חיבור למסד נתונים. יש להוסיף חיבור תחת ConnectionStrings (ראו README).");
+        if (names.Count == 0) throw new ReportException($"לא הוגדר חיבור למסד נתונים. מוסיפים אותו תחת ConnectionStrings בקובץ {config["SettingsFile"] ?? "appsettings.Local.json"}, שומרים ולוחצים על רענון.");
         if (string.IsNullOrWhiteSpace(name)) return names[0];
         return names.FirstOrDefault(n => n.Equals(name, StringComparison.OrdinalIgnoreCase)) ?? throw new ReportException($"מסד הנתונים {name} לא מוגדר בשרת הזה. יש לבחור מסד אחר.");
     }
@@ -56,6 +63,39 @@ public sealed class SqlServerDatabase(IConfiguration config)
         var rows = new List<object?[]>();
         while (rows.Count <= limit && await reader.ReadAsync(ct)) rows.Add(ReadRow(reader));
         return Limited(query.Columns, rows, limit);
+    }
+
+    /// <summary>
+    /// בודק שאילתה בלי להריץ אותה: SQL Server מנתח אותה מול המבנה האמיתי, כולל שמות טבלאות, שדות והרשאות.
+    /// </summary>
+    /// <returns>הודעת השגיאה של השרת, או null אם השאילתה תקינה.</returns>
+    public async Task<string?> DescribeAsync(string? database, string sql, IReadOnlyList<QueryParameter> parameters, CancellationToken ct)
+    {
+        await using var db = await OpenAsync(database, ct);
+        await using var cmd = Command(db, "SELECT error_message FROM sys.dm_exec_describe_first_result_set(@tsql, @params, 0) WHERE error_number IS NOT NULL");
+        AddParameter(cmd, "@tsql", sql, "nvarchar");
+        AddParameter(cmd, "@params", parameters.Count == 0 ? null : string.Join(", ", parameters.Select(p => $"@{p.Name} {p.Declaration}")), "nvarchar");
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        return await reader.ReadAsync(ct) ? reader.IsDBNull(0) ? "השאילתה לא תקינה." : reader.GetString(0) : null;
+    }
+
+    /// <summary>מריץ שאילתה שנערכה ביד. הטרנזקציה לא מאושרת לעולם ומתבטלת בסגירה, כך שגם אם משהו חמק מהבדיקה, דבר לא נשמר.</summary>
+    public async Task<ReportResult> QueryTextAsync(string? database, string sql, IReadOnlyList<QueryParameter> parameters, int limit, CancellationToken ct)
+    {
+        await using var db = await OpenAsync(database, ct);
+        await using var transaction = await db.BeginTransactionAsync(ct);
+        await using var cmd = Command(db, sql);
+        cmd.Transaction = transaction;
+        foreach (var p in parameters) AddParameter(cmd, "@" + p.Name, p.Value, p.SqlType);
+        List<OutputColumn> columns;
+        var rows = new List<object?[]>();
+        await using (var reader = await cmd.ExecuteReaderAsync(CommandBehavior.SingleResult, ct))
+        {
+            columns = ResultColumns(reader);
+            while (rows.Count <= limit && await reader.ReadAsync(ct)) rows.Add(ReadRow(reader));
+            if (rows.Count > limit) cmd.Cancel(); // בלי זה הסגירה הייתה קוראת את כל שאר השורות
+        }
+        return Limited(columns, rows, limit);
     }
 
     public async Task<ProcedureOutcome> ExecuteAsync(string? database, Procedure procedure, IReadOnlyList<BoundArgument> arguments, int limit, CancellationToken ct)
