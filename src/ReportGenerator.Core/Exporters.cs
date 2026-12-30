@@ -1,0 +1,214 @@
+using System.Globalization;
+using System.IO.Compression;
+using System.Text;
+using System.Xml;
+
+namespace ReportGenerator.Core;
+
+public sealed record ExportOptions(bool Headers = true, bool Totals = true, char Separator = ',', string? SheetName = null);
+
+/// <summary>כותב את הערכים עצמם, בלי עיצוב, כדי שתוכנות אחרות יוכלו לקרוא אותם.</summary>
+public static class CsvExporter
+{
+    public static void Write(Stream output, ReportLayout r, ExportOptions options)
+    {
+        using var w = new StreamWriter(output, new UTF8Encoding(true), leaveOpen: true) { NewLine = "\r\n" }; // BOM, כדי ש-Excel יזהה עברית
+        void Line(IEnumerable<string> cells) => w.WriteLine(string.Join(options.Separator, cells.Select(c => Escape(c, options.Separator))));
+        if (options.Headers) Line(r.Columns.Select(c => Safe(c.Header)));
+        foreach (var row in r.Rows)
+        {
+            if (row.Kind != RowKind.Detail && !options.Totals) continue;
+            if (row.Text is not null && row.Cells.All(c => c is null)) { Line([Safe(row.Text)]); continue; }
+            Line(row.Cells.Select((c, i) => i == 0 && c is null && row.Text is not null ? Safe(row.Text) : Text(c)));
+        }
+    }
+
+    private static string Text(object? v) => v switch
+    {
+        null => "",
+        string s => Safe(s),
+        bool b => b ? "כן" : "לא",
+        DateTime d => d.ToString(d.TimeOfDay == TimeSpan.Zero ? "yyyy-MM-dd" : "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture),
+        IFormattable f => f.ToString(null, CultureInfo.InvariantCulture),
+        _ => Safe(v.ToString() ?? ""),
+    };
+
+    /// <summary>טקסט שמתחיל כמו נוסחה היה מופעל ב-Excel, ולכן מקבל גרש לפניו.</summary>
+    private static string Safe(string s) => s.Length > 0 && "=+-@\t\r".Contains(s[0]) ? "'" + s : s;
+
+    private static string Escape(string s, char separator) =>
+        s.AsSpan().IndexOfAny([separator, '"', '\r', '\n']) < 0 ? s : "\"" + s.Replace("\"", "\"\"") + "\"";
+}
+
+/// <summary>כותב xlsx בלי ספרייה חיצונית: גיליון אחד מימין לשמאל, עם מאפייני השדות, ותאריכים ומספרים כערכים אמיתיים.</summary>
+public static class XlsxExporter
+{
+    private const string Main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    private const string Rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    private const int MaxCell = 32767;
+
+    /// <summary>אוסף את העיצובים שבשימוש. סדר ההוספה הוא המספר שהתאים מפנים אליו.</summary>
+    private sealed class Styles
+    {
+        public readonly List<(string? Format, Alignment Align, bool Bold)> Used = [(null, Alignment.Auto, false)];
+        public int Id(string? format, Alignment align, bool bold)
+        {
+            var i = Used.IndexOf((format, align, bold));
+            if (i >= 0) return i;
+            Used.Add((format, align, bold));
+            return Used.Count - 1;
+        }
+    }
+
+    public static void Write(Stream output, ReportLayout r, ExportOptions options)
+    {
+        using var zip = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true);
+        Part(zip, "[Content_Types].xml", """<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>""");
+        Part(zip, "_rels/.rels", $"""<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{Rel}/officeDocument" Target="xl/workbook.xml"/></Relationships>""");
+        Part(zip, "xl/_rels/workbook.xml.rels", $"""<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{Rel}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="{Rel}/styles" Target="styles.xml"/></Relationships>""");
+        Part(zip, "xl/workbook.xml", $"""<workbook xmlns="{Main}" xmlns:r="{Rel}"><sheets><sheet name="{Xml(SheetName(options.SheetName))}" sheetId="1" r:id="rId1"/></sheets></workbook>""");
+        var styles = new Styles();
+        using (var x = XmlWriter.Create(zip.CreateEntry("xl/worksheets/sheet1.xml").Open(), new XmlWriterSettings { CloseOutput = true }))
+            Sheet(x, r, options, styles);
+        Part(zip, "xl/styles.xml", StylesXml(styles));
+    }
+
+    private static void Sheet(XmlWriter x, ReportLayout r, ExportOptions options, Styles styles)
+    {
+        x.WriteStartElement("worksheet", Main);
+        x.WriteStartElement("sheetViews", Main);
+        x.WriteStartElement("sheetView", Main);
+        x.WriteAttributeString("rightToLeft", "1"); x.WriteAttributeString("workbookViewId", "0");
+        if (options.Headers)
+        {
+            x.WriteStartElement("pane", Main);
+            x.WriteAttributeString("ySplit", "1"); x.WriteAttributeString("topLeftCell", "A2");
+            x.WriteAttributeString("activePane", "bottomLeft"); x.WriteAttributeString("state", "frozen");
+            x.WriteEndElement();
+        }
+        x.WriteEndElement(); x.WriteEndElement();
+
+        x.WriteStartElement("cols", Main);
+        for (var i = 0; i < r.Columns.Count; i++)
+        {
+            var c = r.Columns[i];
+            var auto = r.Rows.Take(300).Select(row => row.Cells[i] is DateTime ? 16 : Convert.ToString(row.Cells[i], CultureInfo.InvariantCulture)?.Length ?? 0).Append(c.Header.Length).Max();
+            var width = c.Format.Width is { } px ? px / 7.0 : Math.Clamp(auto + 3, 10, 50);
+            x.WriteStartElement("col", Main);
+            x.WriteAttributeString("min", $"{i + 1}"); x.WriteAttributeString("max", $"{i + 1}");
+            x.WriteAttributeString("width", width.ToString("0.##", CultureInfo.InvariantCulture)); x.WriteAttributeString("customWidth", "1");
+            x.WriteEndElement();
+        }
+        x.WriteEndElement();
+
+        x.WriteStartElement("sheetData", Main);
+        if (options.Headers)
+        {
+            x.WriteStartElement("row", Main);
+            foreach (var c in r.Columns) Cell(x, c.Header, "inlineStr", styles.Id(null, c.Format.Align, true));
+            x.WriteEndElement();
+        }
+        foreach (var row in r.Rows)
+            if (row.Kind == RowKind.Detail || options.Totals) Row(x, row, r.Columns, styles);
+        x.WriteEndElement(); x.WriteEndElement();
+    }
+
+    private static void Row(XmlWriter x, ReportRow layoutRow, IReadOnlyList<OutputColumn> columns, Styles styles)
+    {
+        var (row, bold) = (layoutRow.Cells, layoutRow.Kind != RowKind.Detail);
+        var inv = CultureInfo.InvariantCulture;
+        x.WriteStartElement("row", Main);
+        for (var i = 0; i < row.Length; i++)
+        {
+            var (v, c) = (row[i], columns[i]);
+            int Style(string? format) => styles.Id(format, c.Format.Align, bold);
+            switch (v)
+            {
+                case null when i == 0 && layoutRow.Text is not null: Cell(x, layoutRow.Text, "inlineStr", styles.Id(null, Alignment.Auto, true)); break;
+                case null: Cell(x, null, null, Style(null)); break;
+                case bool b: Cell(x, b ? "כן" : "לא", "inlineStr", Style(null)); break;
+                case DateTime d when d.Year >= 1901: // Excel לא מכיר תאריכים מוקדמים יותר
+                    var date = c.Format.DateFormat ?? (d.TimeOfDay == TimeSpan.Zero ? "dd/MM/yyyy" : "dd/MM/yyyy HH:mm");
+                    Cell(x, d.ToOADate().ToString("R", inv), null, Style(date.Replace("MM", "mm").Replace("HH", "hh"))); break;
+                case DateTime d: Cell(x, d.ToString("dd/MM/yyyy", inv), "inlineStr", Style(null)); break;
+                case double n when !double.IsFinite(n): Cell(x, n.ToString(inv), "inlineStr", Style(null)); break;
+                // Excel שומר 15 ספרות בלבד, ולכן מזהה ארוך יותר נשמר כטקסט
+                case long l when l is >= 1_000_000_000_000_000 or <= -1_000_000_000_000_000: Cell(x, l.ToString(inv), "inlineStr", Style(null)); break;
+                case byte or short or int or long or decimal or double or float:
+                    Cell(x, Convert.ToString(v, inv), null, Style(NumberFormat(c, v))); break;
+                default: Cell(x, Convert.ToString(v, inv), "inlineStr", Style(null)); break;
+            }
+        }
+        x.WriteEndElement();
+    }
+
+    private static string? NumberFormat(OutputColumn c, object v)
+    {
+        // ממוצע של שדה שלם הוא מספר עשרוני, וספירה של כל שדה היא מספר שלם
+        var isDecimal = ValueFormatter.IsDecimal(c.Kind, v);
+        if (!isDecimal && c.Format.Decimals is null && c.Format.Thousands is null) return null;
+        var decimals = c.Format.Decimals ?? (isDecimal ? 2 : 0);
+        return (c.Format.Thousands ?? isDecimal ? "#,##0" : "0") + (decimals > 0 ? "." + new string('0', decimals) : "");
+    }
+
+    private static void Cell(XmlWriter x, string? value, string? type, int style)
+    {
+        x.WriteStartElement("c", Main);
+        if (type is not null) x.WriteAttributeString("t", type);
+        if (style != 0) x.WriteAttributeString("s", $"{style}");
+        if (value is not null && type is null) x.WriteElementString("v", Main, value);
+        else if (value is not null)
+        {
+            x.WriteStartElement("is", Main);
+            x.WriteStartElement("t", Main);
+            x.WriteAttributeString("xml", "space", null, "preserve");
+            x.WriteString(Clean(value.Length > MaxCell ? value[..MaxCell] : value));
+            x.WriteEndElement(); x.WriteEndElement();
+        }
+        x.WriteEndElement();
+    }
+
+    private static string StylesXml(Styles styles)
+    {
+        var formats = styles.Used.Select(s => s.Format).OfType<string>().Distinct().ToList();
+        var b = new StringBuilder($"<styleSheet xmlns=\"{Main}\">");
+        if (formats.Count > 0)
+        {
+            b.Append($"<numFmts count=\"{formats.Count}\">");
+            foreach (var (i, f) in formats.Index()) b.Append($"<numFmt numFmtId=\"{164 + i}\" formatCode=\"{Xml(f)}\"/>");
+            b.Append("</numFmts>");
+        }
+        b.Append("""<fonts count="2"><font><sz val="11"/><name val="Arial"/></font><font><b/><sz val="11"/><name val="Arial"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFE3ECF4"/></patternFill></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>""");
+        b.Append($"<cellXfs count=\"{styles.Used.Count}\">");
+        foreach (var (format, align, bold) in styles.Used)
+        {
+            b.Append($"<xf numFmtId=\"{(format is null ? 0 : 164 + formats.IndexOf(format))}\" fontId=\"{(bold ? 1 : 0)}\" fillId=\"{(bold ? 2 : 0)}\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\"");
+            b.Append(align == Alignment.Auto ? "/>" : $" applyAlignment=\"1\"><alignment horizontal=\"{align.ToString().ToLowerInvariant()}\"/></xf>");
+        }
+        return b.Append("""</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>""").ToString();
+    }
+
+    /// <summary>תווי בקרה ותווים קטועים אסורים ב-XML והיו מפילים את כל הקובץ.</summary>
+    private static string Clean(string s)
+    {
+        var b = new StringBuilder(s.Length);
+        for (var i = 0; i < s.Length; i++)
+            if (XmlConvert.IsXmlChar(s[i])) b.Append(s[i]);
+            else if (i + 1 < s.Length && XmlConvert.IsXmlSurrogatePair(s[i + 1], s[i])) b.Append(s[i]).Append(s[++i]);
+        return b.ToString();
+    }
+
+    private static string Xml(string s) => System.Security.SecurityElement.Escape(Clean(s));
+
+    private static string SheetName(string? name)
+    {
+        var s = new string((name ?? "").Where(c => !"[]:*?/\\'".Contains(c) && !char.IsControl(c)).ToArray()).Trim();
+        return s.Length == 0 ? "דוח" : s.Length > 31 ? s[..31] : s;
+    }
+
+    private static void Part(ZipArchive zip, string path, string xml)
+    {
+        using var w = new StreamWriter(zip.CreateEntry(path).Open(), new UTF8Encoding(false));
+        w.Write("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""" + xml);
+    }
+}

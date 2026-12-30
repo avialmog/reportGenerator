@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>מחולל דוחות</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="bar">
+  <strong class="brand">מחולל דוחות</strong>
+  <input id="name" class="name" placeholder="שם הדוח" aria-label="שם הדוח" maxlength="100">
+  <span class="group"><button id="new">חדש</button><button id="open">פתיחה</button><button id="save">שמירה</button><button id="api">API</button></span>
+  <span class="group end"><button id="export" disabled>ייצוא…</button><button id="run" class="main">הרצה</button></span>
+</header>
+<div id="status" class="status" role="status" hidden><span class="spin" aria-hidden="true"></span><span id="statusText"></span><button id="cancel">ביטול</button></div>
+<div id="error" class="notice error" role="alert" hidden></div>
+<div class="layout">
+  <aside class="source">
+    <div class="tabs" role="tablist"><button id="srcTables" role="tab">טבלאות</button><button id="srcProcs" role="tab">פרוצדורות</button><button id="refresh" class="small" title="קריאה מחדש של מבנה המסד">רענון</button></div>
+    <input id="search" type="search" placeholder="חיפוש טבלה או שדה" aria-label="חיפוש">
+    <div id="tree"></div>
+  </aside>
+  <main>
+    <section class="card">
+      <div class="tabs" id="tabs" role="tablist"></div>
+      <div id="panel"></div>
+    </section>
+    <section class="card result">
+      <div id="stale" class="notice" hidden>הדוח השתנה מאז ההרצה האחרונה. <button id="rerun">הרצה מחדש</button></div>
+      <div id="messages"></div>
+      <div id="output"><p class="hint">בוחרים שדות מהרשימה שבצד ולוחצים על הרצה.</p></div>
+      <details id="sqlBox" hidden><summary>השאילתה שרצה</summary><pre id="sql" dir="ltr"></pre></details>
+    </section>
+  </main>
+</div>
+<dialog id="dialog"><form method="dialog"><h2 id="dlgTitle"></h2><div id="dlgBody"></div><p id="dlgError" class="notice error" role="alert" hidden></p><div class="actions"><button type="submit" id="dlgOk" class="main"></button><button type="button" id="dlgCancel">ביטול</button></div></form></dialog>
+<div id="print"></div>
+<script src="app.js"></script>
+</body>
+</html>

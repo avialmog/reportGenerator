@@ -1,0 +1,183 @@
+using System.Data.Common;
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Microsoft.AspNetCore.Diagnostics;
+using ReportGenerator.Core;
+using ReportGenerator.Web;
+
+var builder = WebApplication.CreateBuilder(args);
+builder.Configuration.AddJsonFile("appsettings.Local.json", optional: true); // הגדרות מקומיות, לא נכנס ל-git
+builder.Configuration.AddEnvironmentVariables().AddCommandLine(args);
+builder.Services.AddMemoryCache(o => o.SizeLimit = 500_000); // סך השורות השמורות
+builder.Services.AddSingleton<SqlServerDatabase>().AddSingleton<ReportStore>().AddSingleton<ReportRunner>();
+builder.Services.ConfigureHttpJsonOptions(o => Json.Configure(o.SerializerOptions));
+
+var app = builder.Build();
+
+app.UseExceptionHandler(new ExceptionHandlerOptions
+{
+    // טעות בהגדרת הדוח היא לא תקלה בשרת, ולכן לא נרשמת כשגיאה ביומן
+    SuppressDiagnosticsCallback = c => c.Exception is ReportException or StaleResultException or KeyNotFoundException or OperationCanceledException,
+    ExceptionHandler = async context =>
+{
+    var error = context.Features.Get<IExceptionHandlerFeature>()?.Error;
+    var (status, message) = error switch
+    {
+        ReportException => (400, error.Message),
+        StaleResultException => (409, error.Message),
+        KeyNotFoundException => (404, error.Message),
+        BadHttpRequestException or JsonException => (400, "הבקשה לא תקינה."),
+        DbException => (502, "שגיאה ממסד הנתונים: " + error.Message),
+        _ => (500, "אירעה שגיאה לא צפויה. הפרטים נרשמו ביומן."),
+    };
+    context.Response.StatusCode = status;
+    await context.Response.WriteAsJsonAsync(new { error = message });
+},
+});
+
+// הממשק עצמו אינו דורש סיסמה, ולכן הוא זמין רק מהמחשב שעליו הוא רץ. מבחוץ פתוח רק ה-API, עם מפתח.
+app.Use(async (context, next) =>
+{
+    var isApi = context.Request.Path.StartsWithSegments("/api/v1");
+    var ip = context.Connection.RemoteIpAddress;
+    var local = ip is not null && IPAddress.IsLoopback(ip) && context.Request.Host.Host is "localhost" or "127.0.0.1" or "[::1]";
+    if (isApi ? !HasApiKey(context) : !(local || app.Configuration.GetValue("Reports:AllowRemoteUi", false)))
+    {
+        context.Response.StatusCode = isApi ? 401 : 403;
+        await context.Response.WriteAsJsonAsync(new { error = isApi ? "חסר מפתח API תקין בכותרת X-Api-Key." : "הממשק זמין רק מהמחשב המקומי." });
+        return;
+    }
+    await next();
+});
+
+app.UseDefaultFiles();
+app.UseStaticFiles();
+
+// ---- הממשק ----
+app.MapGet("/api/schema", async (bool? refresh, SqlServerDatabase db, ReportRunner runner, CancellationToken ct) =>
+{
+    var s = await db.GetSchemaAsync(refresh ?? false, ct);
+    return new { s.Tables, s.ForeignKeys, s.Procedures, FieldFormat.DateFormats, runner.PreviewRows, runner.PrintRows, runner.ExportRows };
+});
+
+app.MapPost("/api/plan", async (ReportDefinition report, SqlServerDatabase db, CancellationToken ct) =>
+    JoinPlanner.Plan(await db.GetSchemaAsync(false, ct), report));
+
+app.MapPost("/api/run", async (RunRequest r, ReportRunner runner, CancellationToken ct) =>
+{
+    var limit = r.ForPrint ? runner.PrintRows : runner.PreviewRows;
+    return View(await runner.RunAsync(r.Report, r.Values, limit, r.RunId, r.CachedOnly, ct), limit);
+});
+
+app.MapPost("/api/export", async (ExportRequest r, ReportRunner runner, CancellationToken ct) =>
+{
+    var limit = r.PreviewOnly ? runner.PreviewRows : runner.ExportRows;
+    var run = await runner.RunAsync(r.Report, r.Values, limit, r.RunId, cachedOnly: r.Report.Procedure is not null, ct); // ייצוא לא מריץ פרוצדורה פעם שנייה
+    return ExportFile(run.Layout, r.Format, r.FileName ?? r.Report.Name, new ExportOptions(r.Headers, r.Totals, Separator(r.Separator), r.Report.Name));
+});
+
+app.MapGet("/api/reports", async (ReportStore store, CancellationToken ct) =>
+    (await store.ListAsync(ct)).Select(r => new { r.Id, r.Definition.Name, r.SavedAt }));
+app.MapGet("/api/reports/{id:guid}", (Guid id, ReportStore store, CancellationToken ct) => store.GetAsync(id, ct));
+app.MapPost("/api/reports", (ReportDefinition report, ReportStore store, CancellationToken ct) => store.SaveAsync(null, report, ct));
+app.MapPut("/api/reports/{id:guid}", (Guid id, ReportDefinition report, ReportStore store, CancellationToken ct) => store.SaveAsync(id, report, ct));
+app.MapDelete("/api/reports/{id:guid}", (Guid id, ReportStore store) => { store.Delete(id); return Results.NoContent(); });
+
+// ---- API חיצוני: הפעלת דוחות שמורים בלבד ----
+app.MapGet("/api/v1/reports", async (ReportStore store, CancellationToken ct) => (await store.ListAsync(ct)).Select(Describe));
+app.MapGet("/api/v1/reports/{id:guid}", async (Guid id, ReportStore store, CancellationToken ct) => Describe(await store.GetAsync(id, ct)));
+
+// ב-GET הפרמטרים מגיעים בכתובת. פרוצדורה יכולה לשנות נתונים, ולכן היא רצה רק ב-POST.
+app.MapGet("/api/v1/reports/{id:guid}/run", async (Guid id, string? format, HttpRequest request, ReportStore store, ReportRunner runner, CancellationToken ct) =>
+{
+    var saved = await store.GetAsync(id, ct);
+    if (saved.Definition.Procedure is not null) return Results.Json(new { error = "דוח שמריץ פרוצדורה מופעל רק ב-POST." }, statusCode: 405);
+    return await RunSaved(saved, format, request.Query.Where(q => q.Key != "format").ToDictionary(q => q.Key, q => (string?)q.Value.ToString()), runner, ct);
+});
+app.MapPost("/api/v1/reports/{id:guid}/run", async (Guid id, string? format, ApiRunRequest? body, ReportStore store, ReportRunner runner, CancellationToken ct) =>
+    await RunSaved(await store.GetAsync(id, ct), format, body?.Parameters, runner, ct));
+
+app.Run();
+
+static async Task<IResult> RunSaved(SavedReport saved, string? format, IReadOnlyDictionary<string, string?>? values, ReportRunner runner, CancellationToken ct)
+{
+    var known = (saved.Definition.Parameters ?? []).Select(p => p.Name).ToHashSet();
+    // פרמטר עם שגיאת כתיב היה מתעלם מהסינון ומחזיר יותר מדי נתונים
+    if (values?.Keys.FirstOrDefault(k => !known.Contains(k)) is { } unknown) throw new ReportException($"לדוח אין פרמטר בשם {unknown}.");
+    var kind = (format ?? "json").ToLowerInvariant();
+    if (kind is not ("json" or "csv" or "xlsx")) throw new ReportException("format יכול להיות json, csv או xlsx.");
+
+    var run = await runner.RunAsync(saved.Definition, values, runner.ExportRows, null, false, ct);
+    if (kind != "json") return ExportFile(run.Layout, kind, saved.Definition.Name, new ExportOptions(SheetName: saved.Definition.Name));
+    return Results.Ok(new
+    {
+        saved.Id, saved.Definition.Name, run.Layout.Truncated, run.Warnings, run.Outputs,
+        Columns = run.Layout.Columns.Select(c => new { c.Header, c.Kind }),
+        Rows = run.Layout.Rows.Select(r => new { r.Kind, r.Level, r.Text, r.Cells }),
+    });
+}
+
+static object Describe(SavedReport r) => new
+{
+    r.Id, r.Definition.Name, r.SavedAt, Method = r.Definition.Procedure is null ? "GET, POST" : "POST",
+    Parameters = (r.Definition.Parameters ?? []).Select(p => new { p.Name, p.Label, p.Kind, p.Default, p.Required }),
+};
+
+static object View(RunOutcome run, int limit)
+{
+    var rows = run.Layout.Rows;
+    return new
+    {
+        run.RunId, run.Sql, run.Warnings, run.Outputs, run.Layout.Truncated,
+        // בפרוצדורה כל התוצאה נשמרת, והתצוגה מקבלת רק את תחילתה
+        Shortened = rows.Count > limit * 2 ? rows.Count : 0,
+        SourceColumns = run.SourceColumns.Select(c => new { c.Header, c.Kind }),
+        Columns = run.Layout.Columns.Select(c => new { c.Header, c.Kind, c.Format.Align, c.Format.Width }),
+        Rows = rows.Take(limit * 2).Select(r => new { r.Kind, r.Level, r.Text, r.PageBreakAfter, Cells = r.Cells.Select((c, i) => ValueFormatter.Format(c, run.Layout.Columns[i])) }),
+    };
+}
+
+static char Separator(string? s) => s switch { null or "," => ',', ";" => ';', "tab" => '\t', _ => throw new ReportException("המפריד לא מוכר.") };
+
+static IResult ExportFile(ReportLayout layout, string format, string? name, ExportOptions options)
+{
+    var clean = new string((name ?? "").Where(c => !Path.GetInvalidFileNameChars().Contains(c) && !"\\/:*?\"<>|".Contains(c) && !char.IsControl(c)).ToArray()).Trim(' ', '.');
+    if (clean.Length == 0) clean = "דוח";
+    var stream = new MemoryStream();
+    switch (format.ToLowerInvariant())
+    {
+        case "csv": CsvExporter.Write(stream, layout, options); break;
+        case "xlsx": XlsxExporter.Write(stream, layout, options); break;
+        default: throw new ReportException("סוג הקובץ לא מוכר.");
+    }
+    stream.Position = 0;
+    return format.Equals("csv", StringComparison.OrdinalIgnoreCase)
+        ? Results.File(stream, "text/csv; charset=utf-8", clean + ".csv")
+        : Results.File(stream, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", clean + ".xlsx");
+}
+
+bool HasApiKey(HttpContext context)
+{
+    var given = SHA256.HashData(Encoding.UTF8.GetBytes(context.Request.Headers["X-Api-Key"].ToString()));
+    return app.Configuration.GetSection("Api:Keys").GetChildren()
+        .Any(k => k.Value is { Length: >= 16 } v && CryptographicOperations.FixedTimeEquals(given, SHA256.HashData(Encoding.UTF8.GetBytes(v))));
+}
+
+public sealed record RunRequest(ReportDefinition Report, Dictionary<string, string?>? Values = null, string? RunId = null, bool CachedOnly = false, bool ForPrint = false);
+public sealed record ExportRequest(ReportDefinition Report, string Format, Dictionary<string, string?>? Values = null, string? RunId = null,
+    string? FileName = null, bool Headers = true, bool Totals = true, bool PreviewOnly = false, string? Separator = null);
+public sealed record ApiRunRequest(Dictionary<string, string?>? Parameters = null);
+
+public static class Json
+{
+    public static readonly JsonSerializerOptions Options = Configure(new JsonSerializerOptions(JsonSerializerDefaults.Web) { WriteIndented = true });
+    public static JsonSerializerOptions Configure(JsonSerializerOptions o)
+    {
+        o.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.CamelCase));
+        o.Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping; // עברית קריאה; התשובות הן JSON ולא HTML
+        return o;
+    }
+}

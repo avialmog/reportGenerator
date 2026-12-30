@@ -1,0 +1,37 @@
+name: Build and test
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      SA_PASSWORD: Ci-only-Passw0rd # שרת זמני שנמחק בסוף הבדיקה
+    services:
+      sql:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: Y
+          MSSQL_SA_PASSWORD: Ci-only-Passw0rd
+        ports: [ "1433:1433" ]
+    steps:
+    - uses: actions/checkout@v5
+    - uses: actions/setup-dotnet@v5
+      with:
+        dotnet-version: 10.0.x
+    - run: dotnet build -c Release
+    - name: Wait for SQL Server
+      run: |
+        for i in $(seq 60); do
+          docker logs "${{ job.services.sql.id }}" 2>&1 | grep -q "Recovery is complete" && exit 0
+          sleep 2
+        done
+        echo "SQL Server did not start"; exit 1
+    - run: dotnet run -c Release --no-build --project tests/ReportGenerator.Tests
+      env:
+        REPORT_TEST_CONNECTION: Server=localhost,1433;User Id=sa;Password=${{ env.SA_PASSWORD }};TrustServerCertificate=True
+        REPORT_TEST_SCRIPT: ${{ github.workspace }}/samples/demo.sql
