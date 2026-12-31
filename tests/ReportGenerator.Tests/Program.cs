@@ -631,6 +631,96 @@ await Sync("המדריך למשתמש תואם לממשק", () =>
     Equal("", string.Join(", ", Regex.Matches(help, @"\[\[(\w+)\|").Select(m => m.Groups[1].Value).Distinct().Except(ids)));
 });
 
+// ---- קבצים כטבלאות ----
+byte[] Utf(string t) => System.Text.Encoding.UTF8.GetBytes(t);
+string Shape(FileGrid g) => string.Join("|", g.Names) + " / " + string.Join(" / ", g.Rows.Select(x => string.Join("|", x.Select(v => v ?? "-"))));
+byte[] Xlsx(params (string Path, string Xml)[] parts) { var m = new MemoryStream(); using (var z = new System.IO.Compression.ZipArchive(m, System.IO.Compression.ZipArchiveMode.Create, true)) foreach (var (path, xml) in parts) { using var w = new StreamWriter(z.CreateEntry(path).Open()); w.Write(xml); } return m.ToArray(); }
+await Sync("קריאת קובץ טקסט", () =>
+{
+    Equal("שם|סכום / כהן, דנה|1,250.50 / לוי \"יוסי\"|-", Shape(FileReader.Read(Utf("שם,סכום\r\n\"כהן, דנה\",\"1,250.50\"\r\n\"לוי \"\"יוסי\"\"\",\r\n\r\n"), "a.csv")));
+    System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
+    Equal("עיר|קוד / חיפה|01", Shape(FileReader.Read(System.Text.Encoding.GetEncoding(1255).GetBytes("עיר;קוד\nחיפה;01"), "a.txt")));
+    var g = FileReader.Read(Utf("דוח שכר\n\nא\tב\tא\n1\t2\t3"), "a.tsv"); Equal("א|ב|א (2) / 1|2|3", Shape(g)); Equal(3, g.Header!.Value);
+    Equal("עמודה 1|עמודה 2 / 1|2 / 3|4", Shape(FileReader.Read(Utf("1,2\n3,4"), "a.csv", header: 0)));
+    Equal("גובה|הערה / 12\"|x / 13|y", Shape(FileReader.Read(Utf("גובה,הערה\n12\",x\n13,y"), "a.csv")));
+    Throws("לא נתמך", () => FileReader.Read([1, 0, 2, 0], "a.bin")); Throws("ריק", () => FileReader.Read([], "a.csv")); Throws("xls", () => FileReader.Read([0xD0, 0xCF, 0x11, 0xE0, 1], "a.xls"));
+});
+await Sync("קריאת XML ו-JSON", () =>
+{
+    var xml = Utf("<?xml version='1.0'?><orders><order id='7'><customer><name>אורן</name></customer><line><item>א</item><qty>2</qty></line><line><item>ב</item><qty>3</qty></line></order><order id='8'><customer><name>גל</name></customer><line><item>ג</item><qty>1</qty></line></order></orders>");
+    var g = FileReader.Read(xml, "a.xml"); Equal("order,order.line", string.Join(",", g.Parts)); Equal("id|customer.name / 7|אורן / 8|גל", Shape(g));
+    Equal("order.id|order.customer.name|item|qty / 7|אורן|א|2 / 7|אורן|ב|3 / 8|גל|ג|1", Shape(FileReader.Read(xml, "a.xml", "order.line")));
+    Throws("לא תקין", () => FileReader.Read(Utf("<a><b></a>"), "a.xml")); Throws("לא תקין", () => FileReader.Read(Utf("<!DOCTYPE a [<!ENTITY x 'y'>]><a>&x;</a>"), "a.xml"));
+    Equal("id|n.a|tags|ok / 1|2.5|x, y|true / 2|-|-|-", Shape(FileReader.Read(Utf("[{\"id\":1,\"n\":{\"a\":2.5},\"tags\":[\"x\",\"y\"],\"ok\":true},{\"id\":2}]"), "a.json")));
+    Equal("a / 1 / 2", Shape(FileReader.Read(Utf("{\"total\":2,\"data\":{\"rows\":[{\"a\":1},{\"a\":2}]}}"), "a.json"))); Equal("a / 1 / 2", Shape(FileReader.Read(Utf("{\"a\":1}\n{\"a\":2}\n"), "a.json"))); Equal("x|y / 1|2", Shape(FileReader.Read(Utf("[[\"x\",\"y\"],[1,2]]"), "a.json")));
+    Throws("לא תקין", () => FileReader.Read(Utf("{\"a\":"), "a.json"));
+});
+await Sync("קריאת Excel", () =>
+{
+    const string main = "xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main'", rel = "xmlns:r='http://schemas.openxmlformats.org/officeDocument/2006/relationships'";
+    var book = Xlsx(("xl/workbook.xml", $"<workbook {main} {rel}><sheets><sheet name='ראשון' sheetId='1' r:id='r1'/><sheet name='שני' sheetId='2' r:id='r2'/><sheet name='סודי' state='hidden' sheetId='3' r:id='r2'/></sheets></workbook>"),
+        ("xl/_rels/workbook.xml.rels", "<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'><Relationship Id='r1' Target='worksheets/sheet1.xml'/><Relationship Id='r2' Target='/xl/worksheets/sheet2.xml'/></Relationships>"),
+        ("xl/sharedStrings.xml", $"<sst {main}><si><t>שם</t></si><si><r><t>דנה</t></r><r><t> לוי</t></r></si></sst>"),
+        ("xl/styles.xml", $"<styleSheet {main}><numFmts><numFmt numFmtId='164' formatCode='dd/mm/yyyy'/><numFmt numFmtId='165' formatCode='[h]:mm'/><numFmt numFmtId='166' formatCode='#,##0.00 &quot;ds&quot;'/></numFmts><cellStyleXfs><xf numFmtId='14'/></cellStyleXfs><cellXfs><xf numFmtId='0'/><xf numFmtId='164'/><xf numFmtId='165'/><xf numFmtId='166'/></cellXfs></styleSheet>"),
+        ("xl/worksheets/sheet1.xml", $"<worksheet {main}><sheetData><row r='2'><c r='A2' t='s'><v>0</v></c><c r='B2' t='inlineStr'><is><t>תאריך</t></is></c><c r='C2' t='str'><v>שעות</v></c><c r='E2' t='str'><v>סכום</v></c></row><row r='3'><c r='A3' t='s'><v>1</v></c><c r='B3' s='1'><v>46387</v></c><c r='C3' s='2'><v>1.0625</v></c><c r='D3' t='e'><v>#N/A</v></c><c r='E3' s='3'><v>0.30000000000000004</v></c></row></sheetData></worksheet>"),
+        ("xl/worksheets/sheet2.xml", $"<worksheet {main}><sheetData><row><c t='b'><v>1</v></c></row></sheetData></worksheet>"));
+    var g = FileReader.Read(book, "a.xlsx"); Equal("שם|תאריך|שעות|עמודה 4|סכום / דנה לוי|2026-12-31|25:30|-|0.3", Shape(g)); Equal("ראשון,שני", string.Join(",", g.Parts)); Equal(2, g.Header!.Value);
+    Equal("עמודה 1 / true", Shape(FileReader.Read(book, "a.xlsx", "שני", 0))); Throws("לא נמצא", () => FileReader.Read(book, "a.xlsx", "סודי"));
+});
+await Sync("סוגי העמודות של קובץ", () =>
+{
+    string Kinds(params string?[] v) => FileTypes.Guess(v).ToString();
+    Equal("Integer,Text,Decimal,Decimal,Date,Date,Boolean,Text,Text,Text", string.Join(",", Kinds("1", null, "-20"), Kinds("012", "5"), Kinds("1", "2.5"), Kinds("1,234", "1,234,567.8"), Kinds("31/12/2026", "1.2.26"), Kinds("2026-12-31T10:00:00+02:00", "2026-01-01"), Kinds("true", "FALSE"), Kinds(null, null), Kinds("1", "x"), Kinds("12/31/2026")));
+    var grid = FileReader.Read(Utf("קוד,סכום,יום,הערה\n1,\"1,000.25\",31/12/2026,א\nx,2,1/2/2026 08:30,ב"), "a.csv");
+    var (columns, text, bad) = FileTypes.Convert(grid, [FieldKind.Integer, FieldKind.Decimal, FieldKind.Date, null]);
+    Equal("[[1,1000.25,\"2026-12-31\"],[null,2,\"2026-02-01T08:30:00\"]]", text); Equal(1, bad); Equal("bigint,decimal(28, 2),datetime2(0)", string.Join(",", columns.Select(c => c.Declared)));
+});
+FileRows Loaded(string text, string name = "a.csv") { var g = FileReader.Read(Utf(text), name); var (c, j, _) = FileTypes.Convert(g, g.Names.Select((_, i) => (FieldKind?)FileTypes.Guess(g.Rows.Select(r => r[i]))).ToList()); return new FileRows("0a1b", c, () => j); }
+Table AsTable(string name, FileRows f) => new(FileRows.Schema, name, false, f.Columns.Select(c => new Column(c.Name, c.SqlType, c.Kind, false)).ToList()) { File = f };
+await Sync("קובץ בתוך שאילתה", () =>
+{
+    var withFile = schema.WithFiles([AsTable("יעדים 26", Loaded("לקוח,יעד\n1,100\n2,50"))], new Dictionary<string, NumberDate>(), [new("קובץ.יעדים 26", "dbo.Customers", [new("לקוח", "CustomerId")])]);
+    ReportDefinition r = new(null, [F("Customers", "Name"), new("קובץ.יעדים 26", "יעד")], Filters: [new("קובץ.יעדים 26", "יעד", FilterOperator.Greater, "60")]); var plan = JoinPlanner.Plan(withFile, r);
+    var q = SqlBuilder.Build(withFile, r, plan, 10); Contains("(SELECT * FROM OPENJSON(@file_0a1b) WITH ([לקוח] bigint '$[0]', [יעד] bigint '$[1]') AS f0)", q.Sql); Equal("[[1,100],[2,50]]", (string)q.Parameters["@file_0a1b"]);
+    var (editable, _) = SqlBuilder.BuildEditable(withFile, r, plan); Contains("[קובץ].[יעדים 26] AS t", editable);
+    var (sql, files) = FileTypes.Expand(withFile, editable); Equal(1, files.Count); Contains("AS f0) AS t", sql);
+    Contains("AS f0) AS [יעדים 26] WHERE", FileTypes.Expand(withFile, "SELECT * FROM קובץ.[יעדים 26] WHERE 1 = 1").Sql); Equal("SELECT * FROM [קובץ].[אחר]", FileTypes.Expand(withFile, "SELECT * FROM [קובץ].[אחר]").Sql);
+});
+await Test("שמירה, החלפה והרשאות של קבצים", async () =>
+{
+    var folder = Directory.CreateTempSubdirectory().FullName;
+    try
+    {
+        var settings = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Files:Folder"] = folder }).Build(); var store = new FileStore(settings, new FakeEnvironment());
+        UserAccess dana = new("דנה", false, null), yossi = new("יוסי", false, null);
+        var (t, _) = store.Save(Utf("קוד,סכום\n007,5"), "שכר.csv", null, null, null, null, false, null, dana); Equal("שכר", t.Name);
+        Equal(1, store.Tables(dana).Count); Equal(0, store.Tables(yossi).Count); Equal(1, store.Tables(UserAccess.Full).Count);
+        Throws("רק מי שטען", () => store.Delete(t.Id, yossi)); Throws("כבר קיימת", () => store.Save(Utf("a\n1"), "שכר.csv", null, null, null, null, false, null, yossi));
+        var (next, _) = store.Save(Utf("קוד,סכום\n8,6\n9,7"), "חדש.csv", null, null, null, null, true, t.Id, dana); Equal("שכר", next.Name); Equal(FieldKind.Text, next.Columns[0].Kind); Equal(true, next.Version != t.Version);
+        Equal("[[\"8\",6],[\"9\",7]]", store.Tables(yossi)[0].File!.Json()); Equal(2, Directory.GetFiles(folder).Length); Equal(1, new FileStore(settings, new FakeEnvironment()).List(yossi).Count);
+        store.Delete(t.Id, dana); Equal(0, Directory.GetFiles(folder).Length);
+    }
+    finally { Directory.Delete(folder, true); }
+    await Task.CompletedTask;
+});
+
+// ---- תנאים מקוננים ----
+ReportFilter Cond(string column, FilterOperator op, string? value = null, int group = 0, string? parameter = null) => new("dbo.Orders", column, op, value, parameter, Group: group);
+await Sync("תנאים מקוננים", () =>
+{
+    ReportDefinition r = new(null, [F("Orders", "OrderId")], Filters: [Cond("OrderId", FilterOperator.Greater, "1"), Cond("OrderId", FilterOperator.Equal, "2", 1), Cond("CustomerId", FilterOperator.Equal, "3", 2), Cond("OrderId", FilterOperator.Less, "9", 2)], FilterGroups: [new(1, 0, GroupMode.Any), new(2, 1)]);
+    Contains("WHERE t0.[OrderId] > @p0\n  AND (t0.[OrderId] = @p1 OR (t0.[CustomerId] = @p2 AND t0.[OrderId] < @p3))", Build(r).Sql);
+    Contains("WHERE (t0.[OrderId] > @p0 OR (t0", Build(r with { FilterGroups = [new(0, 0, GroupMode.Any), .. r.FilterGroups!] }).Sql);
+    Contains("(CASE WHEN (t0.[CustomerId] = @p2 OR t0.[OrderId] < @p3) THEN 0 ELSE 1 END = 1)", Build(r with { FilterGroups = [new(1, 0, GroupMode.Any), new(2, 1, GroupMode.None)] }).Sql);
+    foreach (var broken in new FilterGroup[][] { [new(1)], [new(1, 2), new(2, 1)], [new(1), new(1), new(2)], [new(1, 7), new(2)] }) Throws("לא תקינות", () => Build(r with { FilterGroups = broken }));
+    // פרמטר ריק מוציא את התנאי מתוך ה"או", ולא הופך את כולו לאמת
+    ReportDefinition p = new(null, [F("Orders", "OrderId")], Filters: [Cond("OrderId", FilterOperator.Equal, null, 1, "a"), Cond("CustomerId", FilterOperator.Equal, "3", 1)], Parameters: [new("a", null, FieldKind.Integer)], FilterGroups: [new(1, 0, GroupMode.Any)]);
+    Contains("WHERE t0.[CustomerId] = @p0", Build(ParameterResolver.ApplyToFilters(p, ParameterResolver.Resolve(p, null))).Sql);
+    Contains("WHERE ((@a IS NOT NULL AND t0.[OrderId] = @a) OR t0.[CustomerId] = 3)", SqlBuilder.BuildEditable(schema, p, JoinPlanner.Plan(schema, p)).Sql);
+    var both = p with { Filters = [p.Filters![0], Cond("CustomerId", FilterOperator.Equal, null, 1, "b")], Parameters = [.. p.Parameters!, new("b", null, FieldKind.Integer)] };
+    Contains("WHERE ((@a IS NULL AND @b IS NULL) OR ((@a IS NOT NULL AND", SqlBuilder.BuildEditable(schema, both, JoinPlanner.Plan(schema, both)).Sql);
+});
+
 // ---- שדות שמסכמים טבלה אחרת ----
 ReportField Summed(string name, CalcTable c) => new("", name, Calc: c);
 CalcTable lines = new("dbo.OrderLines", CalcFunction.Sum, [new("LineTotal")], [new("OrderId", "dbo.Orders", "OrderId")]);
@@ -876,8 +966,54 @@ if (Environment.GetEnvironmentVariable("REPORT_TEST_CONNECTION") is { Length: > 
             Equal("", string.Join(";", results[id].Warnings));
         }
         string Of(string id, int column) => string.Join(",", results[id].Raw.Rows.Select(r => r[column] is null ? "-" : r[column] is string t ? t : Convert.ToDecimal(r[column]).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)));
-        Equal("orders 4;customer-sales 4;groups 6;parameters 3;paid 4;months 4;previous 5;script 4;sql 3;procedure 4;combine 7", string.Join(";", results.Select(r => $"{r.Key} {r.Value.Raw.Rows.Count}")));
+        Equal("orders 4;customer-sales 4;groups 6;parameters 3;nested 3;paid 4;months 4;previous 5;script 4;sql 3;procedure 4;combine 7", string.Join(";", results.Select(r => $"{r.Key} {r.Value.Raw.Rows.Count}")));
         Equal("7234,2489,1282,-", Of("customer-sales", 3)); Equal("4264,2970,2489,1282", Of("paid", 2)); Equal("4264,-,2489,-", Of("paid", 3)); Equal("2970,1282,0,0", Of("script", 4)); Equal(2, results["script"].Raw.Styles!.Count);
+    });
+    await Test("קובץ ותנאים מקוננים על SQL Server", async () =>
+    {
+        var folder = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var settings = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Files:Folder"] = folder, ["ConnectionStrings:Default"] = connection + ";Initial Catalog=ReportDemo" }).Build();
+            var store = new FileStore(settings, new FakeEnvironment()); var db = new SqlServerDatabase(settings, null, store);
+            var runner = new ReportRunner(db, settings, new Microsoft.Extensions.Caching.Memory.MemoryCache(new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions { SizeLimit = 100000 }), engine);
+            var (t, _) = store.Save(Utf("לקוח,עיר,יעד,יום,פעיל\n1,חיפה,5000.5,31/12/2026,true\n2,תל אביב,100,1/1/2026,false\n9,,,,"), "יעדים.csv", null, null, null, null, true, null, UserAccess.Full);
+            string Rows(RunOutcome o) => string.Join(" / ", o.Raw.Rows.Select(x => string.Join("|", x.Select(v => v switch { null => "-", DateTime d => d.ToString("yyyy-MM-dd"), _ => Convert.ToString(v, System.Globalization.CultureInfo.InvariantCulture) }))));
+            Task<RunOutcome> Run(ReportDefinition r, string? id = null) => runner.RunAsync(UserAccess.Full, r, null, 100, id, false, default);
+            const string file = "קובץ.יעדים"; ReportDefinition all = new(null, [new(file, "לקוח"), new(file, "עיר"), new(file, "יעד"), new(file, "יום"), new(file, "פעיל")], Sorts: [new(0)]);
+            var first = await Run(all); Equal("1|חיפה|5000.5|2026-12-31|True / 2|תל אביב|100.0|2026-01-01|False / 9|-|-|-|-", Rows(first));
+            // קישור למסד, סיכום, וספירה
+            ReportDefinition joined = new(null, [F("Customers", "Name"), new(file, "יעד", Aggregate: Aggregate.Sum)], Links: [new("dbo.Customers", file, Columns: [new("CustomerId", "לקוח")], Type: JoinType.Inner)], Sorts: [new(0)]);
+            Equal("אורן ובניו|5000.5 / גלים שיווק|100.0", Rows(await Run(joined))); Equal(2L, (await runner.CountAsync(UserAccess.Full, joined, null, default)).Rows);
+            // סינון לפי טקסט ותאריך, וסיכום של הקובץ כשדה
+            Equal("1", Rows(await Run(new(null, [new(file, "לקוח")], Filters: [new(file, "עיר", FilterOperator.Equal, "חיפה"), new(file, "יום", FilterOperator.Greater, "2026-06-01")]))));
+            Equal("אורן ובניו|5000.5 / גלים שיווק|100.0 / לקוח בלי הזמנות|- / נגב טכנולוגיות|-", Rows(await Run(new(null, [F("Customers", "Name"), Summed("יעד", new(file, CalcFunction.Sum, [new("יעד")], [new("לקוח", "dbo.Customers", "CustomerId")]))], Sorts: [new(0)]))));
+            // שאילתה ערוכה, ושילוב של שתי שאילתות על אותו קובץ
+            ReportDefinition free = new(null, [], Sql: "SELECT c.Name, x.[יעד] FROM dbo.Customers AS c JOIN [קובץ].[יעדים] AS x ON x.[לקוח] = c.CustomerId WHERE x.[יעד] > 1000");
+            Equal("אורן ובניו|5000.5", Rows(await Run(free))); await runner.CheckAsync(UserAccess.Full, free, default);
+            Equal(4, (await Run(new(null, [], Combine: new(CombineMode.UnionAll, [new("א", new(null, [new(file, "לקוח")])), new("ב", new(null, [], Sql: "SELECT [לקוח] FROM קובץ.יעדים WHERE [לקוח] = 1"))])))).Raw.Rows.Count);
+            // אחרי החלפה התוצאה הקודמת לא בשימוש
+            store.Save(Utf("לקוח,עיר,יעד,יום,פעיל\n3,אילת,7,1/1/2026,true"), "b.csv", null, null, null, null, true, t.Id, UserAccess.Full); Equal("3|אילת|7|2026-01-01|True", Rows(await Run(all, first.RunId)));
+        }
+        finally { Directory.Delete(folder, true); }
+        // השאילתה הרגילה והשאילתה לעריכה מחזירות אותן שורות, לכל צירוף של פרמטרים ריקים
+        var plain = new ReportRunner(database, config, new Microsoft.Extensions.Caching.Memory.MemoryCache(new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions { SizeLimit = 100000 }), engine);
+        (int Id, int Customer, int? By)[] known = [(101, 1, 2), (102, 1, 3), (103, 2, null), (104, 3, 1)];
+        foreach (var top in Enum.GetValues<GroupMode>()) foreach (var one in Enum.GetValues<GroupMode>()) foreach (var two in Enum.GetValues<GroupMode>())
+        {
+            ReportDefinition r = new(null, [F("Orders", "OrderId")], Sorts: [new(0)], Filters: [Cond("CustomerId", FilterOperator.Equal, null, 0, "a"), Cond("OrderId", FilterOperator.LessOrEqual, null, 1, "b"), Cond("ApprovedBy", FilterOperator.Equal, null, 2, "c"), Cond("OrderId", FilterOperator.Equal, "104", 2)],
+                Parameters: [new("a", null, FieldKind.Integer), new("b", null, FieldKind.Integer), new("c", null, FieldKind.Integer)], FilterGroups: [new(0, 0, top), new(1, 0, one), new(2, 1, two)]);
+            var sql = SqlBuilder.BuildEditable(real, r, JoinPlanner.Plan(real, r)).Sql;
+            for (var bits = 0; bits < 8; bits++)
+            {
+                var given = new Dictionary<string, string?> { ["a"] = (bits & 1) > 0 ? "1" : null, ["b"] = (bits & 2) > 0 ? "102" : null, ["c"] = (bits & 4) > 0 ? "2" : null };
+                async Task<string> Ids(ReportDefinition d) => string.Join(",", (await plain.RunAsync(UserAccess.Full, d, given, 100, null, false, default)).Raw.Rows.Select(x => x[0]));
+                // חישוב עצמאי, ישירות על הנתונים
+                bool? Of(GroupMode m, params bool?[] v) { var x = v.OfType<bool>().ToList(); return x.Count == 0 ? null : m == GroupMode.All ? x.All(b => b) : m == GroupMode.Any ? x.Any(b => b) : !x.Any(b => b); }
+                var expected = string.Join(",", known.Where(o => Of(top, (bits & 1) > 0 ? o.Customer == 1 : null, Of(one, (bits & 2) > 0 ? o.Id <= 102 : null, Of(two, (bits & 4) > 0 ? o.By == 2 : null, o.Id == 104))) ?? true).Select(o => o.Id));
+                Equal($"{top}{one}{two}{bits}: {expected}", $"{top}{one}{two}{bits}: {await Ids(r)}"); Equal($"{sql}: {expected}", $"{sql}: {await Ids(new(null, [], Sql: sql, Parameters: r.Parameters))}");
+            }
+        }
     });
     await Test("סיכום של טבלה אחרת על SQL Server", async () =>
     {

@@ -11,6 +11,8 @@ public sealed record Table(string Schema, string Name, bool IsView, IReadOnlyLis
     public string Id => $"{Schema}.{Name}";
     /// <summary>תנאי על השורות שהמשתמש רואה, לפי הרשאות הרוחב. הוא נכנס לכל שאילתה שהטבלה מופיעה בה.</summary>
     [System.Text.Json.Serialization.JsonIgnore] public string? RowFilter { get; init; }
+    /// <summary>טבלה שהגיעה מקובץ שנטען, ולא מהמסד.</summary>
+    [System.Text.Json.Serialization.JsonIgnore] public FileRows? File { get; init; }
 }
 
 public sealed record ColumnPair(string Left, string Right);
@@ -43,6 +45,15 @@ public sealed class DatabaseSchema(IReadOnlyList<Table> tables, IReadOnlyList<Fo
     /// <summary>המבנה עם הרשאות הרוחב. זה תמיד השלב האחרון, כי עותק נוסף של המבנה היה מאבד את הערכים.</summary>
     public DatabaseSchema WithRows(RowFilters filters, string values) =>
         new(Tables.Select(t => filters.Conditions.TryGetValue(t.Id, out var condition) ? t with { RowFilter = condition } : t).ToList(), ForeignKeys, Procedures) { RowValues = values };
+
+    /// <summary>מוסיף קבצים שנטענו, עם הקישורים והתאריכים שהוגדרו להם. נקרא לפני WithRows.</summary>
+    public DatabaseSchema WithFiles(IReadOnlyList<Table> files, IReadOnlyDictionary<string, NumberDate> dates, IReadOnlyList<SavedLink> links)
+    {
+        files = files.Where(f => !_byId.ContainsKey(f.Id)).ToList();
+        if (files.Count == 0) return this;
+        var ids = files.Select(f => f.Id).ToHashSet();
+        return new DatabaseSchema([.. Tables, .. new DatabaseSchema(files, []).WithDates(dates).Tables], ForeignKeys, Procedures).WithLinks(links.Where(l => ids.Contains(l.Left) || ids.Contains(l.Right)).ToList());
+    }
 
     /// <summary>מסמן שדות מספר וטקסט שמייצגים תאריך. המפתח הוא שם שדה, או "סכמה.טבלה.שדה" שגובר עליו.</summary>
     public DatabaseSchema WithDates(IReadOnlyDictionary<string, NumberDate> dates)

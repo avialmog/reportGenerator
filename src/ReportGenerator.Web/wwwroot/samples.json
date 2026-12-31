@@ -274,6 +274,82 @@
   }
  },
  {
+  "id": "nested",
+  "about": "תנאים מקוננים: העיר היא חיפה, או (העיר היא תל אביב וגם ההזמנה מנובמבר ואילך).",
+  "uses": [
+   "dbo.Orders",
+   "dbo.Customers"
+  ],
+  "needs": null,
+  "report": {
+   "name": "הזמנות לפי תנאים מקוננים",
+   "fields": [
+    {
+     "table": "dbo.Orders",
+     "column": "OrderId",
+     "header": "מספר הזמנה"
+    },
+    {
+     "table": "dbo.Customers",
+     "column": "Name",
+     "header": "לקוח"
+    },
+    {
+     "table": "dbo.Customers",
+     "column": "City",
+     "header": "עיר"
+    },
+    {
+     "table": "dbo.Orders",
+     "column": "OrderDate",
+     "header": "תאריך",
+     "format": {
+      "dateFormat": "dd/MM/yyyy"
+     }
+    }
+   ],
+   "sorts": [
+    {
+     "field": 0,
+     "descending": false
+    }
+   ],
+   "filters": [
+    {
+     "table": "dbo.Customers",
+     "column": "City",
+     "operator": "equal",
+     "value": "חיפה"
+    },
+    {
+     "table": "dbo.Customers",
+     "column": "City",
+     "operator": "equal",
+     "value": "תל אביב",
+     "group": 1
+    },
+    {
+     "table": "dbo.Orders",
+     "column": "OrderDate",
+     "operator": "greaterOrEqual",
+     "value": "2026-11-01",
+     "group": 1
+    }
+   ],
+   "filterGroups": [
+    {
+     "id": 0,
+     "mode": "any"
+    },
+    {
+     "id": 1,
+     "parent": 0,
+     "mode": "all"
+    }
+   ]
+  }
+ },
+ {
   "id": "paid",
   "about": "סיכום מטבלה אחרת: לכל הזמנה, סך השורות וסך התשלומים שלה, בלי להכפיל שורות.",
   "uses": [

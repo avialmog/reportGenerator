@@ -48,17 +48,17 @@ public static class SqlBuilder
 
         var sql = new StringBuilder("SELECT TOP (@limit)\n    ");
         sql.AppendJoin(",\n    ", expressions.Select((e, i) => $"{e} AS [c{i}]"));
-        sql.Append($"\nFROM {TableName(schema, plan.Root)} AS t0");
+        sql.Append($"\nFROM {TableName(schema, plan.Root, editable is null ? parameters : null)} AS t0");
         foreach (var s in plan.Steps)
         {
-            if (s.Type == JoinType.Cross) { sql.Append($"\nCROSS JOIN {TableName(schema, s.Right)} AS {alias[s.Right]}"); continue; }
-            sql.Append($"\n{(s.Type == JoinType.Inner ? "INNER" : "LEFT")} JOIN {TableName(schema, s.Right)} AS {alias[s.Right]} ON ");
+            if (s.Type == JoinType.Cross) { sql.Append($"\nCROSS JOIN {TableName(schema, s.Right, editable is null ? parameters : null)} AS {alias[s.Right]}"); continue; }
+            sql.Append($"\n{(s.Type == JoinType.Inner ? "INNER" : "LEFT")} JOIN {TableName(schema, s.Right, editable is null ? parameters : null)} AS {alias[s.Right]} ON ");
             sql.AppendJoin(" AND ", s.Columns.Select(p => $"{Ref(s.Left, p.Left)} = {Ref(s.Right, p.Right)}"));
         }
 
         applies = calcs.Lines.Count; foreach (var line in calcs.Lines) sql.Append('\n').Append(line);
 
-        var where = (report.Filters ?? []).Select(f => Condition(f, schema.GetColumn(f.Table, f.Column), Ref(f.Table, f.Column), parameters)).ToList();
+        var where = FilterTree.Build(report, f => Condition(f, schema.GetColumn(f.Table, f.Column), Ref(f.Table, f.Column), parameters));
         if (where.Count > 0) sql.Append("\nWHERE ").AppendJoin("\n  AND ", where);
 
         if (report.Fields.Any(f => f.Script is null && (f.Aggregate != Aggregate.None || Compiled(f)?.IsAggregate == true)))
@@ -113,7 +113,7 @@ public static class SqlBuilder
 
         var alias = new Dictionary<string, string> { [plan.Root] = "t0" };
         foreach (var s in plan.Steps) alias[s.Right] = "t" + alias.Count;
-        var where = (report.Filters ?? []).Select(f => EditableCondition(f, schema.GetColumn(f.Table, f.Column), $"{alias[f.Table]}.{Quote(f.Column)}", report.Parameters?.FirstOrDefault(p => p.Name == f.Parameter))).ToList();
+        var where = FilterTree.Build(report, f => EditableCondition(f, schema.GetColumn(f.Table, f.Column), $"{alias[f.Table]}.{Quote(f.Column)}", report.Parameters?.FirstOrDefault(p => p.Name == f.Parameter)));
         if (where.Count > 0) lines.Insert(1 + names.Count + 1 + plan.Steps.Count + applies, "WHERE " + string.Join("\n  AND ", where));
         return (string.Join("\n", lines), names);
     }
@@ -236,9 +236,11 @@ public static class SqlBuilder
 
     public static string Quote(string name) => "[" + name.Replace("]", "]]") + "]";
 
-    internal static string TableName(DatabaseSchema schema, string id)
+    /// <param name="parameters">לכאן נכנסות השורות של קובץ שנטען. null: השאילתה מיועדת לעריכה, והקובץ מופיע בה בשמו.</param>
+    internal static string TableName(DatabaseSchema schema, string id, Dictionary<string, object>? parameters)
     {
         var t = schema.GetTable(id);
+        if (t.File is { } file && parameters is not null) { parameters[file.Parameter] = file.Json(); return file.Source; }
         var name = $"{Quote(t.Schema)}.{Quote(t.Name)}";
         // הסינון נמצא בתוך מקור הטבלה, ולכן שורה אסורה לא משפיעה גם על צירופים ועל סיכומים
         return t.RowFilter is null ? name : $"(SELECT r0.* FROM {name} AS r0 WHERE {t.RowFilter})";

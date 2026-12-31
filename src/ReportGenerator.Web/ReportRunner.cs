@@ -79,12 +79,14 @@ public sealed partial class ReportRunner(SqlServerDatabase database, IConfigurat
         {
             DemandSql(access);
             var parameters = QueryParameters(report, resolved);
-            var signature = $"{identity}\nsql {limit}\n{report.Sql}\n" + JsonSerializer.Serialize(parameters.Select(p => new { p.Name, Value = p.Value?.ToString() }));
+            var (sql, files) = FileTypes.Expand(schema, report.Sql);
+            var signature = $"{identity}\nsql {limit}\n{report.Sql}\n{string.Concat(files.Select(f => f.Version))}\n" + JsonSerializer.Serialize(parameters.Select(p => new { p.Name, Value = p.Value?.ToString() }));
             if (cached?.Signature != signature)
             {
                 if (cachedOnly) throw new StaleResultException();
-                await CheckAsync(name, report.Sql, parameters, ct);
-                cached = new CachedRun(signature, await database.QueryTextAsync(name, report.Sql, parameters, limit, ct), new Dictionary<string, object?>(), []);
+                parameters.AddRange(Sent(files));
+                await CheckAsync(name, sql, parameters, ct);
+                cached = new CachedRun(signature, await database.QueryTextAsync(name, sql, parameters, limit, ct), new Dictionary<string, object?>(), []);
                 runId = Store(cached);
             }
             return Finish(report, new RunOutcome(runId!, null!, report.Sql, cached.Warnings, cached.Outputs, cached.Raw.Columns, cached.Raw.MatchByName(report.Fields), cached.At), true, values, ct);
@@ -93,7 +95,7 @@ public sealed partial class ReportRunner(SqlServerDatabase database, IConfigurat
         var filtered = ParameterResolver.ApplyToFilters(report, resolved);
         var plan = JoinPlanner.Plan(schema, filtered);
         var query = SqlBuilder.Build(schema, filtered, plan, limit + 1); // שורה נוספת, כדי לדעת אם יש עוד
-        var key = identity + "\n" + query.Sql + JsonSerializer.Serialize(query.Parameters);
+        var key = identity + "\n" + query.Sql + JsonSerializer.Serialize(query.Parameters.Where(p => !p.Key.StartsWith(FileRows.Prefix)));
         if (cached?.Signature != key)
         {
             if (cachedOnly) throw new StaleResultException();
@@ -121,8 +123,9 @@ public sealed partial class ReportRunner(SqlServerDatabase database, IConfigurat
         {
             DemandSql(access);
             var parameters = QueryParameters(report, resolved);
-            await CheckAsync(name, report.Sql, parameters, ct);
-            var counted = await database.CountTextAsync(name, report.Sql, parameters, ConfirmRows, ct);
+            var (sql, files) = FileTypes.Expand(await database.GetSchemaAsync(name, false, access, ct), report.Sql); parameters.AddRange(Sent(files));
+            await CheckAsync(name, sql, parameters, ct);
+            var counted = await database.CountTextAsync(name, sql, parameters, ConfirmRows, ct);
             return (counted, counted <= ConfirmRows);
         }
         var schema = await database.GetSchemaAsync(name, false, access, ct);
@@ -146,8 +149,9 @@ public sealed partial class ReportRunner(SqlServerDatabase database, IConfigurat
             DemandSql(access);
             if (!config.GetValue("Reports:AllowSql", true)) throw new ReportException("הרצת שאילתות ערוכות כבויה בהגדרות השרת.");
             if (SqlGuard.Check(sql).Count > 0) throw new ReportException("שאילתה של רשימת ערכים לא יכולה להשתמש בפרמטרים.");
-            await CheckAsync(name, sql, [], ct);
-            result = await database.QueryTextAsync(name, sql, [], MaxChoices, ct);
+            var (text, files) = FileTypes.Expand(await database.GetSchemaAsync(name, false, access, ct), sql); var sent = Sent(files).ToList();
+            await CheckAsync(name, text, sent, ct);
+            result = await database.QueryTextAsync(name, text, sent, MaxChoices, ct);
         }
         else if (choice?.Table is { } table && choice.ValueColumn is { } column)
         {
@@ -170,13 +174,18 @@ public sealed partial class ReportRunner(SqlServerDatabase database, IConfigurat
     }
 
     /// <summary>בדיקה של שאילתה ערוכה בלי להריץ אותה.</summary>
-    public Task CheckAsync(UserAccess access, ReportDefinition report, CancellationToken ct)
+    public async Task CheckAsync(UserAccess access, ReportDefinition report, CancellationToken ct)
     {
         DemandSql(access);
         // בבדיקה אין עדיין ערכים, ולכן פרמטר חובה ריק הוא לא שגיאה
         var optional = report with { Parameters = (report.Parameters ?? []).Select(p => p with { Required = false }).ToList() };
-        return CheckAsync(database.Resolve(report.Database), report.Sql ?? "", QueryParameters(optional, ParameterResolver.Resolve(optional, null)), ct);
+        var parameters = QueryParameters(optional, ParameterResolver.Resolve(optional, null));
+        var (sql, files) = FileTypes.Expand(await database.GetSchemaAsync(report.Database, false, access, ct), report.Sql ?? "");
+        await CheckAsync(database.Resolve(report.Database), sql, [.. parameters, .. Sent(files)], ct);
     }
+
+    /// <summary>השורות של קבצים שנטענו, כפרמטרים של השאילתה.</summary>
+    private static IEnumerable<QueryParameter> Sent(IEnumerable<FileRows> files) => files.Select(f => new QueryParameter(f.Parameter[1..], f.Json(), "nvarchar"));
 
     private static void DemandSql(UserAccess access)
     {

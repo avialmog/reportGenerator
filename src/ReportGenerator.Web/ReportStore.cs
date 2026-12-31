@@ -142,7 +142,7 @@ public sealed class ReportStore
         && (d.Combine is null || All(d.Combine.Parts, p => p.Name is not null && p.Report is { Combine: null } r && IsComplete(r)))
         && All(d.Fields, f => f.Table is not null && f.Column is not null && All(f.Functions, x => x.Name is not null) && (f.Calc is not { } c || IsComplete(c)))
         && All(d.Links, l => l.Left is not null && l.Right is not null && All(l.Columns, p => p.Left is not null && p.Right is not null))
-        && All(d.Filters, f => f.Table is not null && f.Column is not null)
+        && All(d.Filters, f => f.Table is not null && f.Column is not null) && All(d.FilterGroups, _ => true)
         && All(d.Parameters, p => p.Name is not null && All(p.Choice?.Options, o => o.Value is not null)) && All(d.Procedure?.Arguments, a => a.Name is not null)
         && All(d.Sorts, _ => true) && All(d.Totals, _ => true)
         && All(d.Groups, g => All(g.Header, _ => true) && All(g.Footer, _ => true));

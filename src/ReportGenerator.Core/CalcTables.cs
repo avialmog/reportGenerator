@@ -111,7 +111,7 @@ internal sealed class CalcCompiler(DatabaseSchema schema, Func<string, string, s
             foreach (var f in c.Conditions ?? []) where.Add(Condition(f with { Table = table.Id }));
             if (c.Spread is { Column: { } by }) where.Add(Values(by, c.Spread.Values is { Count: > 0 } all ? all : throw Bad("יש לכתוב את הערכים שלפיהם נפרסות העמודות.")));
             if (c.Period is { } period) where.Add(Between(period, from, to));
-            apply = new Apply("a" + _applies.Count, (at0.Sql is null ? $"FROM {SqlBuilder.TableName(schema, table.Id)} AS s" : $"FROM (SELECT r.*, {at0.Sql} AS [#base] FROM {SqlBuilder.TableName(schema, table.Id)} AS r) AS s") + (where.Count == 0 ? "" : " WHERE " + string.Join(" AND ", where)), []);
+            apply = new Apply("a" + _applies.Count, (at0.Sql is null ? $"FROM {SqlBuilder.TableName(schema, table.Id, editable is null ? parameters : null)} AS s" : $"FROM (SELECT r.*, {at0.Sql} AS [#base] FROM {SqlBuilder.TableName(schema, table.Id, editable is null ? parameters : null)} AS r) AS s") + (where.Count == 0 ? "" : " WHERE " + string.Join(" AND ", where)), []);
             _applies[key] = apply;
         }
 

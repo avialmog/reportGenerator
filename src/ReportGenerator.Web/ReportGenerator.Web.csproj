@@ -4,6 +4,7 @@
     <EmbeddedResource Include="wwwroot/**" />
     <!-- מסד הדוגמה, להורדה מחלון הדוגמאות -->
     <EmbeddedResource Include="../../samples/demo.sql" LogicalName="ReportGenerator.Web.demo.sql" />
+    <EmbeddedResource Include="../../samples/demo-large.sql" LogicalName="ReportGenerator.Web.demo-large.sql" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../ReportGenerator.Core/ReportGenerator.Core.csproj" />
