@@ -56,7 +56,7 @@ public sealed partial class ReportRunner
                 runId = Store(cached);
             }
         }
-        return Finish(report, new RunOutcome(runId!, null!, sql, cached.Warnings, cached.Outputs, cached.Raw.Columns, cached.Raw.MatchByName(report.Fields), cached.At), true, values, ct);
+        return Finish(report, new RunOutcome(runId!, null!, sql, cached.Warnings, cached.Outputs, cached.Raw.Columns, cached.Raw.MatchByName(report.Fields, report.Inactive), cached.At), true, values, ct);
     }
 
     private async Task<(long? Rows, bool Exact)> CountCombinedAsync(UserAccess access, ReportDefinition report, IReadOnlyDictionary<string, string?>? values, CancellationToken ct)
@@ -94,7 +94,7 @@ public sealed partial class ReportRunner
                 written.AddRange(parameters.Where(p => !written.Any(w => w.Name.Equals(p.Name, StringComparison.OrdinalIgnoreCase))));
                 var columns = await ColumnsAsync(name, text, parameters, ct);
                 // שורה אחת של מספרים מראה לאן כל עמודה עברה אחרי הסידור לפי השדות של הדוח
-                var shaped = new ReportResult(columns, [columns.Select((_, i) => (object?)i).ToArray()], false).MatchByName(report.Fields);
+                var shaped = new ReportResult(columns, [columns.Select((_, i) => (object?)i).ToArray()], false).MatchByName(report.Fields, report.Inactive);
                 return new PartQuery(title, text, columns.Select((_, i) => $"c{i}").ToList(), shaped.Columns.Select((c, i) => (Index: shaped.Rows[0][i] as int? ?? -1, Column: c)).Where(c => c.Index >= 0 && !c.Column.Format.Hidden).ToList());
             }));
         }

@@ -721,6 +721,24 @@ await Sync("תנאים מקוננים", () =>
     Contains("WHERE ((@a IS NULL AND @b IS NULL) OR ((@a IS NOT NULL AND", SqlBuilder.BuildEditable(schema, both, JoinPlanner.Plan(schema, both)).Sql);
 });
 
+await Sync("שדות ותנאים לא פעילים", () =>
+{
+    ReportDefinition r = new(null, [F("Orders", "OrderId") with { Disabled = true }, F("Customers", "Name"), F("Orders", "OrderDate"), F("Products", "ProductName") with { Disabled = true }], Sorts: [new(0), new(2, true)], Totals: [new(0, Summary.Count), new(1, Summary.Count)],
+        Groups: [new(0), new(1, false, [new(2), new(0)], [new(3)])], Letter: new(Guid.Empty, 2), Filters: [Cond("OrderId", FilterOperator.Equal, null, 1) with { Disabled = true }, Cond("CustomerId", FilterOperator.Equal, "3")],
+        FilterGroups: [new(1, 0, GroupMode.Any)], Parameters: [new("a", null, FieldKind.Integer, Required: true)]);
+    var a = r.Active(); Equal("Name,OrderDate", string.Join(",", a.Fields.Select(f => f.Column))); Equal(1, a.Sorts!.Single().Field); Equal(0, a.Totals!.Single().Field); Equal(1, a.Letter!.By!.Value);
+    var g = a.Groups!.Single(); Equal(0, g.Field); Equal(1, g.Header!.Single().Field); Equal(0, g.Footer!.Count);
+    var sql = Build(a).Sql; Equal(false, sql.Contains("Products") || sql.Contains("[OrderId] =")); Contains("WHERE t0.[CustomerId] = @p0", sql.Replace("t1.[CustomerId] = @p0", "t0.[CustomerId] = @p0")); Equal(true, ReferenceEquals(a, a.Active()));
+    Throws("כל השדות", () => (r with { Fields = r.Fields.Select(f => f with { Disabled = true }).ToList() }).Active()); Throws("למכתבים", () => (r with { Letter = new(Guid.Empty, 0) }).Active());
+    // פרמטר חובה שרק תנאי לא פעיל משתמש בו לא עוצר את ההרצה
+    var off = Cond("OrderId", FilterOperator.Equal, null, 0, "a") with { Disabled = true }; Equal(false, (r with { Filters = [off] }).Active().Parameters![0].Required);
+    Equal(true, (r with { Filters = [off, off with { Disabled = false }] }).Active().Parameters![0].Required);
+    // עמודה לא פעילה של פרוצדורה או שאילתה לא חוזרת כעמודה חדשה, וההגדרה נשמרת ונקראת
+    var data = new ReportResult([new("א", FieldKind.Integer, new()), new("ב", FieldKind.Integer, new()), new("ג", FieldKind.Integer, new())], [[1, 2, 3]], false);
+    var own = new ReportDefinition(null, [new("", "ב", Disabled: true), new("", "א")], Sql: "SELECT 1").Active(); Equal("א,ג", string.Join(",", data.MatchByName(own.Fields, own.Inactive).Columns.Select(c => c.Header)));
+    var back = JsonSerializer.Deserialize<ReportDefinition>(JsonSerializer.Serialize(r, Json.Options), Json.Options)!; Equal(true, back.Fields[0].Disabled && back.Filters![0].Disabled);
+});
+
 // ---- שדות שמסכמים טבלה אחרת ----
 ReportField Summed(string name, CalcTable c) => new("", name, Calc: c);
 CalcTable lines = new("dbo.OrderLines", CalcFunction.Sum, [new("LineTotal")], [new("OrderId", "dbo.Orders", "OrderId")]);
@@ -1014,6 +1032,16 @@ if (Environment.GetEnvironmentVariable("REPORT_TEST_CONNECTION") is { Length: > 
                 Equal($"{top}{one}{two}{bits}: {expected}", $"{top}{one}{two}{bits}: {await Ids(r)}"); Equal($"{sql}: {expected}", $"{sql}: {await Ids(new(null, [], Sql: sql, Parameters: r.Parameters))}");
             }
         }
+    });
+    await Test("הרצה עם חלקים לא פעילים על SQL Server", async () =>
+    {
+        var runner = new ReportRunner(database, config, new Microsoft.Extensions.Caching.Memory.MemoryCache(new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions { SizeLimit = 100000 }), engine);
+        ReportDefinition r = new(null, [F("Orders", "OrderId"), F("Customers", "City") with { Disabled = true }], Filters: [Cond("OrderId", FilterOperator.Equal, null, 0, "a") with { Disabled = true }], Parameters: [new("a", null, FieldKind.Integer, Required: true)]);
+        async Task<string> Shape(ReportDefinition d) { var o = await runner.RunAsync(UserAccess.Full, d, null, 100, null, false, default); return $"{string.Join(",", o.Raw.Columns.Select(c => c.Header))} {o.Raw.Rows.Count}"; }
+        Equal("OrderId 4", await Shape(r)); Equal(4L, (await runner.CountAsync(UserAccess.Full, r, null, default)).Rows);
+        Equal("Name 4", await Shape(new(null, [new("", "City", Disabled: true)  , new("", "Name")], Sql: "SELECT Name, City FROM dbo.Customers")));
+        ReportDefinition a = new(null, [F("Customers", "Name"), F("Customers", "City") with { Disabled = true }]), b = new(null, [new("", "Name"), new("", "City", Disabled: true)], Sql: "SELECT Name, City FROM dbo.Customers");
+        Equal("Name 8", await Shape(new(null, [], Combine: new(CombineMode.UnionAll, [new("א", a), new("ב", b)]))));
     });
     await Test("סיכום של טבלה אחרת על SQL Server", async () =>
     {

@@ -178,12 +178,12 @@ public static class ReportServer
         });
 
         app.MapPost("/api/plan", async (ReportDefinition report, HttpContext c, SqlServerDatabase db, CancellationToken ct) =>
-            JoinPlanner.Plan(await db.GetSchemaAsync(report.Database, false, Me(c), ct), report));
+            JoinPlanner.Plan(await db.GetSchemaAsync(report.Database, false, Me(c), ct), report.Active()));
 
         // השאילתה של הדוח בצורה שנוח לקרוא ולערוך
         app.MapPost("/api/sql", async (ReportDefinition report, HttpContext c, SqlServerDatabase db, CancellationToken ct) =>
         {
-            var schema = await db.GetSchemaAsync(report.Database, false, Me(c), ct);
+            var schema = await db.GetSchemaAsync(report.Database, false, Me(c), ct); report = report.Active();
             ParameterResolver.Resolve(report with { Parameters = (report.Parameters ?? []).Select(p => p with { Required = false }).ToList() }, null);
             var (sql, columns) = SqlBuilder.BuildEditable(schema, report, JoinPlanner.Plan(schema, report));
             return new { Sql = sql, Columns = columns };
@@ -268,7 +268,7 @@ public static class ReportServer
         app.MapPost("/api/letters", async (LettersRequest r, HttpContext c, ReportRunner runner, ReportStore store, LetterMaker maker, CancellationToken ct) =>
         {
             await store.DemandScriptsAsync(r.Report, Me(c), ct);
-            var settings = r.Report.Letter ?? throw new ReportException("לא נבחרה תבנית.");
+            var settings = r.Report.Active().Letter ?? throw new ReportException("לא נבחרה תבנית.");
             var run = await runner.RunAsync(Me(c), r.Report, r.Values, runner.ExportRows, r.RunId, cachedOnly: Combiner.HasProcedure(r.Report), ct);
             var file = await maker.CreateAsync(run.Raw, settings, r.FirstOnly, ct);
             return Results.File(file.Content, file.ContentType, file.Name);
@@ -331,8 +331,8 @@ public static class ReportServer
         });
         app.MapPost("/api/v1/reports/{id:guid}/letters", async (Guid id, string? database, ApiRunRequest? body, ReportStore store, ReportRunner runner, LetterMaker maker, CancellationToken ct) =>
         {
-            var saved = await store.GetAsync(id, ct); var settings = saved.Definition.Letter ?? throw new ReportException("לדוח הזה לא הוגדרו מכתבים.");
-            var report = Prepare(saved, database, body?.Values(), out var values);
+            var saved = await store.GetAsync(id, ct);
+            var report = Prepare(saved, database, body?.Values(), out var values); var settings = report.Letter ?? throw new ReportException("לדוח הזה לא הוגדרו מכתבים.");
             var file = await maker.CreateAsync((await runner.RunAsync(UserAccess.Full, report, values, runner.ExportRows, null, false, ct)).Raw, settings, false, ct);
             return Results.File(file.Content, file.ContentType, file.Name);
         });
@@ -355,7 +355,7 @@ public static class ReportServer
             checkedValues = values;
             // אותו דוח יכול לרוץ על מסד אחר מזה שנשמר בו
             var report = string.IsNullOrWhiteSpace(database) ? saved.Definition : saved.Definition with { Database = database };
-            return report;
+            return report.Active();
         }
 
         static async Task<IResult> RunSaved(SavedReport saved, string? format, string? database, IReadOnlyDictionary<string, string?>? values, ReportRunner runner, CancellationToken ct)
