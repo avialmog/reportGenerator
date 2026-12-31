@@ -202,7 +202,7 @@ public sealed class Scheduler(ScheduleStore store, ReportStore reports, UserStor
         if (s.Format == "letters" && report.Letter is null) throw new ReportException("לדוח הזה לא הוגדרו מכתבים.");
         var parameters = Combiner.Parameters(report);
         if (s.Values?.Keys.FirstOrDefault(k => !parameters.Any(p => p.Name.Equals(k, StringComparison.OrdinalIgnoreCase))) is { } unknown) throw new ReportException($"לדוח אין פרמטר בשם {unknown}.");
-        ParameterResolver.Resolve(report with { Parameters = parameters }, s.Values);
+        ParameterResolver.Resolve(report with { Parameters = parameters }, runner.Inputs(report, s.Values, ct));
         return report;
     }
 }

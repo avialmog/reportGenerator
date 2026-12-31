@@ -32,6 +32,8 @@ public static class SqlBuilder
         var columns = new List<OutputColumn>();
         foreach (var f in report.Fields)
         {
+            // שדה JavaScript שומר על המקום שלו, והערך מחושב אחרי ההרצה
+            if (f.Script is not null) { expressions.Add("NULL"); columns.Add(new OutputColumn(string.IsNullOrWhiteSpace(f.Header) ? f.Column : f.Header.Trim(), FieldKind.Other, f.Format ?? new FieldFormat())); continue; }
             if (f.Aggregate != Aggregate.None && Compiled(f)?.IsAggregate == true) throw new ReportException($"בנוסחה של {f.Column} כבר יש סיכום, ולכן אי אפשר להוסיף לה עוד סיכום.");
             var (expression, kind) = Aggregated(f, Value(f));
             expressions.Add(expression);
@@ -51,15 +53,16 @@ public static class SqlBuilder
         var where = (report.Filters ?? []).Select(f => Condition(f, schema.GetColumn(f.Table, f.Column), Ref(f.Table, f.Column), parameters)).ToList();
         if (where.Count > 0) sql.Append("\nWHERE ").AppendJoin("\n  AND ", where);
 
-        if (report.Fields.Any(f => f.Aggregate != Aggregate.None || Compiled(f)?.IsAggregate == true))
+        if (report.Fields.Any(f => f.Script is null && (f.Aggregate != Aggregate.None || Compiled(f)?.IsAggregate == true)))
         {
-            var groups = report.Fields.Where(f => f.Aggregate == Aggregate.None && Compiled(f) is not ({ IsAggregate: true } or { HasFields: false })).Select(f => Value(f).Expression).Distinct().ToList();
+            var groups = report.Fields.Where(f => f.Script is null && f.Aggregate == Aggregate.None && Compiled(f) is not ({ IsAggregate: true } or { HasFields: false })).Select(f => Value(f).Expression).Distinct().ToList();
             if (groups.Count > 0) sql.Append("\nGROUP BY ").AppendJoin(", ", groups);
         }
 
         // הקבוצות קודמות למיון: שורות של אותה קבוצה חייבות להגיע ברצף
         var sorts = (report.Groups ?? []).Select(g => new ReportSort(g.Field, g.Descending)).Concat(report.Sorts ?? []).DistinctBy(s => s.Field).ToList();
         if (sorts.Any(s => s.Field < 0 || s.Field >= report.Fields.Count)) throw new ReportException("המיון או הקיבוץ מתייחסים לשדה שלא נמצא בדוח.");
+        sorts.RemoveAll(s => report.Fields[s.Field].Script is not null); // ממוין אחרי החישוב
         if (sorts.Count > 0) sql.Append("\nORDER BY ").AppendJoin(", ", sorts.Select(s => $"[c{s.Field}]{(s.Descending ? " DESC" : "")}"));
 
         return new ReportQuery(sql.ToString(), parameters, columns);
@@ -71,6 +74,10 @@ public static class SqlBuilder
     /// </summary>
     public static (string Sql, IReadOnlyList<string> Columns) BuildEditable(DatabaseSchema schema, ReportDefinition report, JoinPlan plan)
     {
+        // שדות JavaScript לא חלק מהשאילתה, ולכן המיון והקיבוץ מצביעים מחדש על השדות שנשארו
+        var kept = report.Fields.Index().Where(f => f.Item.Script is null).Select(f => f.Index).ToList();
+        if (kept.Count < report.Fields.Count) report = report with { Fields = kept.Select(i => report.Fields[i]).ToList(), Totals = null,
+            Sorts = (report.Sorts ?? []).Where(s => kept.Contains(s.Field)).Select(s => s with { Field = kept.IndexOf(s.Field) }).ToList(), Groups = (report.Groups ?? []).Where(g => kept.Contains(g.Field)).Select(g => new GroupLevel(kept.IndexOf(g.Field), g.Descending)).ToList() };
         var query = Build(schema, report with { Filters = null }, plan, 0);
         var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var names = query.Columns.Select(c =>

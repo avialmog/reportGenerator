@@ -30,7 +30,7 @@ public static class ReportServer
         builder.Configuration["SettingsFile"] = settingsFile;
         builder.Configuration["Desktop"] = windowKey is null ? "false" : "true";
         builder.Services.AddMemoryCache(o => o.SizeLimit = 500_000); // סך השורות השמורות
-        builder.Services.AddSingleton<SqlServerDatabase>().AddSingleton<ReportStore>().AddSingleton<DictionaryStore>().AddSingleton<UserStore>().AddSingleton<TemplateStore>().AddSingleton<PdfConverter>().AddSingleton<LetterMaker>().AddSingleton<ReportRunner>().AddSingleton<ScheduleStore>().AddSingleton<Scheduler>().AddSingleton<Mailer>();
+        builder.Services.AddSingleton<SqlServerDatabase>().AddSingleton<ReportStore>().AddSingleton<DictionaryStore>().AddSingleton<UserStore>().AddSingleton<TemplateStore>().AddSingleton<PdfConverter>().AddSingleton<LetterMaker>().AddSingleton<V8Engine>().AddSingleton<IScriptEngine>(s => s.GetRequiredService<V8Engine>()).AddSingleton<ReportRunner>().AddSingleton<ScheduleStore>().AddSingleton<Scheduler>().AddSingleton<Mailer>();
         builder.Services.AddHostedService(s => s.GetRequiredService<Scheduler>());
         builder.Services.ConfigureHttpJsonOptions(o => Json.Configure(o.SerializerOptions));
 
@@ -125,10 +125,10 @@ public static class ReportServer
         static void DemandAdmin(HttpContext c) { if (!Me(c).IsAdmin) throw new ForbiddenException(); }
 
         // ---- משתמשים ----
-        app.MapGet("/api/me", (HttpContext c) =>
+        app.MapGet("/api/me", (HttpContext c, V8Engine scripts) =>
         {
             var me = c.Items[typeof(UserAccess)] as UserAccess;
-            return new { UsersEnabled = UsersEnabled(), LoggedIn = me is not null, me?.Name, IsAdmin = me?.IsAdmin ?? false, AllowSql = me?.AllowSql ?? false, CanHaveUsers = windowKey is null };
+            return new { UsersEnabled = UsersEnabled(), LoggedIn = me is not null, me?.Name, IsAdmin = me?.IsAdmin ?? false, AllowSql = me?.AllowSql ?? false, AllowScripts = me?.AllowScripts == true && scripts.Enabled, CanHaveUsers = windowKey is null };
         });
         app.MapPost("/api/login", async (LoginRequest r, HttpContext c) =>
         {
@@ -199,22 +199,31 @@ public static class ReportServer
             var f = Formula.Compile(await db.GetSchemaAsync(r.Database, false, Me(c), ct), r.Formula ?? "", (_, column) => SqlBuilder.Quote(column));
             return new { f.Kind, f.IsAggregate };
         });
-        app.MapPost("/api/count", async (RunRequest r, HttpContext c, ReportRunner runner, CancellationToken ct) =>
+        app.MapPost("/api/script/check", (ScriptCheckRequest r, HttpContext c, IScriptEngine engine, CancellationToken ct) =>
         {
+            if (!Me(c).AllowScripts) throw new ReportException("למשתמש הזה אין הרשאה לכתוב סקריפטים.");
+            new ScriptRunner(engine).Check(r.Kind, r.Code, ct);
+            return Results.NoContent();
+        });
+        app.MapPost("/api/count", async (RunRequest r, HttpContext c, ReportRunner runner, ReportStore store, CancellationToken ct) =>
+        {
+            await store.DemandScriptsAsync(r.Report, Me(c), ct);
             var (rows, exact) = await runner.CountAsync(Me(c), r.Report, r.Values, ct);
             return new { Rows = rows, Exact = exact, Confirm = rows > runner.ConfirmRows, Limit = runner.ConfirmRows };
         });
         app.MapPost("/api/choices", (ChoicesRequest r, HttpContext c, ReportRunner runner, CancellationToken ct) => runner.ChoicesAsync(Me(c), r.Report, r.Parameter, ct));
 
         app.MapGet("/api/progress/{id:guid}", (Guid id) => RunProgress.Find(id.ToString())?.View is { } p ? Results.Ok(p) : Results.NoContent());
-        app.MapPost("/api/run", async (RunRequest r, HttpContext c, ReportRunner runner, CancellationToken ct) =>
+        app.MapPost("/api/run", async (RunRequest r, HttpContext c, ReportRunner runner, ReportStore store, CancellationToken ct) =>
         {
+            await store.DemandScriptsAsync(r.Report, Me(c), ct);
             var limit = r.ForPrint ? runner.PrintRows : Math.Clamp(r.Rows ?? runner.PreviewRows, 1, Math.Max(runner.PreviewRows, runner.PrintRows));
             return View(await runner.RunAsync(Me(c), r.Report, r.Values, limit, r.RunId, r.CachedOnly, ct), limit, By(c));
         });
 
-        app.MapPost("/api/export", async (ExportRequest r, HttpContext c, ReportRunner runner, CancellationToken ct) =>
+        app.MapPost("/api/export", async (ExportRequest r, HttpContext c, ReportRunner runner, ReportStore store, CancellationToken ct) =>
         {
+            await store.DemandScriptsAsync(r.Report, Me(c), ct);
             var limit = r.PreviewOnly ? Math.Clamp(r.Rows ?? runner.PreviewRows, 1, Math.Max(runner.PreviewRows, runner.PrintRows)) : runner.ExportRows;
             var options = new ExportOptions(r.Headers, r.Totals, Separator(r.Separator), r.Report.Name);
             // ייצוא לא מריץ פרוצדורה פעם שנייה
@@ -236,8 +245,9 @@ public static class ReportServer
         app.MapPost("/api/templates/build", (BuildTemplateRequest r, HttpContext c, TemplateStore store) => store.Save(r.Name, WordBuilder.Build(r.Draft), Me(c)));
         app.MapGet("/api/templates/{id:guid}/file", (Guid id, TemplateStore store) => { var t = store.Get(id); return Results.File(store.Read(t), "application/octet-stream", $"{t.Name}.{t.Kind.ToString().ToLowerInvariant()}"); });
         app.MapDelete("/api/templates/{id:guid}", (Guid id, HttpContext c, TemplateStore store) => { store.Delete(id, Me(c)); return Results.NoContent(); });
-        app.MapPost("/api/letters", async (LettersRequest r, HttpContext c, ReportRunner runner, LetterMaker maker, CancellationToken ct) =>
+        app.MapPost("/api/letters", async (LettersRequest r, HttpContext c, ReportRunner runner, ReportStore store, LetterMaker maker, CancellationToken ct) =>
         {
+            await store.DemandScriptsAsync(r.Report, Me(c), ct);
             var settings = r.Report.Letter ?? throw new ReportException("לא נבחרה תבנית.");
             var run = await runner.RunAsync(Me(c), r.Report, r.Values, runner.ExportRows, r.RunId, cachedOnly: Combiner.HasProcedure(r.Report), ct);
             var file = await maker.CreateAsync(run.Raw, settings, r.FirstOnly, ct);
@@ -354,8 +364,9 @@ public static class ReportServer
                 // בפרוצדורה כל התוצאה נשמרת, והתצוגה מקבלת רק את תחילתה
                 Shortened = rows.Count > limit * 2 ? rows.Count : 0,
                 SourceColumns = run.SourceColumns.Select(c => new { c.Header, c.Kind, c.Format }),
+                run.Values, Kinds = run.Raw.Columns.Select(c => c.Kind), // הסוג של שדה JavaScript ידוע רק אחרי ההרצה
                 Columns = run.Layout.Columns.Select(c => new { c.Header, c.Kind, c.Format.Align, c.Format.Width }),
-                Rows = rows.Take(limit * 2).Select(r => new { r.Kind, r.Level, r.Text, r.PageBreakAfter, Cells = r.Cells.Select((c, i) => ValueFormatter.Format(c, run.Layout.Columns[i])) }),
+                Rows = rows.Take(limit * 2).Select(r => new { r.Kind, r.Level, r.Text, r.PageBreakAfter, r.Styles, Cells = r.Cells.Select((c, i) => ValueFormatter.Format(c, run.Layout.Columns[i])) }),
             };
         }
 
@@ -381,6 +392,7 @@ public static class ReportServer
 public sealed class ForbiddenException() : Exception("רק מנהל יכול לעשות את זה.");
 public sealed record LoginRequest(string? Name, string? Password);
 public sealed record RowCheckRequest(RowRule Rule, string? User, string? Database = null);
+public sealed record ScriptCheckRequest(string Kind, string? Code);
 public sealed record FormulaRequest(string? Database, string? Formula);
 public sealed record ChoicesRequest(ReportDefinition Report, string Parameter);
 public sealed record RunRequest(ReportDefinition Report, Dictionary<string, string?>? Values = null, string? RunId = null, bool CachedOnly = false, bool ForPrint = false, int? Rows = null);

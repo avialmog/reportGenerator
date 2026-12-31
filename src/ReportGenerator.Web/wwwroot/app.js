@@ -16,7 +16,8 @@ let schema = { tables: [], foreignKeys: [], procedures: [], dateFormats: [], fun
 let desktop = false, databases = [], database = ""; // המסד הנבחר
 let report, plan = null, planError = "", last = null, tab = "fields", source = "tables", values = {};
 const PAGE_DEFAULT = { title: "", subtitle: "", footer: "", date: true, user: true, pageNumbers: true };
-const empty = () => ({ id: null, name: "", fields: [], links: [], filters: [], sorts: [], parameters: [], groups: [], totals: [], procedure: null, sql: null, letter: null, combine: null, page: { ...PAGE_DEFAULT }, database });
+const NO_SCRIPTS = { parameters: "", rows: "", style: "" };
+const empty = () => ({ id: null, name: "", fields: [], links: [], filters: [], sorts: [], parameters: [], groups: [], totals: [], procedure: null, sql: null, letter: null, combine: null, page: { ...PAGE_DEFAULT }, scripts: { ...NO_SCRIPTS }, database });
 
 // ---- תקשורת ----
 async function call(url, body, options = {}) {
@@ -62,7 +63,7 @@ function toServer() {
   const proc = report.procedure;
   return {
     name: report.name || null, database: report.database || null,
-    fields: report.fields.map(f => ({ table: f.table, column: f.column, header: f.header || describe(f.table, f.column) || null, aggregate: f.aggregate, format: f.format, functions: f.functions, formula: f.formula || null })),
+    fields: report.fields.map(f => ({ table: f.table, column: f.column, header: f.header || describe(f.table, f.column) || null, aggregate: f.aggregate, format: f.format, functions: f.functions, formula: f.formula || null, script: f.script || null })),
     links: proc || report.sql !== null ? [] : report.links.filter(l => l.type === "cross" || !l.columns || (l.columns.length && l.columns.every(p => p.left && p.right))),
     filters: proc || report.sql !== null ? [] : report.filters.map(f => ({ table: f.table, column: f.column, operator: f.operator, value: f.parameter ? null : f.value, parameter: f.parameter || null, valueKind: !f.parameter && column(f)?.kind !== "date" && numberDate(f) !== "none" && !["isEmpty", "isNotEmpty"].includes(f.operator) ? inputKind(f) : null })),
     sorts: report.sorts.filter(s => at(s.uid) >= 0).map(s => ({ field: at(s.uid), descending: s.descending })),
@@ -70,15 +71,16 @@ function toServer() {
     groups: report.groups.filter(g => at(g.uid) >= 0).map(g => ({ field: at(g.uid), descending: g.descending, pageBreak: g.pageBreak, header: items(g.header), footer: items(g.footer) })),
     totals: items(report.totals),
     combine: report.combine, page: Object.keys(PAGE_DEFAULT).every(k => report.page[k] === PAGE_DEFAULT[k]) ? null : report.page,
+    scripts: Object.values(report.scripts).some(x => x.trim()) ? Object.fromEntries(Object.entries(report.scripts).map(([k, v]) => [k, v.trim() ? v : null])) : null,
     letter: report.letter ? { ...report.letter, uid: undefined, by: report.letter.by === "field" ? (at(report.letter.uid) >= 0 ? at(report.letter.uid) : null) : report.letter.by === "row" ? -1 : null } : null,
   };
 }
 function fromServer(id, d) {
-  const fields = (d.fields || []).map(f => ({ uid: uid(), table: f.table || "", column: f.column, header: f.header || "", aggregate: f.aggregate || "none", format: f.format || {}, functions: f.functions || [], formula: f.formula || null }));
+  const fields = (d.fields || []).map(f => ({ uid: uid(), table: f.table || "", column: f.column, header: f.header || "", aggregate: f.aggregate || "none", format: f.format || {}, functions: f.functions || [], formula: f.formula || null, script: f.script || null }));
   // כותרת שהגיעה מהמילון לא נחשבת כותרת שנכתבה ביד, וכך היא מתעדכנת יחד איתו
   for (const f of fields) if (f.header && f.header === describe(f.table, f.column)) f.header = "";
   const items = list => (list || []).map(i => ({ uid: fields[i.field]?.uid, fn: i.function, label: i.label || "" }));
-  return { ...empty(), id, name: d.name || "", database: d.database || databases[0] || "", fields, links: d.links || [], filters: (d.filters || []).map(f => ({ ...f, value: f.value || "" })), parameters: d.parameters || [], procedure: d.procedure || null, sql: d.sql ?? null, combine: d.combine || null, page: { ...PAGE_DEFAULT, ...Object.fromEntries(Object.entries(d.page || {}).filter(([, v]) => v !== null)) },
+  return { ...empty(), id, name: d.name || "", database: d.database || databases[0] || "", fields, links: d.links || [], filters: (d.filters || []).map(f => ({ ...f, value: f.value || "" })), parameters: d.parameters || [], procedure: d.procedure || null, sql: d.sql ?? null, combine: d.combine || null, scripts: Object.fromEntries(Object.keys(NO_SCRIPTS).map(k => [k, d.scripts?.[k] || ""])), page: { ...PAGE_DEFAULT, ...Object.fromEntries(Object.entries(d.page || {}).filter(([, v]) => v !== null)) },
     sorts: (d.sorts || []).map(s => ({ uid: fields[s.field]?.uid, descending: s.descending })),
     groups: (d.groups || []).map(g => ({ uid: fields[g.field]?.uid, descending: g.descending, pageBreak: g.pageBreak, header: items(g.header), footer: items(g.footer) })), totals: items(d.totals),
     letter: d.letter ? { ...d.letter, by: d.letter.by === null || d.letter.by === undefined ? "all" : d.letter.by < 0 ? "row" : "field", uid: fields[d.letter.by]?.uid } : null };
@@ -104,9 +106,9 @@ async function updatePlan() {
 // שינוי עיצוב מוצג מיד מהתוצאה השמורה. שינוי שדורש נתונים אחרים רק מסומן, כדי לא להריץ בלי שהתבקש.
 async function refreshLayout() {
   if (!last || running) return;
-  const run = last; drawHeading();
+  const run = last, asked = [...report.fields]; drawHeading();
   if (isSeparate()) { if (JSON.stringify(report.combine) !== run.sent) $("stale").hidden = false; return; }
-  try { const r = await json("/api/run", { report: toServer(), values: run.values, runId: run.runId, cachedOnly: true, rows: run.rows }); if (last === run && !running) drawResult(r, run.values); }
+  try { const r = await json("/api/run", { report: toServer(), values: run.values, runId: run.runId, cachedOnly: true, rows: run.rows }); if (last === run && !running) { scriptKinds(r, asked); drawResult(r, run.values); } }
   catch (e) { if (last !== run) return; if (e.status === 409) $("stale").hidden = false; else showError(e.message); }
 }
 
@@ -237,11 +239,12 @@ function drawTabs() {
   if (!report.procedure && !report.combine) tabs.push(["query", report.sql === null ? "שאילתה" : "שאילתה (ערוכה)"]);
   tabs.push(["parameters", `פרמטרים (${report.parameters.length})`]);
   if (!isSeparate()) tabs.push(["groups", `קבוצות וסיכומים (${report.groups.length})`]);
+  if (me.allowScripts || Object.values(report.scripts).some(x => x)) tabs.push(["scripts", `סקריפטים (${Object.values(report.scripts).filter(x => x.trim()).length})`]);
   if (!outer) tabs.push(["page", "כותרות"]);
   if (!tabs.some(t => t[0] === tab)) tab = tabs[0][0];
   $("tabs").replaceChildren(...tabs.map(([k, t]) => button(t, () => { tab = k; drawTabs(); drawPanel(); }, { role: "tab", ariaSelected: String(tab === k) })));
 }
-const drawPanel = () => $("panel").replaceChildren(...{ fields: fieldsPanel, links: linksPanel, filters: filtersPanel, parameters: parametersPanel, groups: groupsPanel, query: queryPanel, procedure: procedurePanel, combine: combinePanel, page: pagePanel }[tab]().filter(Boolean));
+const drawPanel = () => $("panel").replaceChildren(...{ fields: fieldsPanel, links: linksPanel, filters: filtersPanel, parameters: parametersPanel, groups: groupsPanel, query: queryPanel, procedure: procedurePanel, combine: combinePanel, page: pagePanel, scripts: scriptsPanel }[tab]().filter(Boolean));
 const hint = textContent => el("p", { className: "hint", textContent });
 const move = (list, i, by) => { const j = i + by; if (j < 0 || j >= list.length) return; [list[i], list[j]] = [list[j], list[i]]; changed(); };
 const arrows = (list, i) => [button("↑", () => move(list, i, -1), { disabled: i === 0, ariaLabel: "הזזה למעלה" }), button("↓", () => move(list, i, 1), { disabled: i === list.length - 1, ariaLabel: "הזזה למטה" })];
@@ -249,15 +252,15 @@ const arrows = (list, i) => [button("↑", () => move(list, i, -1), { disabled: 
 const aggregatesFor = kind => AGGREGATES.filter(([a]) => a === "none" || a === "count" || (a === "sum" || a === "average" ? numeric(kind) : !["boolean", "other"].includes(kind)));
 let dragged = null, expanded = null;
 function fieldsPanel() {
-  const fixed = report.procedure || report.sql !== null || report.combine, calculated = fixed ? "" : button("שדה מחושב…", () => formulaDialog(null)), chooser = fixed ? "" : button("בחירת שדות מרשימה…", fieldsDialog);
+  const fixed = report.procedure || report.sql !== null || report.combine, calculated = fixed ? "" : button("שדה מחושב…", () => formulaDialog(null)), chooser = fixed ? "" : button("בחירת שדות מרשימה…", fieldsDialog), scripted = me.allowScripts && report.fields.length ? button("שדה JavaScript…", () => scriptFieldDialog(null), { title: "עמודה שהערך שלה מחושב בקוד, אחרי ההרצה" }) : "";
   if (!report.fields.length) return [hint(fixed ? "השדות יופיעו כאן אחרי ההרצה הראשונה." : "מסמנים שדות ברשימת הטבלאות, או גוררים אותם לכאן. הקישורים בין הטבלאות נוצרים לבד לפי המפתחות."), el("div", { className: "row" }, chooser, calculated)];
   const grouped = report.fields.some(f => f.aggregate !== "none" || f.isAggregate);
   return [hint("לחיצה על שדה פותחת את האפשרויות שלו. גרירה משנה את הסדר: השדה הראשון הוא העמודה הימנית."),
     grouped ? el("p", { className: "notice good", textContent: "נבחרה פונקציית סיכום, ולכן שאר השדות עברו ל-GROUP BY: שורה אחת לכל צירוף של הערכים שלהם." }) : "", ...report.fields.map((f, i) => {
     const s = report.sorts.findIndex(x => x.uid === f.uid), sort = report.sorts[s];
-    const open = expanded === f.uid, badges = [f.functions.length && f.functions.map(g => fn(g.name)?.label.replace(/ \(.*/, "")).join(", "), f.aggregate !== "none" && name(AGGREGATES, f.aggregate), f.formula && "מחושב", grouped && f.aggregate === "none" && !f.isAggregate && "GROUP BY",
+    const open = expanded === f.uid, badges = [f.functions.length && f.functions.map(g => fn(g.name)?.label.replace(/ \(.*/, "")).join(", "), f.aggregate !== "none" && name(AGGREGATES, f.aggregate), f.formula && "מחושב", f.script && "JavaScript", grouped && f.aggregate === "none" && !f.isAggregate && !f.script && "GROUP BY",
       sort && `מיון ${sort.descending ? "↓" : "↑"}${report.sorts.length > 1 ? " " + (s + 1) : ""}`, f.format.hidden && "מוסתר", report.groups.some(g => g.uid === f.uid) && "קבוצה"].filter(Boolean);
-    const source = f.table ? `${short(f.table)}.${f.column}` : f.formula || f.column;
+    const source = f.table ? `${short(f.table)}.${f.column}` : f.formula || f.script || f.column;
     const row = el("div", { className: "item field" + (open ? " open" : ""), draggable: true }, el("span", { className: "grip", textContent: "⠿", ariaHidden: "true" }),
       el("button", { type: "button", className: "expand grow", ariaExpanded: String(open), title: `${source}. לחיצה פותחת את האפשרויות של השדה`, onclick: () => { expanded = open ? null : f.uid; drawPanel(); $("panel").querySelector(".field.open .expand")?.focus(); } }, el("strong", { textContent: title(f) }), ...badges.map(b => el("span", { className: "badge", textContent: b }))),
       button("✕", () => removeField(f), { className: "quiet", ariaLabel: `הסרת ${title(f)}`, title: "הסרה" }),
@@ -267,7 +270,7 @@ function fieldsPanel() {
           if (!v) report.sorts.splice(s, 1); else if (sort) sort.descending = v === "desc"; else report.sorts.push({ uid: f.uid, descending: v === "desc" });
           changed(); }, `מיון לפי ${title(f)}`),
         sort && report.sorts.length > 1 ? select(report.sorts.map((_, n) => [String(n), `עדיפות ${n + 1}`]), String(s), v => { report.sorts.splice(Number(v), 0, report.sorts.splice(s, 1)[0]); changed(); }, `עדיפות המיון של ${title(f)}`) : "",
-        button("מאפיינים", () => fieldDialog(f)), f.formula ? button("עריכת הנוסחה", () => formulaDialog(f)) : "", fromDatabase(f) ? button("שכפול", () => { report.fields.splice(i + 1, 0, { ...structuredClone(f), uid: uid() }); changed(); }, { title: "הצגת אותו שדה פעם נוספת, למשל עם פונקציה אחרת" }) : "",
+        button("מאפיינים", () => fieldDialog(f)), f.formula ? button("עריכת הנוסחה", () => formulaDialog(f)) : "", f.script && me.allowScripts ? button("עריכת הסקריפט", () => scriptFieldDialog(f)) : "", fromDatabase(f) ? button("שכפול", () => { report.fields.splice(i + 1, 0, { ...structuredClone(f), uid: uid() }); changed(); }, { title: "הצגת אותו שדה פעם נוספת, למשל עם פונקציה אחרת" }) : "",
         ...arrows(report.fields, i)) : null);
     row.ondragstart = e => { dragged = f; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", f.uid); row.classList.add("drag"); };
     row.ondragend = () => { dragged = null; row.classList.remove("drag"); };
@@ -275,7 +278,7 @@ function fieldsPanel() {
     row.ondragleave = () => row.classList.remove("over");
     row.ondrop = e => { e.preventDefault(); if (!dragged || dragged === f) return; const from = report.fields.indexOf(dragged), to = report.fields.indexOf(f); report.fields.splice(to, 0, report.fields.splice(from, 1)[0]); dragged = null; changed(); };
     return row;
-  }), el("div", { className: "row" }, chooser, calculated)];
+  }), el("div", { className: "row" }, chooser, calculated, scripted)];
 }
 
 /** התיאור של השדה, ישירות ברשימה. אפשר לשמור אותו גם במילון, לכל הדוחות. */
@@ -331,6 +334,53 @@ function formulaSection(q) {
     });
     return el("div", { className: "row", style: "margin:0" }, el("label", { title: f.formula }, box, el("span", { className: "kind", textContent: "ƒ", ariaHidden: "true" }), f.name), me.isAdmin ? button("✕", guard(async () => { if (!confirm(`להסיר את ${f.name} מרשימת השדות? דוחות שכבר משתמשים בו לא ישתנו.`)) return; const d = plainWords(); d.formulas = d.formulas.filter(x => x.name !== f.name); await saveWords(d); }), { className: "quiet", ariaLabel: `הסרת ${f.name} מהרשימה` }) : null);
   }))], () => {});
+}
+
+// ---- סקריפטים ב-JavaScript ----
+/** השמות של השדות כמו שהסקריפט רואה אותם: הכותרות, וכותרת שחוזרת מקבלת מספר */
+function scriptNames() { const used = new Set(); return report.fields.map(f => { let n = title(f); for (let i = 2; used.has(n); i++) n = `${title(f)} (${i})`; used.add(n); return n; }); }
+/** הסוג של שדה JavaScript ידוע רק אחרי שהוא חושב */
+const scriptKinds = (r, fields) => fields.forEach((f, i) => { if (f.script && r.kinds[i]) f.kind = r.kinds[i]; });
+/** תיבת קוד עם בדיקת כתיב ועם כפתורים שמוסיפים שדה או פרמטר */
+function codeEditor(kind, value, onchange, { rows = 6, label, own = null }) {
+  const area = el("textarea", { className: "code", dir: "ltr", spellcheck: false, rows, value, maxLength: 50000, readOnly: !me.allowScripts, ariaLabel: label }), status = el("p", { className: "hint", role: "status" });
+  const insert = text => { area.setRangeText(text, area.selectionStart, area.selectionEnd, "end"); area.focus(); onchange(area.value); };
+  area.oninput = () => { status.textContent = ""; onchange(area.value); };
+  // Tab מוסיף הזחה. Esc ואז Tab יוצא מהתיבה, כדי שאפשר יהיה לעבוד רק עם מקלדת.
+  let leave = false; area.onkeydown = e => { if (e.key === "Escape") { leave = true; return; } if (e.key === "Tab" && !e.shiftKey && !leave && !area.readOnly) { e.preventDefault(); insert("  "); } leave = false; };
+  const verify = button("בדיקת תקינות", async () => { verify.disabled = true; try { await call("/api/script/check", { kind, code: area.value }); status.textContent = "הסקריפט תקין."; } catch (e) { status.textContent = e.message; } finally { verify.disabled = false; } }, { className: "small" });
+  const chip = (text, code) => button(text, () => insert(code), { className: "small" }), of = kind === "field" || kind === "style" ? "row" : "r";
+  const names = kind === "parameters" ? [] : scriptNames().filter((_, i) => report.fields[i] !== own);
+  return { area, status, box: el("div", {}, area, me.allowScripts ? el("div", { className: "chips" }, ...names.map(n => chip(n, `${of}[${JSON.stringify(n)}]`)), ...report.parameters.map(p => chip(`פרמטר: ${p.label || p.name}`, `params[${JSON.stringify(p.name)}]`))) : null, me.allowScripts ? el("div", { className: "row" }, verify, status) : null) };
+}
+function scriptFieldDialog(f) {
+  let code = f?.script || ""; const label = el("input", { value: f ? f.column : "", required: true, maxLength: 100, placeholder: "למשל: רמת סיכון" });
+  const editor = codeEditor("field", code, v => code = v, { label: "הסקריפט של השדה", own: f });
+  dialog(f ? "עריכת שדה JavaScript" : "שדה JavaScript חדש", "אישור", [labeled("שם השדה", label), hint("כותבים ביטוי, או כמה שורות עם return. row היא הרשומה, params הם הפרמטרים, rows כל הרשומות ו-index המיקום."),
+    el("pre", { dir: "ltr", textContent: 'row["סכום"] > 1000 ? "גבוה" : "רגיל"' }), editor.box], async () => {
+    const n = label.value.trim(); if (!n) throw new Error("חסר שם לשדה.");
+    if (report.fields.some(x => x !== f && (title(x) === n || !x.table && x.column === n))) throw new Error("כבר יש בדוח שדה בשם הזה.");
+    await call("/api/script/check", { kind: "field", code });
+    if (f) Object.assign(f, { column: n, script: code, kind: "other" }); else report.fields.push({ uid: uid(), table: "", column: n, header: "", aggregate: "none", format: {}, functions: [], script: code, kind: "other" });
+    changed({ replan: true });
+  });
+}
+const SCRIPTS = {
+  parameters: ["לפני ההרצה: ערכי הפרמטרים", "משלים או משנה ערכים, ועוצר את ההרצה עם הודעה. תאריך הוא Date, ופרמטר עם כמה ערכים הוא מערך.", 'params.From ??= new Date(new Date().getFullYear(), 0, 1);\nif (params.To < params.From) throw new Error("תאריך הסיום מוקדם מתאריך ההתחלה");'],
+  rows: ["אחרי ההרצה: כל השורות", "משנה את rows, או מחזיר מערך חדש. אפשר לשנות ערכים, לסנן, למיין ולהוסיף שורות. הקבוצות והסיכומים מחושבים אחרי הסקריפט.", 'return rows.filter(r => r["סכום"] > 0);'],
+  style: ["עיצוב מותנה", "רץ על כל רשומה ומחזיר color,‏ background,‏ bold ו-italic לכל השורה, ו-cells לתאים מסוימים. העיצוב מופיע במסך, ב-PDF וב-Excel.", 'row["סכום"] < 0 ? { background: "#fdecea", cells: { "סכום": { color: "#c62828", bold: true } } } : null'],
+};
+let scriptTimer;
+function scriptsPanel() {
+  const keys = isSeparate() ? ["parameters"] : Object.keys(SCRIPTS);
+  return [hint("הסקריפטים רצים בשרת, ולכן הם משפיעים גם על ייצוא, על תזמונים ועל ה-API. אין להם גישה לקבצים, לרשת או למסד."), me.allowScripts ? "" : el("p", { className: "notice", textContent: "אפשר לראות כאן את הסקריפטים של הדוח. כדי לשנות אותם נדרשת הרשאה." }),
+    isSeparate() ? hint("כשכל שאילתה מוצגת לחוד, סקריפטים של שורות ועיצוב כותבים בתוך כל שאילתה.") : "", ...keys.map(k => {
+      const [heading, about, example] = SCRIPTS[k];
+      const set = v => { report.scripts[k] = v; clearTimeout(scriptTimer); scriptTimer = setTimeout(() => { drawTabs(); refreshLayout(); }, 900); };
+      const editor = codeEditor(k, report.scripts[k], set, { label: heading, rows: 5 });
+      const use = me.allowScripts && !report.scripts[k].trim() ? button("התחלה מהדוגמה", () => { editor.area.value = example; report.scripts[k] = example; use.remove(); drawTabs(); editor.area.focus(); }, { className: "small" }) : null;
+      return el("div", { className: "band" }, el("h3", { textContent: heading }), hint(about), el("pre", { dir: "ltr", textContent: example, style: "margin:0 0 8px" }), use, editor.box);
+    })];
 }
 
 // ---- קישורים ----
@@ -631,7 +681,7 @@ function queryPanel() {
     const edit = button("עריכת השאילתה", () => {
       if (!confirm("אחרי המעבר לעריכה, הקישורים והסינון נקבעים רק בטקסט של השאילתה. אפשר לחזור לבנייה האוטומטית. להמשיך?")) return;
       const { sql, columns } = edit.result; built = structuredClone(report);
-      report.fields.forEach((f, i) => Object.assign(f, { kind: shown(f), table: "", column: columns[i], header: "", aggregate: "none", functions: [], formula: null }));
+      report.fields.filter(f => !f.script).forEach((f, i) => Object.assign(f, { kind: shown(f), table: "", column: columns[i], header: "", aggregate: "none", functions: [], formula: null }));
       Object.assign(report, { sql, links: [], filters: [] }); changed({ replan: true });
     }, { disabled: true });
     const blank = button("כתיבת שאילתה מאפס", () => { built = structuredClone(report); report = { ...empty(), id: report.id, name: report.name, parameters: report.parameters, sql: "SELECT " }; clearResult(); changed({ replan: true }); });
@@ -879,13 +929,13 @@ function startRun() {
   }, single = p => el("div", { className: "f" }, el("span", { textContent: `${p.label || p.name}${p.required ? " *" : ""}${found.includes(p.name) ? ` (פרמטר חדש, ${KINDS[p.kind]})` : ""}` }), parameterInput(p, valueOf(p), v => values[p.name] = v), p.hint ? el("span", { className: "type", textContent: p.hint }) : null);
   const inputs = groups.map(([category, list]) => groups.length > 1 || category !== NO_CATEGORY ? el("fieldset", {}, el("legend", { textContent: category }), ...list.map(one).filter(Boolean)) : el("div", { className: "form" }, ...list.map(one).filter(Boolean)));
   dialog("הרצת הדוח", report.procedure ? "הרצת הפרוצדורה" : "הרצה", [report.parameters.length && !procs.length ? hint("ערך ריק: התנאי שלו לא מופעל.") : null, ...inputs, procs.length ? el("p", { className: "notice", textContent: `${procs.length > 1 ? "ירוצו הפרוצדורות" : "תורץ הפרוצדורה"} ${procs.join(", ")}. רצות רק פרוצדורות שקוראות נתונים.` }) : null], () => {
-    const missing = report.parameters.find(p => p.required && !valueOf(p)); if (missing) throw new Error(`יש להזין ערך עבור ${missing.label || missing.name}.`);
+    const missing = report.parameters.find(p => p.required && !valueOf(p)); if (missing && !report.scripts.parameters.trim()) throw new Error(`יש להזין ערך עבור ${missing.label || missing.name}.`);
     guard(execute)(); // לא ממתינים: הדיאלוג נסגר וההרצה ממשיכה ברקע
   });
 }
 async function execute() {
   const used = Object.fromEntries(report.parameters.map(p => [p.name, valueOf(p)])), owner = report;
-  const sent = toServer(); let counted = null;
+  const sent = toServer(), asked = [...report.fields]; let counted = null;
   if (!report.procedure) {
     try { counted = await work("בודק כמה רשומות יחזרו,", (signal, headers) => json("/api/count", { report: sent, values: used }, { signal, headers })); }
     catch (e) { if (isSeparate() && e.status) counted = null; // השגיאה תוצג ליד השאילתה שלה, והאחרות ירוצו
@@ -896,10 +946,11 @@ async function execute() {
   if (isSeparate()) return executeSeparate(used, counted, owner);
   const r = await work("הדוח רץ,", (signal, headers) => json("/api/run", { report: sent, values: used }, { signal, headers }), expected(counted, schema.previewRows));
   if (owner !== report) return; // בינתיים נפתח דוח אחר
+  scriptKinds(r, asked);
   if (report.procedure || report.sql !== null || report.combine) {
     // שדה שהוסר מהשאילתה מוסר גם מהדוח
-    if (!report.procedure) for (const f of report.fields.filter(f => !r.sourceColumns.some(c => c.header === f.column))) dropField(f);
-    for (const [i, c] of r.sourceColumns.entries()) { const f = report.fields.find(x => x.column === c.header); if (f) f.kind = c.kind; else report.fields.splice(report.combine ? i : report.fields.length, 0, { uid: uid(), table: "", column: c.header, header: "", kind: c.kind, aggregate: "none", format: report.combine ? c.format : {}, functions: [] }); }
+    if (!report.procedure) for (const f of report.fields.filter(f => !f.script && !r.sourceColumns.some(c => c.header === f.column))) dropField(f);
+    for (const [i, c] of r.sourceColumns.entries()) { const f = report.fields.find(x => !x.script && x.column === c.header); if (f) f.kind = c.kind; else report.fields.splice(report.combine ? i : report.fields.length, 0, { uid: uid(), table: "", column: c.header, header: "", kind: c.kind, aggregate: "none", format: report.combine ? c.format : {}, functions: [] }); }
     drawTabs(); drawPanel();
   }
   drawResult(r, used, counted); $("result").scrollIntoView({ behavior: "smooth", block: "start" });
@@ -913,11 +964,12 @@ function reportTable(r) {
     if (c?.width) e.style.width = e.style.minWidth = c.width + "px";
     return e;
   };
+  const paint = (td, s) => { if (s) Object.assign(td.style, { color: s.color || "", background: s.background || "", fontWeight: s.bold ? "700" : "", fontStyle: s.italic ? "italic" : "" }); };
   const body = el("tbody");
   for (const row of r.rows) {
     const tr = el("tr", { className: row.kind + (row.pageBreakAfter ? " break" : "") }), pad = row.kind === "groupHeader" || row.kind === "groupFooter" ? 9 + row.level * 18 : 0;
     if (row.text !== null && row.cells.every(c => c === "")) { const td = el("td", { colSpan: r.columns.length, textContent: row.text }); if (pad) td.style.paddingInlineStart = pad + "px"; tr.append(td); }
-    else row.cells.forEach((c, i) => { const td = i === 0 && row.text !== null ? el("td", { textContent: row.text }) : cell("td", c, r.columns[i]); if (i === 0 && pad) td.style.paddingInlineStart = pad + "px"; tr.append(td); });
+    else row.cells.forEach((c, i) => { const td = i === 0 && row.text !== null ? el("td", { textContent: row.text }) : cell("td", c, r.columns[i]); paint(td, row.styles?.[i]); if (i === 0 && pad) td.style.paddingInlineStart = pad + "px"; tr.append(td); });
     body.append(tr);
   }
   return el("table", { className: "report" }, el("thead", {}, el("tr", {}, ...r.columns.map(c => cell("th", c.header, { ...c, kind: "" })))), body);
@@ -942,7 +994,8 @@ const headingBlock = (h, fallback = "") => el("div", { className: "heading" }, h
 function drawHeading() { if (last?.at) $("output").querySelector(".heading")?.replaceWith(headingBlock(headingOf(last.at, last.by))); }
 function drawResult(r, used, counted = last?.counted, rows = last?.rows) {
   last = { runId: r.runId, values: used, counted, rows, at: r.at, by: r.by };
-  drawUsed(used, counted); $("views").hidden = true;
+  // הערכים שמוצגים הם אלה שהדוח רץ איתם. בהרצה חוזרת נשלחים הערכים שהוזנו, והסקריפט רץ עליהם שוב.
+  drawUsed({ ...used, ...Object.fromEntries(Object.entries(r.values || {}).map(([k, v]) => [k, v ?? ""])) }, counted); $("views").hidden = true;
   $("messages").replaceChildren(...notesOf(r), moreButton(r, rows, async () => {
     const run = last, more = await work("מביא עוד שורות,", (signal, headers) => json("/api/run", { report: toServer(), values: run.values, runId: run.runId, cachedOnly: procedures().length > 0, rows: schema.printRows }, { signal, headers }), expected(counted, schema.printRows));
     if (last === run) drawResult(more, run.values, counted, schema.printRows);
@@ -1307,7 +1360,7 @@ async function dictionaryDialog() {
 }
 
 // ---- משתמשים ----
-let me = { usersEnabled: false, loggedIn: true, isAdmin: true, allowSql: true };
+let me = { usersEnabled: false, loggedIn: true, isAdmin: true, allowSql: true, allowScripts: false };
 async function loadMe() {
   me = await json("/api/me");
   document.body.classList.toggle("locked", !me.loggedIn); $("login").hidden = me.loggedIn;
@@ -1323,7 +1376,7 @@ $("login").onsubmit = async e => {
 };
 $("logout").onclick = guard(async () => { if (unsaved() && !confirm("יש שינויים שלא נשמרו. לצאת?")) return; report = empty(); await call("/api/logout", {}); location.reload(); });
 $("users").onclick = guard(async () => {
-  const data = await json("/api/users"), list = data.users.map(u => ({ ...u, oldName: u.name, password: "" })), profiles = data.profiles.map(p => ({ topics: [], tables: [], hiddenFields: [], procedures: [], allowSql: false, ...Object.fromEntries(Object.entries(p).filter(([, v]) => v !== null)) }));
+  const data = await json("/api/users"), list = data.users.map(u => ({ ...u, oldName: u.name, password: "" })), profiles = data.profiles.map(p => ({ topics: [], tables: [], hiddenFields: [], procedures: [], allowSql: false, allowScripts: false, ...Object.fromEntries(Object.entries(p).filter(([, v]) => v !== null)) }));
   if (!list.length) list.push({ name: "", isAdmin: true, profile: null, password: "" });
   const userRows = el("div"), profileBox = el("div"); let current = profiles[0] || null;
   const topics = [...new Set(words.topics.values())].sort((a, b) => a.localeCompare(b, "he")), has = (l, v) => l.some(x => x.toLowerCase() === v.toLowerCase());
@@ -1336,19 +1389,19 @@ $("users").onclick = guard(async () => {
   }), button("הוספת משתמש", () => { list.push({ name: "", isAdmin: false, profile: profiles[0]?.name || null, password: "" }); drawUsers(); }, { className: "small" }));
   const drawProfile = () => {
     const head = el("div", { className: "row" }, profiles.length ? select(profiles.map((p, i) => [String(i), p.name]), String(profiles.indexOf(current)), v => { current = profiles[v]; drawProfile(); }, "פרופיל") : null,
-      button("פרופיל חדש", () => { const n = prompt("שם הפרופיל:")?.trim(); if (!n || has(profiles.map(p => p.name), n)) return; profiles.push(current = { name: n, topics: [], tables: [], hiddenFields: [], procedures: [], allowSql: false }); drawProfile(); drawUsers(); }, { className: "small" }),
+      button("פרופיל חדש", () => { const n = prompt("שם הפרופיל:")?.trim(); if (!n || has(profiles.map(p => p.name), n)) return; profiles.push(current = { name: n, topics: [], tables: [], hiddenFields: [], procedures: [], allowSql: false, allowScripts: false }); drawProfile(); drawUsers(); }, { className: "small" }),
       current ? button("מחיקת הפרופיל", () => { if (list.some(u => u.profile === current.name)) return alert("יש משתמשים בפרופיל הזה. קודם מעבירים אותם לפרופיל אחר."); profiles.splice(profiles.indexOf(current), 1); current = profiles[0] || null; drawProfile(); drawUsers(); }, { className: "small" }) : null);
     if (!current) return profileBox.replaceChildren(head, hint("פרופיל קובע אילו טבלאות ושדות המשתמשים שלו רואים."));
     const p = current, fields = el("div"), q = el("input", { type: "search", placeholder: "חיפוש טבלה להוספה", ariaLabel: "חיפוש טבלה" }), extra = el("div");
     const drawExtra = () => { const w = q.value.trim().toLowerCase(), found = schema.tables.filter(t => has(p.tables, t.id) || (w && `${t.id} ${describeTable(t)}`.toLowerCase().includes(w))).slice(0, 60); extra.replaceChildren(found.length ? checks(found.map(t => t.id), p.tables, tableName) : hint("לא נוספו טבלאות בודדות.")); };
     q.oninput = drawExtra; drawExtra();
     const drawFields = id => { const t = table(id); fields.replaceChildren(t ? checks(t.columns.map(c => `${t.id}.${c.name}`), p.hiddenFields, v => fieldName(t.id, v.slice(t.id.length + 1)), true) : ""); };
-    const sql = el("input", { type: "checkbox", checked: p.allowSql }), rows = el("input", { type: "checkbox", checked: !!p.allRows }); sql.onchange = () => p.allowSql = sql.checked; rows.onchange = () => p.allRows = rows.checked;
+    const sql = el("input", { type: "checkbox", checked: p.allowSql }), rows = el("input", { type: "checkbox", checked: !!p.allRows }), code = el("input", { type: "checkbox", checked: !!p.allowScripts }); code.onchange = () => p.allowScripts = code.checked; sql.onchange = () => p.allowSql = sql.checked; rows.onchange = () => p.allRows = rows.checked;
     const visible = () => schema.tables.filter(t => has(p.tables, t.id) || has(p.topics, topicOf(t))), pick = el("div");
     const drawPick = () => pick.replaceChildren(select([["", "בחירת טבלה"], ...visible().map(t => [t.id, tableName(t.id) + (p.hiddenFields.some(h => h.toLowerCase().startsWith(t.id.toLowerCase() + ".")) ? " *" : "")])], "", drawFields, "טבלה לבחירת שדות")); pick.onfocusin = null; drawPick();
     profileBox.replaceChildren(head, el("strong", { textContent: "נושאים מותרים" }), topics.length ? checks(topics, p.topics) : hint("עוד אין נושאים. מגדירים אותם במילון."), el("div", { className: "row", style: "margin-top:8px" }, el("strong", { textContent: "טבלאות נוספות" }), q), extra,
       el("div", { className: "row", style: "margin-top:8px" }, el("strong", { textContent: "שדות מותרים בטבלה" }), pick, button("עדכון הרשימה", () => { drawPick(); fields.replaceChildren(); }, { className: "small", title: "אחרי שינוי בנושאים או בטבלאות" })), fields,
-      ...(schema.procedures.length ? [el("strong", { textContent: "פרוצדורות מותרות" }), checks(schema.procedures.filter(x => !x.blocked).map(x => x.id), p.procedures)] : []), check("לאפשר שאילתות חופשיות (עוקף את כל ההגבלות שלמעלה)", sql), check("לראות נתונים של כל העובדים (בלי הרשאות הרוחב)", rows));
+      ...(schema.procedures.length ? [el("strong", { textContent: "פרוצדורות מותרות" }), checks(schema.procedures.filter(x => !x.blocked).map(x => x.id), p.procedures)] : []), check("לאפשר שאילתות חופשיות (עוקף את כל ההגבלות שלמעלה)", sql), check("לאפשר כתיבה ושינוי של סקריפטים ב-JavaScript. סקריפטים שכבר נמצאים בדוחות שמורים רצים אצל כולם", code), check("לראות נתונים של כל העובדים (בלי הרשאות הרוחב)", rows));
   };
   // ---- הרשאות רוחב ----
   const rowsBox = el("div", { className: "form" }), full = await json(`/api/schema?database=${encodeURIComponent(database)}&all=true`); let rule = data.rows ? structuredClone(data.rows) : null;

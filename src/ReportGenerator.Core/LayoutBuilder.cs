@@ -6,7 +6,7 @@ public enum RowKind { GroupHeader, Detail, GroupFooter, Total }
 /// שורה בדוח המוכן. Cells הוא באורך מספר העמודות המוצגות. Text הוא כיתוב של שורת קבוצה או סיכום,
 /// והוא תמיד בעמודה הראשונה, שבשורה כזאת ריקה.
 /// </summary>
-public sealed record ReportRow(RowKind Kind, int Level, object?[] Cells, string? Text = null, bool PageBreakAfter = false);
+public sealed record ReportRow(RowKind Kind, int Level, object?[] Cells, string? Text = null, bool PageBreakAfter = false, CellStyle?[]? Styles = null);
 
 public sealed record ReportLayout(IReadOnlyList<OutputColumn> Columns, IReadOnlyList<ReportRow> Rows, bool Truncated);
 
@@ -38,7 +38,7 @@ public static class LayoutBuilder
         {
             if (level == groups.Count)
             {
-                for (var i = from; i < to; i++) output.Add(new ReportRow(RowKind.Detail, level, visible.Select(c => rows[i][c]).ToArray()));
+                for (var i = from; i < to; i++) output.Add(new ReportRow(RowKind.Detail, level, visible.Select(c => rows[i][c]).ToArray(), Styles: Styled(rows[i])));
                 return;
             }
             var g = groups[level];
@@ -75,6 +75,8 @@ public static class LayoutBuilder
             }
             if (loose.Count > 0) output.Add(Line(kind, level, string.Join("  |  ", loose.Select(i => Caption(i, from, to, first: false)))));
         }
+
+        CellStyle?[]? Styled(object?[] row) => result.Styles?.TryGetValue(row, out var s) == true ? visible.Select(c => CellStyle.Merge(s.All, s.Cells.GetValueOrDefault(c))).ToArray() : null;
 
         ReportRow Line(RowKind kind, int level, string text) => new(kind, level, new object?[visible.Count], text);
 

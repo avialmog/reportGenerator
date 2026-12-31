@@ -69,7 +69,7 @@ public static class DataExporter
 
     private static List<int> Shown(ReportResult r) => Enumerable.Range(0, r.Columns.Count).Where(i => !r.Columns[i].Format.Hidden).ToList();
 
-    private static List<string> Unique(IEnumerable<string> names, string? separator = null)
+    internal static List<string> Unique(IEnumerable<string> names, string? separator = null)
     {
         var used = new HashSet<string>(); var result = new List<string>();
         foreach (var name in names) { var unique = name; for (var n = 2; !used.Add(unique); n++) unique = separator is null ? $"{name} ({n})" : $"{name}{separator}{n}"; result.Add(unique); }

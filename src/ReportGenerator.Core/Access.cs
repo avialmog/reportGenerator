@@ -4,7 +4,7 @@ namespace ReportGenerator.Core;
 /// מה מותר לראות. Topics ו-Tables הם רשימת היתר: טבלה שלא נמצאת בהן לא מוצגת. HiddenFields הם שדות חסומים, "סכמה.טבלה.שדה" או שם שדה בכל הטבלאות.
 /// </summary>
 public sealed record Profile(string Name, IReadOnlyList<string>? Topics = null, IReadOnlyList<string>? Tables = null, IReadOnlyList<string>? HiddenFields = null,
-    IReadOnlyList<string>? Procedures = null, bool AllowSql = false, bool AllRows = false);
+    IReadOnlyList<string>? Procedures = null, bool AllowSql = false, bool AllRows = false, bool AllowScripts = false);
 
 /// <summary>
 /// מה נכלל במחולל, לכל המשתמשים. OnlyTopics: רק טבלאות ששויכו לנושא. HiddenFields הם "סכמה.טבלה.שדה".
@@ -27,6 +27,9 @@ public sealed record UserAccess(string? Name, bool IsAdmin, Profile? Profile, Ro
 
     /// <summary>שאילתה חופשית עוקפת את הגבלת השדות, ולכן היא דורשת היתר מפורש. היא גם עוקפת את הסינון לפי עובדים, ולכן היא חסומה כשיש כזה.</summary>
     public bool AllowSql => IsAdmin || Profile?.AllowSql == true && Rows is null;
+
+    /// <summary>לכתוב ולשנות סקריפטים. סקריפט שכבר נמצא בדוח שמור רץ אצל כולם, כי הוא רואה רק את השורות שהמשתמש עצמו קיבל.</summary>
+    public bool AllowScripts => IsAdmin || Profile?.AllowScripts == true;
 
     /// <summary>
     /// מחזיר מבנה שיש בו רק מה שמותר. כל שלבי הדוח עובדים מול המבנה הזה, ולכן טבלה או שדה חסומים פשוט לא קיימים עבורם.

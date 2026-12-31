@@ -622,6 +622,88 @@ await Test("המרה ל-PDF עם LibreOffice", async () =>
     var writer = new PdfWriter(); foreach (var f in files) writer.AddPages(new PdfFile(f)); var m = new MemoryStream(); writer.Write(m); Equal(2, new PdfFile(m.ToArray()).Pages().Count);
 });
 
+// ---- סקריפטים ב-JavaScript ----
+var engine = new V8Engine(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Scripts:TimeoutSeconds"] = "2", ["Scripts:MemoryMegabytes"] = "64" }).Build());
+var scripts = new ScriptRunner(engine); var none = new Dictionary<string, string?>();
+ReportResult Sales() => new([Out("לקוח", FieldKind.Text), Out("סכום", FieldKind.Decimal), Out("תאריך", FieldKind.Date), Out("מזהה", FieldKind.Integer)],
+    [["א", 10.10m, new DateTime(2026, 3, 1), 9007199254740993L], ["ב", 250m, new DateTime(2026, 12, 31, 8, 15, 0), 2L], ["א", null, null, 3L]], false);
+ReportField[] plain = [new("", "לקוח"), new("", "סכום"), new("", "תאריך"), new("", "מזהה")];
+(ReportResult Result, IReadOnlyList<string> Warnings) Scripted(ReportDefinition r) => scripts.Apply(r, Sales().MatchByName(r.Fields), true, ParameterResolver.Resolve(r, null), default);
+
+await Sync("שדה JavaScript", () =>
+{
+    ReportField J(string name, string code) => new("", name, Script: code);
+    var (r, _) = Scripted(new(null, [.. plain, J("כפול", "row[\"סכום\"] * 2"), J("גודל", "if (row[\"סכום\"] > 100) return 'גדול';\nreturn 'קטן';"), J("שנה", "row[\"תאריך\"]?.getFullYear()"), J("מחר", "row['תאריך'] && new Date(row['תאריך'].getTime() + 864e5);"), J("סך", "rows.reduce((a, x) => a + x['סכום'], 0) + index"), J("חלקי", "0.1 + 0.2"), J("על כפול", "row['כפול'] > 100")]));
+    Equal(20.2m, (decimal)r.Rows[0][4]!); Equal(500m, Convert.ToDecimal(r.Rows[1][4])); Equal(FieldKind.Decimal, r.Columns[4].Kind); Equal("קטן,גדול,קטן", string.Join(",", r.Rows.Select(x => x[5])));
+    Equal(2026L, (long)r.Rows[0][6]!); Equal(null, r.Rows[2][6]); Equal(FieldKind.Integer, r.Columns[6].Kind); Equal(new DateTime(2027, 1, 1, 8, 15, 0), (DateTime)r.Rows[1][7]!); Equal(FieldKind.Date, r.Columns[7].Kind);
+    Equal(262.1m, Convert.ToDecimal(r.Rows[2][8])); Equal(0.3m, (decimal)r.Rows[0][9]!); Equal(true, (bool)r.Rows[1][10]!); Equal(FieldKind.Boolean, r.Columns[10].Kind);
+    Equal(9007199254740993L, (long)r.Rows[0][3]!); Equal(false, r.Columns[4].Format.Hidden);
+    // מיון, קיבוץ וסיכום לפי שדה שהסקריפט חישב
+    ReportDefinition grouped = new(null, [.. plain, J("כפול", "row['סכום'] * 2"), J("ג", "row['סכום'] > 100 ? 'גדול' : 'קטן'")], Sorts: [new(4, true)], Groups: [new(5)], Totals: [new(4, Summary.Sum)]);
+    var layout = LayoutBuilder.Build(Scripted(grouped).Result, grouped, false); Equal("ג: גדול", layout.Rows[0].Text); Equal(520.2m, Convert.ToDecimal(layout.Rows[^1].Cells[4]));
+});
+await Sync("סקריפט שמעבד שורות", () =>
+{
+    ReportDefinition R(string code, params GroupLevel[] groups) => new(null, plain, Groups: groups, Scripts: new(Rows: code));
+    var (r, notes) = Scripted(R("return rows.filter(r => r['סכום']).map(r => ({ ...r, 'לקוח': r['לקוח'] + '!' })).reverse();"));
+    Equal("ב!,א!", string.Join(",", r.Rows.Select(x => x[0]))); Equal(9007199254740993L, (long)r.Rows[1][3]!); Equal(10.10m, (decimal)r.Rows[1][1]!); Equal(0, notes.Count);
+    (r, notes) = Scripted(R("rows[2]['סכום'] = 7; rows.push({ 'לקוח': 'חדש', 'סכום': 1.5, 'טעות': 1 });")); Equal(4, r.Rows.Count); Equal(1.5m, (decimal)r.Rows[3][1]!); Equal(null, r.Rows[3][2]); Equal(typeof(decimal), r.Rows[2][1]!.GetType()); Contains("טעות", notes.Single());
+    Equal("א,א,ב", string.Join(",", Scripted(R("rows.reverse()", new GroupLevel(0))).Result.Rows.Select(x => x[0])));
+    Equal(0, Scripted(R("return []")).Result.Rows.Count);
+    var original = Sales(); scripts.Apply(R("for (const r of rows) r['לקוח'] = 'x'"), original, false, none, default); Equal("א", (string)original.Rows[0][0]!);
+});
+await Sync("עיצוב מותנה, גם ב-Excel", () =>
+{
+    ReportDefinition r = new(null, plain, Groups: [new(0)], Scripts: new(Style: "row['סכום'] > 100 ? { background: '#fee', cells: { 'סכום': { color: 'Red', bold: true } } } : null"));
+    var layout = LayoutBuilder.Build(Scripted(r).Result, r, false); var row = layout.Rows.Single(x => x.Styles is not null);
+    Equal(new CellStyle("#ff0000", "#ffeeee", true), row.Styles![0]!); Equal(new CellStyle(null, "#ffeeee"), row.Styles[1]!);
+    var m = new MemoryStream(); XlsxExporter.Write(m, layout, new()); using var zip = new ZipArchive(new MemoryStream(m.ToArray())); using var text = new StreamReader(zip.GetEntry("xl/styles.xml")!.Open()); var xml = text.ReadToEnd();
+    Contains("<font><b/><sz val=\"11\"/><color rgb=\"FFFF0000\"/>", xml); Contains("<fgColor rgb=\"FFFFEEEE\"/>", xml); System.Xml.Linq.XDocument.Parse(xml);
+    Throws("לא מוכר", () => Scripted(r with { Scripts = new(Style: "({ color: 'url(x)' })") })); Throws("size", () => Scripted(r with { Scripts = new(Style: "({ size: 3 })") }));
+});
+await Sync("סקריפט פרמטרים", () =>
+{
+    ReportDefinition R(string code) => new(null, [], Parameters: [new("From", null, FieldKind.Date, Required: true), new("To", null, FieldKind.Date, RangeStart: "From"), new("M", null, FieldKind.Month), new("N", null, FieldKind.Decimal), new("L", null, FieldKind.Integer, Multiple: true)], Scripts: new(Parameters: code));
+    var v = scripts.Parameters(R("params.From ??= new Date(params.M.getFullYear(), params.M.getMonth(), 1); return { M: new Date(2026, 0, 1), L: [...params.L, 7] };"), new Dictionary<string, string?> { ["M"] = "2026-12", ["N"] = "1.10", ["L"] = "[1,2]" }, default)!;
+    Equal("2026-12-01", v["From"]); Equal("2026-01", v["M"]); Equal("1.10", v["N"]); Equal("[\"1\",\"2\",\"7\"]", v["L"]);
+    Throws("רק עד שנה", () => scripts.Parameters(R("if (true) throw new Error('רק עד שנה');"), none, default)); Throws("אין פרמטר בשם \"Frm\"", () => scripts.Parameters(R("params.Frm = 1"), none, default));
+    Throws("יש להזין ערך", () => ParameterResolver.Resolve(R("x"), scripts.Parameters(R("params.N = 1"), none, default)));
+});
+await Sync("טעויות בסקריפט, והגבלות", () =>
+{
+    ReportDefinition J(string code) => new(null, [.. plain, new("", "ח", Script: code)]);
+    Throws("אין שדה בשם \"סכוםם\"", () => Scripted(J("row['סכוםם']"))); Throws("חסר return", () => Scripted(J("const x = 1;"))); Throws("SyntaxError", () => Scripted(J("row[")));
+    Throws("רשומה 1, שורת קוד 2: ReferenceError", () => Scripted(J("const a = 1;\nreturn nope + a;"))); Throws("אובייקט", () => Scripted(J("({})")));
+    Throws("SyntaxError", () => scripts.Check("rows", "for (", default)); scripts.Check("field", "require('fs')", default);
+    // אין גישה לקבצים, לרשת או ל-.NET
+    Equal("undefined,undefined,undefined,undefined", (string)Scripted(J("[typeof require, typeof fetch, typeof host, typeof System].join()")).Result.Rows[0][4]!);
+    Throws("2 שניות", () => Scripted(J("while (true) {} return 1"))); Throws("נעצר", () => Scripted(J("const a = []; while (true) a.push(new Array(1000).fill(index)); return 1")));
+    Throws("כבויה", () => new ScriptRunner(new V8Engine(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Scripts:Enabled"] = "false" }).Build())).Check("field", "1", default));
+});
+await Test("סקריפט רץ בלי הרשאה רק אם הוא כבר שמור", async () =>
+{
+    var folder = Directory.CreateTempSubdirectory().FullName;
+    try
+    {
+        var store = new ReportStore(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Reports:Folder"] = folder }).Build(), new FakeEnvironment(), Microsoft.Extensions.Logging.Abstractions.NullLogger<ReportStore>.Instance);
+        UserAccess writer = new("כותב", false, new Profile("p", AllowScripts: true)), reader = new("קורא", false, new Profile("q"));
+        ReportDefinition r = new("א", [F("Orders", "OrderId"), new("", "x", Script: "1")], Scripts: new(Rows: "rows.pop()")), changed = r with { Scripts = new(Rows: "rows.push({})") };
+        async Task Refused(Func<Task> a) { try { await a(); } catch (ReportException e) { Contains("הרשאה", e.Message); return; } throw new Exception("לא נחסם"); }
+        await Refused(() => store.SaveAsync(null, r, default, reader)); await Refused(() => store.DemandScriptsAsync(r, reader, default));
+        await Refused(() => store.ImportAsync(JsonSerializer.SerializeToElement(r, Json.Options), default, reader));
+        await store.SaveAsync(null, r, default, writer); await store.DemandScriptsAsync(r, reader, default); await store.SaveAsync(null, r with { Name = "ב" }, default, reader);
+        await Refused(() => store.DemandScriptsAsync(changed, reader, default)); await Refused(() => store.DemandScriptsAsync(new("ג", [], Combine: new(CombineMode.UnionAll, [new("1", changed)])), reader, default));
+        await Refused(() => store.DemandScriptsAsync(r with { Scripts = new(Parameters: "rows.pop()") }, reader, default));
+    }
+    finally { Directory.Delete(folder, true); }
+});
+await Sync("שדה JavaScript ב-SQL", () =>
+{
+    ReportDefinition r = new(null, [new("", "ח", Script: "1"), F("Customers", "City"), F("Customers", "CustomerId", Aggregate.Count)], Sorts: [new(0), new(1)]); var q = Build(r);
+    Contains("NULL AS [c0]", q.Sql); Contains("GROUP BY t0.[City]", q.Sql); Contains("ORDER BY [c1]", q.Sql); Equal(3, q.Columns.Count);
+    var (sql, names) = SqlBuilder.BuildEditable(schema, r, JoinPlanner.Plan(schema, r)); Equal(2, names.Count); Contains("ORDER BY [City]", sql); if (sql.Contains("NULL")) throw new Exception(sql);
+});
+
 // ---- מול SQL Server אמיתי ----
 if (Environment.GetEnvironmentVariable("REPORT_TEST_CONNECTION") is { Length: > 0 } connection)
 {
@@ -708,6 +790,17 @@ if (Environment.GetEnvironmentVariable("REPORT_TEST_CONNECTION") is { Length: > 
         await Rows(customers.Count + haifa, true, Combined(CombineMode.UnionAll, true, cities, one)); await Rows(distinct, true, Combined(CombineMode.Union, false, cities, one)); await Rows(1, true, Combined(CombineMode.Intersect, false, cities, one)); await Rows(distinct - 1, true, Combined(CombineMode.Except, false, cities, one));
         await Rows(distinct, false, Combined(CombineMode.Union, false, cities, ordered)); await Rows(distinct, true, Combined(CombineMode.Union, false, unnamed, cities));
         Equal((long)distinct, (await runner.CountAsync(UserAccess.Full, new("x", [], Combine: new(CombineMode.Union, [new("א", cities), new("ב", unnamed)])), null, default)).Rows);
+    });
+    await Test("סקריפטים על SQL Server", async () =>
+    {
+        var runner = new ReportRunner(database, config, new Microsoft.Extensions.Caching.Memory.MemoryCache(new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions { SizeLimit = 100000 }), engine);
+        ReportDefinition r = new("x", [F("Orders", "OrderId"), new("", "הפוך", Script: "-row.OrderId")], Sorts: [new(1)], Filters: [new("dbo.Orders", "OrderId", FilterOperator.LessOrEqual, Parameter: "עד")], Parameters: [new("עד", null, FieldKind.Integer, Required: true)], Scripts: new("params.עד ??= 103"));
+        Task<RunOutcome> Run(ReportDefinition d, string? id = null, bool cached = false) => runner.RunAsync(UserAccess.Full, d, null, 100, id, cached, default);
+        var first = await Run(r); Equal("103,102,101", string.Join(",", first.Raw.Rows.Select(x => x[0]))); Equal("103", first.Values!["עד"]); Equal(3L, (await runner.CountAsync(UserAccess.Full, r, null, default)).Rows);
+        // שינוי בסקריפט רץ על התוצאה השמורה, בלי פנייה למסד
+        var again = await Run(r with { Scripts = r.Scripts! with { Rows = "return rows.slice(0, 1)" } }, first.RunId, true); Equal(1, again.Raw.Rows.Count); Equal(first.RunId, again.RunId); Equal(3, (await Run(r, first.RunId, true)).Raw.Rows.Count);
+        var sql = await Run(new("s", [new("", "City"), new("", "אורך", Script: "row.City.length")], Sql: "SELECT City FROM dbo.Customers WHERE City IS NOT NULL")); Equal(FieldKind.Integer, sql.Raw.Columns[1].Kind); Equal((long)((string)sql.Raw.Rows[0][0]!).Length, (long)sql.Raw.Rows[0][1]!); Equal(1, sql.SourceColumns.Count);
+        var both = await Run(new("c", [], Combine: new(CombineMode.UnionAll, [new("א", new(null, [F("Customers", "CustomerId"), new("", "ח", Script: "'א'")])), new("ב", new(null, [F("Customers", "CustomerId"), new("", "ח", Script: "'ב'")]))]))); Equal(null, both.Sql); Equal("אב", string.Concat(both.Raw.Rows.Select(x => x[1]).Distinct()));
     });
     await Test("הרשאות רוחב על SQL Server", async () =>
     {

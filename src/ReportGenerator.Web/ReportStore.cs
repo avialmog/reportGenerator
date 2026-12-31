@@ -43,6 +43,7 @@ public sealed class ReportStore
     public async Task<SavedReport> SaveAsync(Guid? id, ReportDefinition definition, CancellationToken ct, UserAccess? user = null)
     {
         if (string.IsNullOrWhiteSpace(definition.Name)) throw new ReportException("יש לתת שם לדוח לפני השמירה.");
+        await DemandScriptsAsync(definition, user, ct);
         await _write.WaitAsync(ct);
         try
         {
@@ -64,6 +65,7 @@ public sealed class ReportStore
         }
         catch (JsonException) { }
         if (d is null || !IsComplete(d)) throw new ReportException("הקובץ אינו קובץ דוח תקין.");
+        await DemandScriptsAsync(d, user, ct);
 
         await _write.WaitAsync(ct);
         try
@@ -82,6 +84,17 @@ public sealed class ReportStore
         if (Find(id) is not { } file) return;
         if (user is { IsAdmin: false }) DemandOwner(await GetAsync(id, ct), user);
         File.Delete(file);
+    }
+
+    /// <summary>
+    /// מי שאין לו הרשאה לכתוב סקריפטים יכול להריץ ולשמור רק סקריפט שכבר נמצא, מילה במילה, בדוח שמור. הממשק שולח את הדוח עצמו ולא את המזהה שלו, ולכן זה נבדק כאן.
+    /// </summary>
+    public async Task DemandScriptsAsync(ReportDefinition report, UserAccess? user, CancellationToken ct)
+    {
+        if (user is null || user.AllowScripts) return;
+        var used = ReportScripts.Of(report).ToHashSet(); if (used.Count == 0) return;
+        used.ExceptWith((await ListAsync(ct)).SelectMany(r => ReportScripts.Of(r.Definition)));
+        if (used.Count > 0) throw new ReportException("למשתמש הזה אין הרשאה לכתוב או לשנות סקריפטים. אפשר להריץ סקריפטים שכבר נמצאים בדוחות שמורים.");
     }
 
     /// <summary>כל משתמש יכול להריץ דוח שמור, אבל רק מי שיצר אותו, או מנהל, יכול לשנות או למחוק.</summary>

@@ -5,7 +5,11 @@ using ReportGenerator.Core;
 namespace ReportGenerator.Web;
 
 public sealed record RunOutcome(string RunId, ReportLayout Layout, string? Sql, IReadOnlyList<string> Warnings, IReadOnlyDictionary<string, object?> Outputs,
-    IReadOnlyList<OutputColumn> SourceColumns, ReportResult Raw, DateTime At);
+    IReadOnlyList<OutputColumn> SourceColumns, ReportResult Raw, DateTime At)
+{
+    /// <summary>הערכים שאיתם הדוח רץ, כשסקריפט הפרמטרים יכול לשנות אותם.</summary>
+    public IReadOnlyDictionary<string, string?>? Values { get; init; }
+}
 
 public sealed class StaleResultException() : Exception("הדוח השתנה או שהתוצאה כבר לא שמורה. יש להריץ אותו שוב.");
 
@@ -13,11 +17,28 @@ public sealed class StaleResultException() : Exception("הדוח השתנה או
 /// מריץ דוח ושומר את התוצאה בזיכרון לזמן קצר. כך שינוי עיצוב לא פונה שוב למסד,
 /// וייצוא של פרוצדורה לא מריץ אותה פעם שנייה.
 /// </summary>
-public sealed partial class ReportRunner(SqlServerDatabase database, IConfiguration config, IMemoryCache cache)
+public sealed partial class ReportRunner(SqlServerDatabase database, IConfiguration config, IMemoryCache cache, IScriptEngine? engine = null)
 {
     private sealed record CachedRun(string Signature, ReportResult Raw, IReadOnlyDictionary<string, object?> Outputs, IReadOnlyList<string> Warnings)
     {
         public DateTime At { get; } = DateTime.Now; // תאריך ההפקה הוא הזמן שבו הנתונים נקראו
+    }
+
+    private readonly ScriptRunner? _scripts = engine is null ? null : new ScriptRunner(engine);
+    private ScriptRunner Scripts => _scripts ?? throw new ReportException("הרצת סקריפטים לא זמינה.");
+
+    /// <summary>הערכים אחרי סקריפט הפרמטרים. בלי סקריפט כזה הם חוזרים כמו שהם.</summary>
+    public IReadOnlyDictionary<string, string?>? Inputs(ReportDefinition report, IReadOnlyDictionary<string, string?>? values, CancellationToken ct) =>
+        ReportScripts.Text(report.Scripts?.Parameters) is null ? values : Scripts.Parameters(report, values, ct);
+
+    /// <summary>השלב האחרון לפני העיצוב: סקריפטים ומיון. הוא רץ על עותק, כדי ששינוי בסקריפט לא ידרוש פנייה חדשה למסד.</summary>
+    private RunOutcome Finish(ReportDefinition report, RunOutcome run, bool sort, IReadOnlyDictionary<string, string?>? values, CancellationToken ct)
+    {
+        var raw = run.Raw; IReadOnlyList<string> notes = [];
+        if (report.Fields.Any(f => ReportScripts.Text(f.Script) is not null) || ReportScripts.Text(report.Scripts?.Rows) is not null || ReportScripts.Text(report.Scripts?.Style) is not null)
+            (raw, notes) = Scripts.Apply(report, raw, sort, ParameterResolver.Resolve(report with { Parameters = Combiner.Parameters(report) }, values), ct);
+        else if (sort) raw = LayoutBuilder.Sort(raw, report);
+        return run with { Raw = raw, Layout = LayoutBuilder.Build(raw, report, sortRows: false), Warnings = [.. run.Warnings, .. notes], Values = ReportScripts.Text(report.Scripts?.Parameters) is null ? null : values };
     }
 
     public int PreviewRows => config.GetValue("Reports:PreviewRows", 500);
@@ -29,6 +50,7 @@ public sealed partial class ReportRunner(SqlServerDatabase database, IConfigurat
     public async Task<RunOutcome> RunAsync(UserAccess access, ReportDefinition report, IReadOnlyDictionary<string, string?>? values, int limit, string? runId, bool cachedOnly, CancellationToken ct)
     {
         report = report with { Fields = report.Fields ?? [] };
+        values = Inputs(report, values, ct);
         if (report.Combine is not null) return await RunCombinedAsync(access, report, values, limit, runId, cachedOnly, ct);
         var name = database.Resolve(report.Database);
         var identity = database.Identity(name);
@@ -50,9 +72,7 @@ public sealed partial class ReportRunner(SqlServerDatabase database, IConfigurat
                     outcome.MoreResultSets ? ["הפרוצדורה החזירה כמה טבלאות תוצאה. מוצגת הראשונה."] : []);
                 runId = Store(cached);
             }
-            var matched = LayoutBuilder.Sort(cached.Raw.MatchByName(report.Fields), report);
-            var layout = LayoutBuilder.Build(matched, report, sortRows: false);
-            return new RunOutcome(runId!, layout, null, cached.Warnings, cached.Outputs, cached.Raw.Columns, matched, cached.At);
+            return Finish(report, new RunOutcome(runId!, null!, null, cached.Warnings, cached.Outputs, cached.Raw.Columns, cached.Raw.MatchByName(report.Fields), cached.At), true, values, ct);
         }
 
         if (report.Sql is not null)
@@ -67,9 +87,7 @@ public sealed partial class ReportRunner(SqlServerDatabase database, IConfigurat
                 cached = new CachedRun(signature, await database.QueryTextAsync(name, report.Sql, parameters, limit, ct), new Dictionary<string, object?>(), []);
                 runId = Store(cached);
             }
-            var matched = LayoutBuilder.Sort(cached.Raw.MatchByName(report.Fields), report);
-            var layout = LayoutBuilder.Build(matched, report, sortRows: false);
-            return new RunOutcome(runId!, layout, report.Sql, cached.Warnings, cached.Outputs, cached.Raw.Columns, matched, cached.At);
+            return Finish(report, new RunOutcome(runId!, null!, report.Sql, cached.Warnings, cached.Outputs, cached.Raw.Columns, cached.Raw.MatchByName(report.Fields), cached.At), true, values, ct);
         }
 
         var filtered = ParameterResolver.ApplyToFilters(report, resolved);
@@ -84,7 +102,7 @@ public sealed partial class ReportRunner(SqlServerDatabase database, IConfigurat
         }
         // הכותרות והעיצוב נלקחים מההגדרה הנוכחית ולא מההרצה השמורה
         var raw = cached.Raw with { Columns = query.Columns };
-        return new RunOutcome(runId!, LayoutBuilder.Build(raw, report, sortRows: false), query.Sql, cached.Warnings, cached.Outputs, query.Columns, raw, cached.At);
+        return Finish(report, new RunOutcome(runId!, null!, query.Sql, cached.Warnings, cached.Outputs, query.Columns, raw, cached.At), false, values, ct);
     }
 
     public int ConfirmRows => config.GetValue("Reports:ConfirmRows", 30_000);
@@ -94,6 +112,7 @@ public sealed partial class ReportRunner(SqlServerDatabase database, IConfigurat
     /// </summary>
     public async Task<(long? Rows, bool Exact)> CountAsync(UserAccess access, ReportDefinition report, IReadOnlyDictionary<string, string?>? values, CancellationToken ct)
     {
+        values = Inputs(report, values, ct);
         if (report.Combine is not null) return await CountCombinedAsync(access, report, values, ct);
         if (report.Procedure is not null) return (null, false);
         var name = database.Resolve(report.Database);

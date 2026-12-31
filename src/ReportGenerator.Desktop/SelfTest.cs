@@ -1,6 +1,8 @@
 using System.Drawing;
 using System.Drawing.Imaging;
 using Microsoft.Web.WebView2.Core;
+using Microsoft.Extensions.Configuration;
+using ReportGenerator.Core;
 using ReportGenerator.Web;
 
 namespace ReportGenerator.Desktop;
@@ -30,6 +32,12 @@ internal static class SelfTest
         store.Save([new SavedConnection("בדיקה", "localhost", "ReportDemo", false, "user", store.Protect("סוד;=1"), true, true)]);
         var saved = store.Load().Single();
         if (saved.ProtectedPassword!.Contains("סוד") || !store.ConnectionString(saved).Contains("סוד;=1")) throw new InvalidOperationException("Password protection failed");
+
+        // הספרייה של V8 ארוזה בתוך הקובץ היחיד, ולכן בודקים שהיא נטענת ממנו
+        var fields = new ReportDefinition(null, [new("", "a"), new("", "b", Script: "row.a * 2")]);
+        var data = new ReportResult([new OutputColumn("a", FieldKind.Integer, new FieldFormat())], [[21]], false).MatchByName(fields.Fields);
+        var (scripted, _) = new ScriptRunner(new V8Engine(new ConfigurationBuilder().Build())).Apply(fields, data, false, new Dictionary<string, string?>(), default);
+        if (scripted.Rows[0][1] is not 42L) throw new InvalidOperationException("The script engine failed");
 
         await form.Ready;
         var core = form.View.CoreWebView2;

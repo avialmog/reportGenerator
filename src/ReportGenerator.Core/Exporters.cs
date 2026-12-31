@@ -50,12 +50,12 @@ public static class XlsxExporter
     /// <summary>אוסף את העיצובים שבשימוש. סדר ההוספה הוא המספר שהתאים מפנים אליו.</summary>
     private sealed class Styles
     {
-        public readonly List<(string? Format, Alignment Align, bool Bold)> Used = [(null, Alignment.Auto, false)];
-        public int Id(string? format, Alignment align, bool bold)
+        public readonly List<(string? Format, Alignment Align, bool Bold, CellStyle? Look)> Used = [(null, Alignment.Auto, false, null)];
+        public int Id(string? format, Alignment align, bool bold, CellStyle? look = null)
         {
-            var i = Used.IndexOf((format, align, bold));
+            var i = Used.IndexOf((format, align, bold, look));
             if (i >= 0) return i;
-            Used.Add((format, align, bold));
+            Used.Add((format, align, bold, look));
             return Used.Count - 1;
         }
     }
@@ -151,7 +151,7 @@ public static class XlsxExporter
             var (v, c) = (row[i], columns[i]);
             var numberDate = c.Format.NumberDate is { } nd && nd != NumberDate.None ? Periods.Pattern(nd) : null;
             if (numberDate is not null && Periods.Read(v, c.Format.NumberDate!.Value) is { } period) v = period;
-            int Style(string? format) => styles.Id(format, c.Format.Align, bold);
+            int Style(string? format) => styles.Id(format, c.Format.Align, bold, layoutRow.Styles?[i]);
             switch (v)
             {
                 case null when i == 0 && layoutRow.Text is not null: Cell(x, layoutRow.Text, "inlineStr", styles.Id(null, Alignment.Auto, true)); break;
@@ -208,11 +208,21 @@ public static class XlsxExporter
             foreach (var (i, f) in formats.Index()) b.Append($"<numFmt numFmtId=\"{164 + i}\" formatCode=\"{Xml(f)}\"/>");
             b.Append("</numFmts>");
         }
-        b.Append("""<fonts count="2"><font><sz val="11"/><name val="Arial"/></font><font><b/><sz val="11"/><name val="Arial"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFE3ECF4"/></patternFill></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>""");
+        // שני הגופנים ושלושת המילויים הראשונים קבועים. סקריפט יכול להוסיף צבעים.
+        static (bool Bold, bool Italic, string? Color) Font(bool bold, CellStyle? look) => (bold || look?.Bold == true, look?.Italic == true, look?.Color);
+        var fonts = new[] { (false, false, (string?)null), (true, false, null) }.Concat(styles.Used.Select(s => Font(s.Bold, s.Look))).Distinct().ToList();
+        var fills = styles.Used.Select(s => s.Look?.Background).OfType<string>().Distinct().ToList();
+        int Fill(bool bold, CellStyle? look) => look?.Background is { } c ? 3 + fills.IndexOf(c) : bold ? 2 : 0;
+        static string Argb(string color) => "FF" + color[1..].ToUpperInvariant();
+        b.Append($"<fonts count=\"{fonts.Count}\">");
+        foreach (var (bold, italic, color) in fonts) b.Append($"<font>{(bold ? "<b/>" : "")}{(italic ? "<i/>" : "")}<sz val=\"11\"/>{(color is null ? "" : $"<color rgb=\"{Argb(color)}\"/>")}<name val=\"Arial\"/></font>");
+        b.Append($"</fonts><fills count=\"{3 + fills.Count}\">").Append("""<fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFE3ECF4"/></patternFill></fill>""");
+        foreach (var color in fills) b.Append($"<fill><patternFill patternType=\"solid\"><fgColor rgb=\"{Argb(color)}\"/></patternFill></fill>");
+        b.Append("""</fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>""");
         b.Append($"<cellXfs count=\"{styles.Used.Count}\">");
-        foreach (var (format, align, bold) in styles.Used)
+        foreach (var (format, align, bold, look) in styles.Used)
         {
-            b.Append($"<xf numFmtId=\"{(format is null ? 0 : 164 + formats.IndexOf(format))}\" fontId=\"{(bold ? 1 : 0)}\" fillId=\"{(bold ? 2 : 0)}\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\"");
+            b.Append($"<xf numFmtId=\"{(format is null ? 0 : 164 + formats.IndexOf(format))}\" fontId=\"{fonts.IndexOf(Font(bold, look))}\" fillId=\"{Fill(bold, look)}\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\"");
             b.Append(align == Alignment.Auto ? "/>" : $" applyAlignment=\"1\"><alignment horizontal=\"{align.ToString().ToLowerInvariant()}\"/></xf>");
         }
         return b.Append("""</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>""").ToString();
