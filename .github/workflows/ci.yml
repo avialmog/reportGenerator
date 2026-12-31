@@ -72,3 +72,20 @@ jobs:
       with:
         name: ReportGenerator-Windows
         path: out/ReportGenerator.exe
+
+  # מפרסם את התוכנה להורדה בלי התחברות, רק מ-main ורק אחרי שכל הבדיקות עברו
+  release:
+    if: github.ref == 'refs/heads/main'
+    needs: [ test, desktop ]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+    - uses: actions/download-artifact@v4
+      with:
+        name: ReportGenerator-Windows
+        path: out
+    - run: gh release create "build-${{ github.run_number }}" out/ReportGenerator.exe --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest --title "ReportGenerator ${{ github.run_number }}" --notes "Windows build of $GITHUB_SHA"
+      env:
+        GH_TOKEN: ${{ github.token }}
