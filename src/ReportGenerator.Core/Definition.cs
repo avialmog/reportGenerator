@@ -29,7 +29,7 @@ public sealed record LinkChoice(string Left, string Right, string? ForeignKey = 
     IReadOnlyList<ColumnPair>? Columns = null, JoinType Type = JoinType.Left);
 
 /// <summary>ValueKind קובע שהערך הוא תאריך או חודש, גם כשהשדה עצמו מספרי. כשהערך מגיע מפרמטר, הסוג נלקח ממנו.</summary>
-public sealed record ReportFilter(string Table, string Column, FilterOperator Operator, string? Value = null, string? Parameter = null, FieldKind? ValueKind = null, IReadOnlyList<string>? Values = null);
+public sealed record ReportFilter(string Table, string Column, FilterOperator Operator, string? Value = null, string? Parameter = null, FieldKind? ValueKind = null, IReadOnlyList<string>? Values = null, int Group = 0);
 
 /// <summary>
 /// פרמטר של הדוח: ערך שמתבקש בכל הרצה, ומשמש בסינון או כארגומנט של פרוצדורה.
@@ -110,4 +110,5 @@ public sealed record ReportDefinition(
     LetterSettings? Letter = null,
     CombineSettings? Combine = null,
     PageSettings? Page = null,
-    ReportScripts? Scripts = null);
+    ReportScripts? Scripts = null,
+    IReadOnlyList<FilterGroup>? FilterGroups = null);

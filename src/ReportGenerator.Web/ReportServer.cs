@@ -30,7 +30,7 @@ public static class ReportServer
         builder.Configuration["SettingsFile"] = settingsFile;
         builder.Configuration["Desktop"] = windowKey is null ? "false" : "true";
         builder.Services.AddMemoryCache(o => o.SizeLimit = 500_000); // סך השורות השמורות
-        builder.Services.AddSingleton<SqlServerDatabase>().AddSingleton<ReportStore>().AddSingleton<DictionaryStore>().AddSingleton<UserStore>().AddSingleton<TemplateStore>().AddSingleton<PdfConverter>().AddSingleton<LetterMaker>().AddSingleton<V8Engine>().AddSingleton<IScriptEngine>(s => s.GetRequiredService<V8Engine>()).AddSingleton<ReportRunner>().AddSingleton<ScheduleStore>().AddSingleton<Scheduler>().AddSingleton<Mailer>();
+        builder.Services.AddSingleton<SqlServerDatabase>().AddSingleton<ReportStore>().AddSingleton<DictionaryStore>().AddSingleton<UserStore>().AddSingleton<TemplateStore>().AddSingleton<FileStore>().AddSingleton<PdfConverter>().AddSingleton<LetterMaker>().AddSingleton<V8Engine>().AddSingleton<IScriptEngine>(s => s.GetRequiredService<V8Engine>()).AddSingleton<ReportRunner>().AddSingleton<ScheduleStore>().AddSingleton<Scheduler>().AddSingleton<Mailer>();
         builder.Services.AddHostedService(s => s.GetRequiredService<Scheduler>());
         builder.Services.ConfigureHttpJsonOptions(o => Json.Configure(o.SerializerOptions));
 
@@ -239,6 +239,20 @@ public static class ReportServer
             return ExportFile(runs, r.Format, r.FileName ?? r.Report.Name, options, r.Heading ? ReportHeading.Of(r.Report, runs.Min(x => x.Run.At), By(c)) : null);
         });
 
+        // ---- קבצים שנטענו כטבלאות ----
+        app.MapGet("/api/files", (HttpContext c, FileStore store) => store.List(Me(c)).Select(t => store.View(t, Me(c))));
+        app.MapPost("/api/files/read", async (string file, string? part, int? header, Guid? replace, HttpContext c, FileStore store, CancellationToken ct) =>
+            await Body(c, ct) is { } bytes ? Results.Ok(store.Preview(bytes, file, part, header, replace, Me(c))) : Results.StatusCode(415)).WithMetadata(new Microsoft.AspNetCore.Mvc.RequestSizeLimitAttribute(25_000_000));
+        app.MapPost("/api/files", async (string file, string? name, string? part, int? header, string? kinds, bool? shared, Guid? replace, HttpContext c, FileStore store, CancellationToken ct) =>
+        {
+            if (await Body(c, ct) is not { } bytes) return Results.StatusCode(415);
+            var (table, bad) = store.Save(bytes, file, name, part, header, kinds, shared, replace, Me(c));
+            return Results.Ok(new { table.Id, table.Name, table.Rows, Bad = bad });
+        }).WithMetadata(new Microsoft.AspNetCore.Mvc.RequestSizeLimitAttribute(25_000_000));
+        app.MapDelete("/api/files/{id:guid}", (Guid id, HttpContext c, FileStore store) => { store.Delete(id, Me(c)); return Results.NoContent(); });
+        // הסוג הזה מונע מאתר אחר לשלוח לכאן קובץ מהדפדפן של המשתמש
+        static async Task<byte[]?> Body(HttpContext c, CancellationToken ct) { if (c.Request.ContentType != "application/octet-stream") return null; var m = new MemoryStream(); await c.Request.Body.CopyToAsync(m, ct); return m.ToArray(); }
+
         // ---- מכתבים וטפסים ----
         app.MapGet("/api/templates", (TemplateStore store, PdfConverter converter) => new { Templates = store.List(), CanConvert = converter.Available });
         app.MapPost("/api/templates", async (string? name, Guid? replace, HttpContext c, TemplateStore store, CancellationToken ct) =>
@@ -264,6 +278,12 @@ public static class ReportServer
         {
             var words = await store.GetAsync(ct);
             return Me(c).IsAdmin ? words : words.For(await db.GetSchemaAsync(database, false, Me(c), ct));
+        });
+        // עם BOM, כדי ש-SSMS יקרא את העברית נכון
+        app.MapGet("/api/demo.sql", (bool? large) =>
+        {
+            using var reader = new StreamReader(typeof(ReportServer).Assembly.GetManifestResourceStream(large == true ? "ReportGenerator.Web.demo-large.sql" : "ReportGenerator.Web.demo.sql")!);
+            return Results.File([.. System.Text.Encoding.UTF8.GetPreamble(), .. System.Text.Encoding.UTF8.GetBytes(reader.ReadToEnd())], "application/sql", large == true ? "demo-large.sql" : "demo.sql");
         });
         app.MapPut("/api/dictionary", (Descriptions d, HttpContext c, DictionaryStore store, CancellationToken ct) => { DemandAdmin(c); return store.SaveAsync(d, ct); });
 

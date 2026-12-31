@@ -17,7 +17,7 @@ public sealed record QueryParameter(string Name, object? Value, string SqlType)
 }
 
 /// <summary>קורא את המבנה של מסדי הנתונים ומריץ שאילתות ופרוצדורות. כל חיבור תחת ConnectionStrings הוא מסד שאפשר לבחור.</summary>
-public sealed class SqlServerDatabase(IConfiguration config, DictionaryStore? dictionary = null)
+public sealed class SqlServerDatabase(IConfiguration config, DictionaryStore? dictionary = null, FileStore? files = null)
 {
     /// <summary>מנעול לכל מסד בנפרד, כדי ששרת שלא עונה לא יעכב עבודה מול האחרים.</summary>
     private sealed class Entry { public readonly SemaphoreSlim Lock = new(1, 1); public DatabaseSchema? Schema; }
@@ -59,13 +59,13 @@ public sealed class SqlServerDatabase(IConfiguration config, DictionaryStore? di
     public async Task<DatabaseSchema> GetSchemaAsync(string? database, bool refresh, UserAccess access, CancellationToken ct, bool everything = false)
     {
         var schema = await GetSchemaAsync(database, refresh, ct);
-        if (dictionary is null) return await RowsAsync(access.Filter(schema, new Dictionary<string, string>()), schema, access, refresh, ct);
+        if (dictionary is null) return await RowsAsync(access.Filter(schema, new Dictionary<string, string>()).WithFiles(files?.Tables(access) ?? [], new Dictionary<string, NumberDate>(), []), schema, access, refresh, ct);
         var words = await dictionary.GetAsync(ct);
         if (everything && access.IsAdmin) return schema;
         if (refresh) _linked.Clear();
         if (!_linked.TryGetValue(schema, out var known) || !ReferenceEquals(known.Words, words))
             _linked[schema] = known = (words, words.Catalog!.Apply(schema, words.Topics!).WithDates(words.Dates!).WithLinks(words.Links!));
-        return await RowsAsync(access.Filter(known.Schema, words.Topics!), schema, access, refresh, ct);
+        return await RowsAsync(access.Filter(known.Schema, words.Topics!).WithFiles(files?.Tables(access) ?? [], words.Dates!, words.Links!), schema, access, refresh, ct);
     }
 
     private readonly ConcurrentDictionary<(DatabaseSchema, RowRule), RowFilters> _filters = new();

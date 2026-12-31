@@ -1,0 +1,912 @@
+[
+ {
+  "id": "orders",
+  "about": "הדוח הפשוט ביותר: שדות משתי טבלאות, והקישור ביניהן נוצר לבד.",
+  "uses": [
+   "dbo.Orders",
+   "dbo.Customers"
+  ],
+  "needs": null,
+  "report": {
+   "name": "רשימת הזמנות",
+   "fields": [
+    {
+     "table": "dbo.Orders",
+     "column": "OrderId",
+     "header": "מספר הזמנה"
+    },
+    {
+     "table": "dbo.Customers",
+     "column": "Name",
+     "header": "לקוח"
+    },
+    {
+     "table": "dbo.Customers",
+     "column": "City",
+     "header": "עיר"
+    },
+    {
+     "table": "dbo.Orders",
+     "column": "OrderDate",
+     "header": "תאריך",
+     "format": {
+      "dateFormat": "dd/MM/yyyy"
+     }
+    }
+   ],
+   "sorts": [
+    {
+     "field": 3,
+     "descending": true
+    }
+   ]
+  }
+ },
+ {
+  "id": "customer-sales",
+  "about": "פונקציות סיכום: שורה אחת לכל לקוח, עם סכום וכמות, וסיכום כללי בסוף.",
+  "uses": [
+   "dbo.OrderLines",
+   "dbo.Orders",
+   "dbo.Customers"
+  ],
+  "needs": null,
+  "report": {
+   "name": "מכירות לפי לקוח",
+   "fields": [
+    {
+     "table": "dbo.Customers",
+     "column": "Name",
+     "header": "לקוח"
+    },
+    {
+     "table": "dbo.Customers",
+     "column": "City",
+     "header": "עיר"
+    },
+    {
+     "table": "dbo.OrderLines",
+     "column": "Quantity",
+     "header": "כמות",
+     "aggregate": "sum"
+    },
+    {
+     "table": "dbo.OrderLines",
+     "column": "LineTotal",
+     "header": "סך מכירות",
+     "aggregate": "sum",
+     "format": {
+      "decimals": 2,
+      "thousands": true
+     }
+    }
+   ],
+   "links": [],
+   "sorts": [
+    {
+     "field": 3,
+     "descending": true
+    }
+   ],
+   "totals": [
+    {
+     "field": 2,
+     "function": "sum"
+    },
+    {
+     "field": 3,
+     "function": "sum"
+    }
+   ]
+  }
+ },
+ {
+  "id": "groups",
+  "about": "קבוצות: כל לקוח מתחיל בשורת ראש ומסתיים בסיכום ביניים.",
+  "uses": [
+   "dbo.OrderLines",
+   "dbo.Orders",
+   "dbo.Customers",
+   "dbo.Products"
+  ],
+  "needs": null,
+  "report": {
+   "name": "פירוט מכירות עם סיכומי ביניים",
+   "fields": [
+    {
+     "table": "dbo.Customers",
+     "column": "Name",
+     "header": "לקוח"
+    },
+    {
+     "table": "dbo.Orders",
+     "column": "OrderDate",
+     "header": "תאריך",
+     "format": {
+      "dateFormat": "dd/MM/yyyy"
+     }
+    },
+    {
+     "table": "dbo.Products",
+     "column": "ProductName",
+     "header": "מוצר"
+    },
+    {
+     "table": "dbo.OrderLines",
+     "column": "Quantity",
+     "header": "כמות"
+    },
+    {
+     "table": "dbo.OrderLines",
+     "column": "LineTotal",
+     "header": "סכום",
+     "format": {
+      "decimals": 2,
+      "thousands": true
+     }
+    }
+   ],
+   "sorts": [
+    {
+     "field": 1,
+     "descending": false
+    }
+   ],
+   "groups": [
+    {
+     "field": 0,
+     "footer": [
+      {
+       "field": 3,
+       "function": "sum"
+      },
+      {
+       "field": 4,
+       "function": "sum"
+      }
+     ]
+    }
+   ],
+   "totals": [
+    {
+     "field": 3,
+     "function": "sum"
+    },
+    {
+     "field": 4,
+     "function": "sum"
+    }
+   ],
+   "filters": [
+    {
+     "table": "dbo.OrderLines",
+     "column": "LineTotal",
+     "operator": "isNotEmpty"
+    }
+   ]
+  }
+ },
+ {
+  "id": "parameters",
+  "about": "פרמטרים: הדוח שואל בכל הרצה על טווח תאריכים ועל עיר. ערך שנשאר ריק לא מסנן.",
+  "uses": [
+   "dbo.Orders",
+   "dbo.Customers"
+  ],
+  "needs": null,
+  "report": {
+   "name": "הזמנות לפי תאריך ועיר",
+   "fields": [
+    {
+     "table": "dbo.Orders",
+     "column": "OrderId",
+     "header": "מספר הזמנה"
+    },
+    {
+     "table": "dbo.Customers",
+     "column": "Name",
+     "header": "לקוח"
+    },
+    {
+     "table": "dbo.Customers",
+     "column": "City",
+     "header": "עיר"
+    },
+    {
+     "table": "dbo.Orders",
+     "column": "OrderDate",
+     "header": "תאריך",
+     "format": {
+      "dateFormat": "dd/MM/yyyy"
+     }
+    }
+   ],
+   "sorts": [
+    {
+     "field": 3,
+     "descending": false
+    }
+   ],
+   "filters": [
+    {
+     "table": "dbo.Orders",
+     "column": "OrderDate",
+     "operator": "greaterOrEqual",
+     "parameter": "מתאריך"
+    },
+    {
+     "table": "dbo.Orders",
+     "column": "OrderDate",
+     "operator": "lessOrEqual",
+     "parameter": "עד_תאריך"
+    },
+    {
+     "table": "dbo.Customers",
+     "column": "City",
+     "operator": "equal",
+     "parameter": "עיר"
+    }
+   ],
+   "parameters": [
+    {
+     "name": "מתאריך",
+     "label": "מתאריך",
+     "kind": "date",
+     "default": "2026-11-01"
+    },
+    {
+     "name": "עד_תאריך",
+     "label": "עד תאריך",
+     "kind": "date",
+     "default": "2026-12-31",
+     "rangeStart": "מתאריך"
+    },
+    {
+     "name": "עיר",
+     "label": "עיר",
+     "kind": "text",
+     "choice": {
+      "table": "dbo.Customers",
+      "valueColumn": "City"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "id": "nested",
+  "about": "תנאים מקוננים: העיר היא חיפה, או (העיר היא תל אביב וגם ההזמנה מנובמבר ואילך).",
+  "uses": [
+   "dbo.Orders",
+   "dbo.Customers"
+  ],
+  "needs": null,
+  "report": {
+   "name": "הזמנות לפי תנאים מקוננים",
+   "fields": [
+    {
+     "table": "dbo.Orders",
+     "column": "OrderId",
+     "header": "מספר הזמנה"
+    },
+    {
+     "table": "dbo.Customers",
+     "column": "Name",
+     "header": "לקוח"
+    },
+    {
+     "table": "dbo.Customers",
+     "column": "City",
+     "header": "עיר"
+    },
+    {
+     "table": "dbo.Orders",
+     "column": "OrderDate",
+     "header": "תאריך",
+     "format": {
+      "dateFormat": "dd/MM/yyyy"
+     }
+    }
+   ],
+   "sorts": [
+    {
+     "field": 0,
+     "descending": false
+    }
+   ],
+   "filters": [
+    {
+     "table": "dbo.Customers",
+     "column": "City",
+     "operator": "equal",
+     "value": "חיפה"
+    },
+    {
+     "table": "dbo.Customers",
+     "column": "City",
+     "operator": "equal",
+     "value": "תל אביב",
+     "group": 1
+    },
+    {
+     "table": "dbo.Orders",
+     "column": "OrderDate",
+     "operator": "greaterOrEqual",
+     "value": "2026-11-01",
+     "group": 1
+    }
+   ],
+   "filterGroups": [
+    {
+     "id": 0,
+     "mode": "any"
+    },
+    {
+     "id": 1,
+     "parent": 0,
+     "mode": "all"
+    }
+   ]
+  }
+ },
+ {
+  "id": "paid",
+  "about": "סיכום מטבלה אחרת: לכל הזמנה, סך השורות וסך התשלומים שלה, בלי להכפיל שורות.",
+  "uses": [
+   "dbo.Orders",
+   "dbo.Customers",
+   "dbo.OrderLines",
+   "dbo.Payments"
+  ],
+  "needs": null,
+  "report": {
+   "name": "הזמנות מול תשלומים",
+   "fields": [
+    {
+     "table": "dbo.Orders",
+     "column": "OrderId",
+     "header": "מספר הזמנה"
+    },
+    {
+     "table": "dbo.Customers",
+     "column": "Name",
+     "header": "לקוח"
+    },
+    {
+     "table": "",
+     "column": "סך ההזמנה",
+     "header": null,
+     "calc": {
+      "table": "dbo.OrderLines",
+      "function": "sum",
+      "values": [
+       {
+        "column": "LineTotal"
+       }
+      ],
+      "keys": [
+       {
+        "column": "OrderId",
+        "table": "dbo.Orders",
+        "field": "OrderId"
+       }
+      ]
+     },
+     "format": {
+      "decimals": 2,
+      "thousands": true
+     }
+    },
+    {
+     "table": "",
+     "column": "שולם",
+     "header": null,
+     "calc": {
+      "table": "dbo.Payments",
+      "function": "sum",
+      "values": [
+       {
+        "column": "Amount"
+       }
+      ],
+      "keys": [
+       {
+        "column": "OrderId",
+        "table": "dbo.Orders",
+        "field": "OrderId"
+       }
+      ]
+     },
+     "format": {
+      "decimals": 2,
+      "thousands": true
+     }
+    }
+   ],
+   "sorts": [
+    {
+     "field": 0,
+     "descending": false
+    }
+   ],
+   "totals": [
+    {
+     "field": 2,
+     "function": "sum"
+    },
+    {
+     "field": 3,
+     "function": "sum"
+    }
+   ]
+  }
+ },
+ {
+  "id": "months",
+  "about": "פריסה לחודשים: עמודה לכל אחד משלושת החודשים שעד החודש שנבחר, ועמודת סיכום.",
+  "uses": [
+   "dbo.Orders",
+   "dbo.Customers"
+  ],
+  "needs": null,
+  "report": {
+   "name": "הזמנות של כל לקוח לפי חודש",
+   "fields": [
+    {
+     "table": "dbo.Customers",
+     "column": "Name",
+     "header": "לקוח"
+    },
+    {
+     "table": "",
+     "column": "הזמנות לפני 2 חודשים",
+     "header": null,
+     "calc": {
+      "table": "dbo.Orders",
+      "function": "count",
+      "keys": [
+       {
+        "column": "CustomerId",
+        "table": "dbo.Customers",
+        "field": "CustomerId"
+       }
+      ],
+      "period": {
+       "column": "OrderDate",
+       "from": {
+        "yearOffset": 0,
+        "monthOffset": -2
+       },
+       "to": {
+        "yearOffset": 0,
+        "monthOffset": 0
+       },
+       "baseParameter": "חודש"
+      },
+      "spread": {
+       "extra": "sum",
+       "name": "הזמנות"
+      },
+      "pick": {
+       "plus": [
+        "0"
+       ]
+      }
+     }
+    },
+    {
+     "table": "",
+     "column": "הזמנות חודש קודם",
+     "header": null,
+     "calc": {
+      "table": "dbo.Orders",
+      "function": "count",
+      "keys": [
+       {
+        "column": "CustomerId",
+        "table": "dbo.Customers",
+        "field": "CustomerId"
+       }
+      ],
+      "period": {
+       "column": "OrderDate",
+       "from": {
+        "yearOffset": 0,
+        "monthOffset": -2
+       },
+       "to": {
+        "yearOffset": 0,
+        "monthOffset": 0
+       },
+       "baseParameter": "חודש"
+      },
+      "spread": {
+       "extra": "sum",
+       "name": "הזמנות"
+      },
+      "pick": {
+       "plus": [
+        "1"
+       ]
+      }
+     }
+    },
+    {
+     "table": "",
+     "column": "הזמנות החודש",
+     "header": null,
+     "calc": {
+      "table": "dbo.Orders",
+      "function": "count",
+      "keys": [
+       {
+        "column": "CustomerId",
+        "table": "dbo.Customers",
+        "field": "CustomerId"
+       }
+      ],
+      "period": {
+       "column": "OrderDate",
+       "from": {
+        "yearOffset": 0,
+        "monthOffset": -2
+       },
+       "to": {
+        "yearOffset": 0,
+        "monthOffset": 0
+       },
+       "baseParameter": "חודש"
+      },
+      "spread": {
+       "extra": "sum",
+       "name": "הזמנות"
+      },
+      "pick": {
+       "plus": [
+        "2"
+       ]
+      }
+     }
+    },
+    {
+     "table": "",
+     "column": "הזמנות סה״כ",
+     "header": null,
+     "calc": {
+      "table": "dbo.Orders",
+      "function": "count",
+      "keys": [
+       {
+        "column": "CustomerId",
+        "table": "dbo.Customers",
+        "field": "CustomerId"
+       }
+      ],
+      "period": {
+       "column": "OrderDate",
+       "from": {
+        "yearOffset": 0,
+        "monthOffset": -2
+       },
+       "to": {
+        "yearOffset": 0,
+        "monthOffset": 0
+       },
+       "baseParameter": "חודש"
+      },
+      "spread": {
+       "extra": "sum",
+       "name": "הזמנות"
+      }
+     }
+    }
+   ],
+   "sorts": [
+    {
+     "field": 0,
+     "descending": false
+    }
+   ],
+   "parameters": [
+    {
+     "name": "חודש",
+     "label": "חודש",
+     "kind": "month",
+     "default": "2026-12",
+     "required": true
+    }
+   ]
+  }
+ },
+ {
+  "id": "previous",
+  "about": "תקופה יחסית לשורה: היעד של כל חודש לצד היעד של החודש שלפניו.",
+  "uses": [
+   "dbo.MonthlyTargets",
+   "dbo.Categories"
+  ],
+  "needs": null,
+  "report": {
+   "name": "יעדים מול החודש הקודם",
+   "fields": [
+    {
+     "table": "dbo.MonthlyTargets",
+     "column": "Period",
+     "header": "חודש",
+     "format": {
+      "numberDate": "yearMonth"
+     }
+    },
+    {
+     "table": "dbo.Categories",
+     "column": "CategoryName",
+     "header": "קטגוריה"
+    },
+    {
+     "table": "dbo.MonthlyTargets",
+     "column": "Target",
+     "header": "יעד",
+     "format": {
+      "decimals": 2,
+      "thousands": true
+     }
+    },
+    {
+     "table": "",
+     "column": "יעד בחודש הקודם",
+     "header": null,
+     "calc": {
+      "table": "dbo.MonthlyTargets",
+      "function": "sum",
+      "values": [
+       {
+        "column": "Target"
+       }
+      ],
+      "keys": [
+       {
+        "column": "CategoryId",
+        "table": "dbo.MonthlyTargets",
+        "field": "CategoryId"
+       }
+      ],
+      "period": {
+       "column": "Period",
+       "from": {
+        "yearOffset": 0,
+        "monthOffset": -1
+       },
+       "to": {
+        "yearOffset": 0,
+        "monthOffset": -1
+       },
+       "baseTable": "dbo.MonthlyTargets",
+       "baseColumn": "Period"
+      }
+     },
+     "format": {
+      "decimals": 2,
+      "thousands": true
+     }
+    }
+   ],
+   "sorts": [
+    {
+     "field": 1,
+     "descending": false
+    },
+    {
+     "field": 0,
+     "descending": false
+    }
+   ]
+  }
+ },
+ {
+  "id": "script",
+  "about": "JavaScript: שדה שמחשב יתרה, ועיצוב שמדגיש הזמנות שעוד לא שולמו.",
+  "uses": [
+   "dbo.Orders",
+   "dbo.Customers",
+   "dbo.OrderLines",
+   "dbo.Payments"
+  ],
+  "needs": "scripts",
+  "report": {
+   "name": "יתרות לתשלום, עם הדגשה",
+   "fields": [
+    {
+     "table": "dbo.Orders",
+     "column": "OrderId",
+     "header": "מספר הזמנה"
+    },
+    {
+     "table": "dbo.Customers",
+     "column": "Name",
+     "header": "לקוח"
+    },
+    {
+     "table": "",
+     "column": "סך ההזמנה",
+     "header": null,
+     "calc": {
+      "table": "dbo.OrderLines",
+      "function": "sum",
+      "values": [
+       {
+        "column": "LineTotal"
+       }
+      ],
+      "keys": [
+       {
+        "column": "OrderId",
+        "table": "dbo.Orders",
+        "field": "OrderId"
+       }
+      ]
+     },
+     "format": {
+      "decimals": 2,
+      "thousands": true
+     }
+    },
+    {
+     "table": "",
+     "column": "שולם",
+     "header": null,
+     "calc": {
+      "table": "dbo.Payments",
+      "function": "sum",
+      "values": [
+       {
+        "column": "Amount"
+       }
+      ],
+      "keys": [
+       {
+        "column": "OrderId",
+        "table": "dbo.Orders",
+        "field": "OrderId"
+       }
+      ]
+     },
+     "format": {
+      "decimals": 2,
+      "thousands": true
+     }
+    },
+    {
+     "table": "",
+     "column": "יתרה",
+     "script": "row[\"סך ההזמנה\"] - row[\"שולם\"]",
+     "format": {
+      "decimals": 2,
+      "thousands": true
+     }
+    }
+   ],
+   "sorts": [
+    {
+     "field": 4,
+     "descending": true
+    }
+   ],
+   "totals": [
+    {
+     "field": 4,
+     "function": "sum"
+    }
+   ],
+   "scripts": {
+    "style": "row[\"יתרה\"] > 0 ? { background: \"#fdecea\", cells: { \"יתרה\": { color: \"#c62828\", bold: true } } } : null"
+   }
+  }
+ },
+ {
+  "id": "sql",
+  "about": "שאילתה שנכתבה ביד, עם פרמטר: החלק של כל מוצר במכירות.",
+  "uses": [
+   "dbo.OrderLines",
+   "dbo.Products"
+  ],
+  "needs": "sql",
+  "report": {
+   "name": "חלקו של כל מוצר במכירות",
+   "fields": [],
+   "sql": "SELECT p.ProductName AS [מוצר], SUM(l.LineTotal) AS [מכירות],\n    CAST(100 * SUM(l.LineTotal) / SUM(SUM(l.LineTotal)) OVER () AS decimal(5, 1)) AS [אחוז]\nFROM dbo.OrderLines AS l\nJOIN dbo.Products AS p ON p.ProductId = l.ProductId\nGROUP BY p.ProductName\nHAVING @MinTotal IS NULL OR SUM(l.LineTotal) >= @MinTotal\nORDER BY [מכירות] DESC",
+   "parameters": [
+    {
+     "name": "MinTotal",
+     "label": "מכירות מעל",
+     "kind": "decimal",
+     "default": "1500"
+    }
+   ]
+  }
+ },
+ {
+  "id": "procedure",
+  "about": "הרצה של פרוצדורה שמורה. אחרי ההרצה אפשר לקבץ ולסכם את התוצאה.",
+  "uses": [
+   "dbo.Orders",
+   "dbo.Customers"
+  ],
+  "needs": "procedure",
+  "report": {
+   "name": "מכירות מתוך פרוצדורה",
+   "fields": [],
+   "procedure": {
+    "id": "dbo.SalesByCustomer",
+    "arguments": [
+     {
+      "name": "@FromDate",
+      "mode": "value",
+      "parameter": "מתאריך"
+     },
+     {
+      "name": "@MinTotal",
+      "mode": "null"
+     },
+     {
+      "name": "@RowsFound",
+      "mode": "omit"
+     }
+    ]
+   },
+   "parameters": [
+    {
+     "name": "מתאריך",
+     "label": "מתאריך",
+     "kind": "date",
+     "default": "2026-10-01",
+     "required": true
+    }
+   ]
+  }
+ },
+ {
+  "id": "combine",
+  "about": "שילוב: שתי שאילתות שמאוחדות לרשימה אחת, עם עמודה שמראה מאיפה כל שורה הגיעה.",
+  "uses": [
+   "dbo.Customers",
+   "dbo.Employees"
+  ],
+  "needs": null,
+  "report": {
+   "name": "לקוחות ועובדים ברשימה אחת",
+   "fields": [],
+   "combine": {
+    "mode": "unionAll",
+    "source": true,
+    "parts": [
+     {
+      "name": "לקוחות",
+      "report": {
+       "name": "לקוחות",
+       "fields": [
+        {
+         "table": "dbo.Customers",
+         "column": "Name",
+         "header": "שם"
+        }
+       ]
+      }
+     },
+     {
+      "name": "עובדים",
+      "report": {
+       "name": "עובדים",
+       "fields": [
+        {
+         "table": "dbo.Employees",
+         "column": "FullName",
+         "header": "שם"
+        }
+       ]
+      }
+     }
+    ]
+   }
+  }
+ }
+]

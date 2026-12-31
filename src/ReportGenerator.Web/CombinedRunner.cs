@@ -43,9 +43,9 @@ public sealed partial class ReportRunner
         else
         {
             // התוצאה המאוחדת תקפה רק להרשאות שאיתן היא נוצרה
-            var rows = await Task.WhenAll(parts.Select(async p => (await database.GetSchemaAsync(p.Report.Database, false, access, ct)).RowValues));
+            var rows = await Task.WhenAll(parts.Select(async p => await database.GetSchemaAsync(p.Report.Database, false, access, ct) is var s ? s.RowValues + string.Concat(s.Tables.Select(t => t.File?.Version)) : null));
             var signature = "memory\n" + JsonSerializer.Serialize(new { access, rows }) + string.Concat(parts.Select(p => database.Identity(database.Resolve(p.Report.Database)) + "\n")) + settings.Mode + settings.ShowSource
-                + JsonSerializer.Serialize(parts.Select(p => new { p.Name, p.Report.Database, p.Report.Fields, p.Report.Links, p.Report.Filters, p.Report.Procedure, p.Report.Sql, p.Report.Scripts, Values = ParameterResolver.Resolve(p.Report, Inputs(p.Report, values, ct)) }));
+                + JsonSerializer.Serialize(parts.Select(p => new { p.Name, p.Report.Database, p.Report.Fields, p.Report.Links, p.Report.Filters, p.Report.FilterGroups, p.Report.Procedure, p.Report.Sql, p.Report.Scripts, Values = ParameterResolver.Resolve(p.Report, Inputs(p.Report, values, ct)) }));
             if (cached?.Signature != signature)
             {
                 if (cachedOnly) throw new StaleResultException();
@@ -90,7 +90,7 @@ public sealed partial class ReportRunner
                     return new PartQuery(title, query.Sql, query.Columns.Select((_, i) => $"c{i}").ToList(), query.Columns.Index().Where(c => !c.Item.Format.Hidden).ToList());
                 }
                 DemandSql(access);
-                var parameters = QueryParameters(report, resolved);
+                var parameters = QueryParameters(report, resolved); (text, var files) = FileTypes.Expand(schema, text); parameters.AddRange(Sent(files));
                 written.AddRange(parameters.Where(p => !written.Any(w => w.Name.Equals(p.Name, StringComparison.OrdinalIgnoreCase))));
                 var columns = await ColumnsAsync(name, text, parameters, ct);
                 // שורה אחת של מספרים מראה לאן כל עמודה עברה אחרי הסידור לפי השדות של הדוח
@@ -100,6 +100,7 @@ public sealed partial class ReportRunner
         }
         built.Remove("@limit");
         // פרמטר של המשתמש בשם p0 או limit היה מתנגש עם השמות שהבנאי נותן
+        written.RemoveAll(p => p.Name.StartsWith(FileRows.Prefix[1..]) && built.ContainsKey("@" + p.Name)); // אותו קובץ כבר נשלח
         if (written.Any(p => built.ContainsKey("@" + p.Name.ToLowerInvariant()) || p.Name.Equals("limit", StringComparison.OrdinalIgnoreCase))) return null;
         var all = Combiner.Columns(settings, queries.Select(q => (q.Name, (IReadOnlyList<OutputColumn>)q.Shown.Select(s => s.Column).ToList())).ToList());
         return new Nested(name, all, Combiner.Sql(settings, queries), [.. built.Select(p => new QueryParameter(p.Key[1..], p.Value, p.Value is DateTime ? "datetime2" : "")), .. written]);
@@ -116,7 +117,7 @@ public sealed partial class ReportRunner
         return columns;
     }
 
-    private static string Values(IEnumerable<QueryParameter> parameters) => JsonSerializer.Serialize(parameters.Select(p => new { p.Name, Value = p.Value is DateTime d ? d.ToString("O") : Convert.ToString(p.Value, System.Globalization.CultureInfo.InvariantCulture), Empty = p.Value is null }));
+    private static string Values(IEnumerable<QueryParameter> parameters) => JsonSerializer.Serialize(parameters.Where(p => !p.Name.StartsWith(FileRows.Prefix[1..])).Select(p => new { p.Name, Value = p.Value is DateTime d ? d.ToString("O") : Convert.ToString(p.Value, System.Globalization.CultureInfo.InvariantCulture), Empty = p.Value is null }));
 
     /// <summary>כשרצות כמה שאילתות, השגיאה אומרת באיזו מהן היא קרתה.</summary>
     private static async Task<T> Named<T>(string name, Func<Task<T>> action)
