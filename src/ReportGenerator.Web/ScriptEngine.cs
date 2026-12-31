@@ -123,8 +123,8 @@ public sealed class V8Engine : IScriptEngine, IDisposable
         /// <summary>האתר, הבדיקות ו-IIS רצים מקבצים רגילים. תוכנת Windows היא קובץ אחד, והיא מפעילה את עצמה.</summary>
         private static ProcessStartInfo Command()
         {
-            var library = typeof(ScriptWorker).Assembly.Location; var current = Environment.ProcessPath ?? "";
-            if (library.Length == 0) return new ProcessStartInfo(current);
+            var library = Path.Combine(AppContext.BaseDirectory, "ReportGenerator.Web.dll"); var current = Environment.ProcessPath ?? "";
+            if (!File.Exists(library)) return new ProcessStartInfo(current);
             var dotnet = Path.GetFileNameWithoutExtension(current).Equals("dotnet", StringComparison.OrdinalIgnoreCase); var host = Path.ChangeExtension(library, OperatingSystem.IsWindows() ? ".exe" : null);
             if (!dotnet && File.Exists(host)) return new ProcessStartInfo(host);
             var start = new ProcessStartInfo(dotnet ? current : "dotnet"); start.ArgumentList.Add(library); return start;
