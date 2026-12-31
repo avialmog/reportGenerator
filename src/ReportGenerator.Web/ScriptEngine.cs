@@ -43,7 +43,8 @@ public sealed class V8Engine(IConfiguration config) : IScriptEngine
             catch (Exception e) when (e is ScriptEngineException or ScriptInterruptedException or OperationCanceledException)
             {
                 ct.ThrowIfCancellationRequested();
-                throw new ReportException(watch.Elapsed > limit ? $"הסקריפט רץ יותר מ-{limit.TotalSeconds:0} שניות, ולכן הוא נעצר." : $"הסקריפט נעצר. ייתכן שהוא השתמש ביותר מ-{memory} מגה-בייט זיכרון.");
+                throw new ReportException(watch.Elapsed > limit ? $"הסקריפט רץ יותר מ-{limit.TotalSeconds:0} שניות, ולכן הוא נעצר."
+                    : e is ScriptEngineException { IsFatal: false } ? "הסקריפט נעצר: " + e.Message : $"הסקריפט נעצר. ייתכן שהוא השתמש ביותר מ-{memory} מגה-בייט זיכרון.");
             }
         }
         finally { Slots.Release(); }

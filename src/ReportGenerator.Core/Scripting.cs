@@ -248,7 +248,7 @@ public sealed partial class ScriptRunner(IScriptEngine engine)
     /// <summary>הצד של JavaScript. ערך מוחזר רק אם השתנה, וכך מספרים ארוכים ותאריכים מדויקים לא נפגעים בדרך.</summary>
     private const string Library = """
         globalThis.console ??= {}; for (const n of ["log", "info", "warn", "error", "debug"]) console[n] = () => {};
-        const run = (() => {
+        globalThis.run = (() => {
           "use strict";
           const { parse, stringify } = JSON, SOURCE = Symbol("source"), two = n => String(n).padStart(2, "0"), has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
           class Failure extends Error {}
