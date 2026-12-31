@@ -254,7 +254,7 @@ const aggregatesFor = kind => AGGREGATES.filter(([a]) => a === "none" || a === "
 let dragged = null, expanded = null;
 function fieldsPanel() {
   const fixed = report.procedure || report.sql !== null || report.combine, calculated = fixed ? "" : button("שדה מחושב…", () => formulaDialog(null)), chooser = fixed ? "" : button("בחירת שדות מרשימה…", fieldsDialog), summed = fixed || !report.fields.some(f => f.table) ? "" : button("סיכום מטבלה אחרת…", () => calcDialog(null), { title: "למשל: סך התשלומים של כל לקוח מתחילת השנה, בלי להכפיל שורות" }), scripted = me.allowScripts && report.fields.length ? button("שדה JavaScript…", () => scriptFieldDialog(null), { title: "עמודה שהערך שלה מחושב בקוד, אחרי ההרצה" }) : "";
-  if (!report.fields.length) return [hint(fixed ? "השדות יופיעו כאן אחרי ההרצה הראשונה." : "מסמנים שדות ברשימת הטבלאות, או גוררים אותם לכאן. הקישורים בין הטבלאות נוצרים לבד לפי המפתחות."), el("div", { className: "row" }, chooser, calculated)];
+  if (!report.fields.length) return [hint(fixed ? "השדות יופיעו כאן אחרי ההרצה הראשונה." : "מסמנים שדות ברשימת הטבלאות, או גוררים אותם לכאן. הקישורים בין הטבלאות נוצרים לבד לפי המפתחות."), el("div", { className: "row" }, chooser, calculated, fixed || outer ? "" : button("התחלה מדוגמה…", guard(samplesDialog)))];
   const grouped = report.fields.some(f => f.aggregate !== "none" || f.isAggregate);
   return [hint("לחיצה על שדה פותחת את האפשרויות שלו. גרירה משנה את הסדר: השדה הראשון הוא העמודה הימנית."),
     grouped ? el("p", { className: "notice good", textContent: "נבחרה פונקציית סיכום, ולכן שאר השדות עברו ל-GROUP BY: שורה אחת לכל צירוף של הערכים שלהם." }) : "", ...report.fields.map((f, i) => {
@@ -1673,8 +1673,21 @@ $("open").onclick = guard(async () => {
     button("פתיחה", guard(async () => { if (unsaved() && !confirm("יש בדוח הנוכחי שינויים שלא נשמרו. לפתוח דוח אחר?")) return; const s = await json(`/api/reports/${r.id}`); $("dialog").close(); load(fromServer(s.id, s.definition)); })),
     el("a", { className: "button", href: `/api/reports/${r.id}/file`, download: "", textContent: "הורדה" }),
     button("מחיקה", guard(async () => { if (!confirm(`למחוק את הדוח ${r.name}?`)) return; await call(`/api/reports/${r.id}`, undefined, { method: "DELETE" }); if (report.id === r.id) report.id = null; list.splice(list.indexOf(r), 1); draw(); })))) : [hint("עדיין אין דוחות שמורים.")]));
-  draw(); dialog("דוחות שמורים", null, [el("div", { className: "row" }, button("העלאת קובצי JSON…", () => files.click()), files), notes, body], null, "סגירה");
+  draw(); dialog("דוחות שמורים", null, [el("div", { className: "row" }, button("דוגמאות…", guard(samplesDialog)), button("העלאת קובצי JSON…", () => files.click()), files), notes, body], null, "סגירה");
 });
+/** דוחות מוכנים על מסד הדוגמה. נפתחים כדוח חדש שלא נשמר, ולכן אפשר לשנות אותם בלי לקלקל כלום. */
+async function samplesDialog() {
+  const list = await json("samples.json"), allowed = { scripts: me.allowScripts, sql: me.allowSql };
+  const ready = s => s.uses.every(t => table(t)) && (!s.report.procedure || schema.procedures.some(p => p.id === s.report.procedure.id)), shownList = list.filter(s => allowed[s.needs] !== false), missing = !shownList.some(ready);
+  const pick = guard(async s => {
+    if (unsaved() && !confirm("יש בדוח הנוכחי שינויים שלא נשמרו. לפתוח דוגמה?")) return;
+    const d = structuredClone(s.report); d.database = database; for (const p of d.combine?.parts || []) p.report.database = database;
+    $("dialog").close(); load(fromServer(null, d));
+  });
+  dialog("דוחות לדוגמה", null, [hint("כל דוגמה נפתחת כדוח חדש. אפשר להריץ אותה, לשנות אותה, ולשמור עותק."),
+    missing ? el("div", { className: "notice" }, el("p", { textContent: "הדוגמאות עובדות על מסד בשם ReportDemo, והוא לא נמצא במסד שנבחר. כדי ליצור אותו מורידים את הקובץ ומריצים אותו ב-SQL Server Management Studio, בשרת בדיקות. אחר כך מוסיפים חיבור למסד החדש ובוחרים בו בראש המסך.", style: "margin:0 0 8px" }), el("a", { className: "button", href: "api/demo.sql", download: "demo.sql", textContent: "הורדת מסד הדוגמה" })) : null,
+    ...shownList.map(s => el("div", { className: "item" }, el("span", { className: "grow" }, el("b", { textContent: s.report.name }), el("br"), el("span", { className: "type", textContent: s.about })), button("פתיחה", () => pick(s), { disabled: !ready(s), ariaLabel: `פתיחת הדוגמה ${s.report.name}` })))], null, "סגירה");
+}
 $("api").onclick = () => {
   if (!report.id) return dialog("הפעלה דרך API", null, [hint("קודם שומרים את הדוח. אחרי השמירה תופיע כאן הכתובת להפעלתו.")], null, "סגירה");
   const url = `${location.origin}/api/v1/reports/${report.id}/run?format=json`, other = databases.length > 1 ? "&database=" + encodeURIComponent(database) : "", params = Object.fromEntries(report.parameters.map(p => [p.name, p.default || ""]));

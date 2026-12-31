@@ -851,6 +851,20 @@ if (Environment.GetEnvironmentVariable("REPORT_TEST_CONNECTION") is { Length: > 
         var sql = await Run(new("s", [new("", "City"), new("", "אורך", Script: "row.City.length")], Sql: "SELECT City FROM dbo.Customers WHERE City IS NOT NULL")); Equal(FieldKind.Integer, sql.Raw.Columns[1].Kind); Equal((long)((string)sql.Raw.Rows[0][0]!).Length, (long)sql.Raw.Rows[0][1]!); Equal(1, sql.SourceColumns.Count);
         var both = await Run(new("c", [], Combine: new(CombineMode.UnionAll, [new("א", new(null, [F("Customers", "CustomerId"), new("", "ח", Script: "'א'")])), new("ב", new(null, [F("Customers", "CustomerId"), new("", "ח", Script: "'ב'")]))]))); Equal(null, both.Sql); Equal("אב", string.Concat(both.Raw.Rows.Select(x => x[1]).Distinct()));
     });
+    await Test("הדוחות לדוגמה רצים על מסד הדוגמה", async () =>
+    {
+        var runner = new ReportRunner(database, config, new Microsoft.Extensions.Caching.Memory.MemoryCache(new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions { SizeLimit = 100000 }), engine);
+        using var file = JsonDocument.Parse(typeof(ReportServer).Assembly.GetManifestResourceStream("ReportGenerator.Web.wwwroot.samples.json")!); var results = new Dictionary<string, RunOutcome>();
+        foreach (var s in file.RootElement.EnumerateArray())
+        {
+            var id = s.GetProperty("id").GetString()!; foreach (var t in s.GetProperty("uses").EnumerateArray()) real.GetTable(t.GetString()!);
+            try { results[id] = await runner.RunAsync(UserAccess.Full, s.GetProperty("report").Deserialize<ReportDefinition>(Json.Options)!, null, 100, null, false, default); } catch (Exception e) { throw new Exception($"{id}: {e.Message}", e); }
+            Equal("", string.Join(";", results[id].Warnings));
+        }
+        string Of(string id, int column) => string.Join(",", results[id].Raw.Rows.Select(r => r[column] is null ? "-" : r[column] is string t ? t : Convert.ToDecimal(r[column]).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)));
+        Equal("orders 4;customer-sales 3;groups 6;parameters 3;paid 4;months 4;previous 5;script 4;sql 4;procedure 4;combine 7", string.Join(";", results.Select(r => $"{r.Key} {r.Value.Raw.Rows.Count}")));
+        Equal("7234,2489,1282", Of("customer-sales", 3)); Equal("4264,2970,2489,1282", Of("paid", 2)); Equal("4264,-,2489,-", Of("paid", 3)); Equal("2970,1282,0,0", Of("script", 4)); Equal(2, results["script"].Raw.Styles!.Count);
+    });
     await Test("סיכום של טבלה אחרת על SQL Server", async () =>
     {
         var runner = new ReportRunner(database, config, new Microsoft.Extensions.Caching.Memory.MemoryCache(new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions { SizeLimit = 100000 }));

@@ -2,6 +2,8 @@
   <ItemGroup>
     <Content Remove="wwwroot/**" />
     <EmbeddedResource Include="wwwroot/**" />
+    <!-- מסד הדוגמה, להורדה מחלון הדוגמאות -->
+    <EmbeddedResource Include="../../samples/demo.sql" LogicalName="ReportGenerator.Web.demo.sql" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../ReportGenerator.Core/ReportGenerator.Core.csproj" />

@@ -265,6 +265,12 @@ public static class ReportServer
             var words = await store.GetAsync(ct);
             return Me(c).IsAdmin ? words : words.For(await db.GetSchemaAsync(database, false, Me(c), ct));
         });
+        // עם BOM, כדי ש-SSMS יקרא את העברית נכון
+        app.MapGet("/api/demo.sql", () =>
+        {
+            using var reader = new StreamReader(typeof(ReportServer).Assembly.GetManifestResourceStream("ReportGenerator.Web.demo.sql")!);
+            return Results.File([.. System.Text.Encoding.UTF8.GetPreamble(), .. System.Text.Encoding.UTF8.GetBytes(reader.ReadToEnd())], "application/sql", "demo.sql");
+        });
         app.MapPut("/api/dictionary", (Descriptions d, HttpContext c, DictionaryStore store, CancellationToken ct) => { DemandAdmin(c); return store.SaveAsync(d, ct); });
 
         app.MapGet("/api/reports", async (ReportStore store, CancellationToken ct) =>

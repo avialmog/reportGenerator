@@ -65,7 +65,7 @@
 
 מפתחים: `dotnet run --project src/ReportGenerator.Desktop` (ב-Windows בלבד).
 
-אין מסד לנסות עליו? `samples/demo.sql` יוצר מסד לדוגמה בשם `ReportDemo`.
+אין מסד לנסות עליו? `samples/demo.sql` יוצר מסד לדוגמה בשם `ReportDemo`. הכפתור **פתיחה**, ואז **דוגמאות**, מציג 11 דוחות מוכנים שעובדים עליו, ומאפשר גם להוריד את הקובץ. ההגדרות שלהם נמצאות ב-`src/ReportGenerator.Web/wwwroot/samples.json`.
 
 ### כמה מסדי נתונים
 
