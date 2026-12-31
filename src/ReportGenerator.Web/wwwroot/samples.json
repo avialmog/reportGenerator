@@ -756,16 +756,16 @@
     "id": "dbo.SalesByCustomer",
     "arguments": [
      {
-      "name": "FromDate",
+      "name": "@FromDate",
       "mode": "value",
       "parameter": "מתאריך"
      },
      {
-      "name": "MinTotal",
+      "name": "@MinTotal",
       "mode": "null"
      },
      {
-      "name": "RowsFound",
+      "name": "@RowsFound",
       "mode": "omit"
      }
     ]
