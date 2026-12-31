@@ -622,6 +622,15 @@ await Test("המרה ל-PDF עם LibreOffice", async () =>
     var writer = new PdfWriter(); foreach (var f in files) writer.AddPages(new PdfFile(f)); var m = new MemoryStream(); writer.Write(m); Equal(2, new PdfFile(m.ToArray()).Pages().Count);
 });
 
+await Sync("המדריך למשתמש תואם לממשק", () =>
+{
+    static string Read(string name) { using var r = new StreamReader(typeof(ReportServer).Assembly.GetManifestResourceStream("ReportGenerator.Web.wwwroot." + name)!); return r.ReadToEnd(); }
+    var (help, ui) = (Read("help.js"), Read("app.js") + Read("index.html")); help = help[help.IndexOf("const HELP = ")..help.IndexOf("// ---- החלון ----")];
+    var ids = Regex.Matches(help, "\\{ id: \"(\\w+)\"").Select(m => m.Groups[1].Value).ToList(); Equal(ids.Count, ids.Distinct().Count());
+    Equal("", string.Join(", ", Regex.Matches(help, @"\*\*([^*]+)\*\*").Select(m => m.Groups[1].Value).Distinct().Where(x => !ui.Contains($"\"{x}\"") && !ui.Contains($">{x}<"))));
+    Equal("", string.Join(", ", Regex.Matches(help, @"\[\[(\w+)\|").Select(m => m.Groups[1].Value).Distinct().Except(ids)));
+});
+
 // ---- שדות שמסכמים טבלה אחרת ----
 ReportField Summed(string name, CalcTable c) => new("", name, Calc: c);
 CalcTable lines = new("dbo.OrderLines", CalcFunction.Sum, [new("LineTotal")], [new("OrderId", "dbo.Orders", "OrderId")]);

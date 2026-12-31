@@ -13,7 +13,7 @@
   <input id="name" class="name" placeholder="שם הדוח" aria-label="שם הדוח" maxlength="100">
   <label class="group db">מסד נתונים <select id="database"></select></label>
   <span class="group"><button id="new">חדש</button><button id="open">פתיחה</button><button id="save">שמירה</button><button id="combine" title="הרצה של כמה דוחות או שאילתות יחד, לחוד או עם UNION">שילוב שאילתות…</button><button id="schedules" title="הרצה אוטומטית של דוחות שמורים">תזמון…</button><button id="api">API</button><button id="users" hidden>משתמשים</button></span>
-  <span class="group end"><button id="letters" disabled>מכתבים…</button><button id="export" disabled>ייצוא…</button><button id="run" class="main">הרצה</button></span>
+  <span class="group end"><button id="letters" disabled>מכתבים…</button><button id="export" disabled>ייצוא…</button><button id="run" class="main">הרצה</button><button id="helpButton" title="עזרה על המסך הנוכחי (F1)">עזרה</button></span>
   <span id="account" class="group" hidden><span id="userName"></span><button id="logout" class="small">יציאה</button></span>
 </header>
 <form id="login" class="card" hidden><h1>מחולל דוחות</h1><label>שם משתמש<input id="loginName" autocomplete="username" required></label><label>סיסמה<input id="loginPassword" type="password" autocomplete="current-password" required></label><p id="loginError" class="notice error" role="alert" hidden></p><button class="main">כניסה</button></form>
@@ -44,8 +44,11 @@
     </section>
   </main>
 </div>
-<dialog id="dialog"><form method="dialog"><h2 id="dlgTitle"></h2><div id="dlgBody"></div><p id="dlgError" class="notice error" role="alert" hidden></p><div class="actions"><button type="submit" id="dlgOk" class="main"></button><button type="button" id="dlgCancel">ביטול</button></div></form></dialog>
+<dialog id="dialog"><form method="dialog"><div class="dlgHead"><h2 id="dlgTitle"></h2><button type="button" id="dlgHelp" class="small" aria-label="עזרה על החלון הזה" title="עזרה (F1)">?</button></div><div id="dlgBody"></div><p id="dlgError" class="notice error" role="alert" hidden></p><div class="actions"><button type="submit" id="dlgOk" class="main"></button><button type="button" id="dlgCancel">ביטול</button></div></form></dialog>
+<dialog id="help" aria-labelledby="helpTitle"><div class="dlgHead"><h2 id="helpTitle">עזרה</h2><button type="button" id="helpClose">סגירה</button></div>
+  <input id="helpSearch" type="search" placeholder="חיפוש בעזרה" aria-label="חיפוש בעזרה"><div class="helpLayout"><nav id="helpTopics" aria-label="נושאים"></nav><article id="helpText" tabindex="-1"></article></div></dialog>
 <div id="print"></div>
 <script src="app.js"></script>
+<script src="help.js"></script>
 </body>
 </html>

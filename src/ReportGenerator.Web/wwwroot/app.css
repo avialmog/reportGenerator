@@ -129,3 +129,10 @@ dialog{max-width:calc(100vw - 24px)}
 @media (max-width:560px){.dual{grid-template-columns:minmax(0,1fr)}.dual .between{display:flex;flex-wrap:wrap}.dual select{height:120px}}
 pre.sample{margin:0 0 8px}pre.sample bdi{unicode-bidi:isolate}
 input.short{width:80px}fieldset .row{margin:0}
+.dlgHead{display:flex;gap:10px;align-items:start;justify-content:space-between}.dlgHead h2{margin-top:0}
+#help{width:min(940px,calc(100vw - 24px));height:min(720px,calc(100vh - 24px));max-height:none}#help[open]{display:flex;flex-direction:column}#helpSearch{width:100%;margin:0 0 12px}
+.helpLayout{flex:1;min-height:0;display:grid;grid-template-columns:240px minmax(0,1fr);gap:20px}#helpTopics{overflow:auto;display:flex;flex-direction:column;gap:2px}
+#helpTopics button{border:0;background:none;text-align:start;padding:6px 10px;flex:none}#helpTopics button:hover{background:var(--soft)}#helpTopics [aria-current=page]{background:var(--soft);font-weight:600}
+#helpText{overflow:auto;padding-inline-end:6px;max-width:68ch}#helpText:focus{outline:0}#helpText h3{margin:4px 0 8px;font-size:19px;color:var(--main)}#helpText p{margin:0 0 10px}#helpText ul,#helpText ol{margin:0 0 12px;padding-inline-start:24px}#helpText li{margin-bottom:5px}#helpText code{background:#f6f8f9;border-radius:4px;padding:0 5px;unicode-bidi:isolate}#helpText pre{margin:4px 0 10px}
+button.link{border:0;background:none;padding:0;color:var(--main);text-decoration:underline}
+@media (max-width:700px){.helpLayout{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(90px,30%) minmax(0,1fr);gap:10px}#helpTopics{border-bottom:1px solid var(--line)}}

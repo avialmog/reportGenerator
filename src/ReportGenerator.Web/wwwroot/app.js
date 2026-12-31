@@ -916,7 +916,7 @@ function groupsPanel() {
 
 // ---- דיאלוגים ----
 function dialog(heading, ok, body, onOk, cancelText = "ביטול") {
-  $("dlgTitle").textContent = heading; $("dlgOk").textContent = ok || ""; $("dlgOk").hidden = !ok; $("dlgCancel").textContent = cancelText;
+  $("dlgTitle").textContent = heading; $("dlgHelp").hidden = !helpFor(heading); $("dlgOk").textContent = ok || ""; $("dlgOk").hidden = !ok; $("dlgCancel").textContent = cancelText;
   $("dlgBody").replaceChildren(el("div", { className: "form" }, ...body.filter(Boolean))); $("dlgError").hidden = true;
   $("dialog").querySelector("form").onsubmit = async e => {
     e.preventDefault(); $("dlgOk").disabled = true;
@@ -1688,7 +1688,7 @@ const unsaved = () => !!outer || (report.fields.length > 0 || !!report.combine |
 function closingState() { return running ? "running" : unsaved() ? "unsaved" : ""; }
 addEventListener("beforeunload", e => { if (closingState()) e.preventDefault(); });
 addEventListener("keydown", e => {
-  if ($("dialog").open || e.repeat) return;
+  if ($("dialog").open || $("help").open || e.repeat) return;
   if (e.key === "Escape" && document.body.classList.contains("wide")) return setWide(false);
   const key = e.key === "F5" ? desktop && "run" : (e.ctrlKey || e.metaKey) && (e.altKey ? e.code === "KeyN" && "new" : !e.shiftKey && { KeyS: "save", KeyO: "open", KeyE: "export" }[e.code]);
   if (!key) return;

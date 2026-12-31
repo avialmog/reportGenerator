@@ -50,6 +50,11 @@ internal static class SelfTest
         }
         await using (var file = File.Create(Path.Combine(output, "main.png"))) await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, file);
 
+        // המדריך נפתח מהתפריט, עם הנושא של תוכנת Windows ובלי הנושא של ה-API
+        if (await core.ExecuteScriptAsync("document.getElementById('helpButton').click(); const names = helpTopics().map(t => t.id); $('help').open && names.includes('windows') && !names.includes('api')") != "true") throw new InvalidOperationException("The help did not open");
+        await Task.Delay(300);
+        await using (var file = File.Create(Path.Combine(output, "help.png"))) await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, file);
+
         using var connections = new ConnectionsForm(store);
         connections.Show(form);
         await Task.Delay(500);
