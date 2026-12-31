@@ -4,7 +4,7 @@ namespace ReportGenerator.Core;
 public sealed record ReportResult(IReadOnlyList<OutputColumn> Columns, IReadOnlyList<object?[]> Rows, bool Truncated)
 {
     /// <summary>עיצוב שסקריפט קבע, לפי השורה עצמה, כך שהוא נשאר איתה גם בתוך קבוצות.</summary>
-    public IReadOnlyDictionary<object?[], RowStyle>? Styles { get; init; }
+    public IReadOnlyDictionary<object?[], ScriptStyle>? Styles { get; init; }
 
     /// <summary>
     /// מתאים תוצאה של פרוצדורה לשדות הדוח לפי שם העמודה. שדה שלא חזר מהפרוצדורה נשאר במקומו, ריק ומוסתר,

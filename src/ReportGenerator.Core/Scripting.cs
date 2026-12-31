@@ -26,7 +26,7 @@ public sealed record CellStyle(string? Color = null, string? Background = null, 
     public static CellStyle? Merge(CellStyle? row, CellStyle? cell) => row is null ? cell : cell is null ? row : new(cell.Color ?? row.Color, cell.Background ?? row.Background, cell.Bold || row.Bold, cell.Italic || row.Italic);
 }
 /// <summary>Cells הוא לפי מיקום השדה בתוצאה.</summary>
-public sealed record RowStyle(CellStyle? All, IReadOnlyDictionary<int, CellStyle> Cells);
+public sealed record ScriptStyle(CellStyle? All, IReadOnlyDictionary<int, CellStyle> Cells);
 
 /// <summary>מריץ JavaScript בלי גישה לשום דבר מחוץ לסקריפט, ועם הגבלת זמן וזיכרון.</summary>
 public interface IScriptEngine
@@ -120,9 +120,9 @@ public sealed partial class ScriptRunner(IScriptEngine engine)
         if (styleCode is not null && result.Rows.Count > 0)
         {
             using var d = Call("style", w => { Code(w, styleCode); Data(w, result); }, ct);
-            var styles = new Dictionary<object?[], RowStyle>(ReferenceEqualityComparer.Instance);
+            var styles = new Dictionary<object?[], ScriptStyle>(ReferenceEqualityComparer.Instance);
             foreach (var (n, s) in d.RootElement.GetProperty("styles").EnumerateArray().Index())
-                if (s.ValueKind == JsonValueKind.Object) styles[result.Rows[n]] = new RowStyle(Style(s.GetProperty("all")), s.GetProperty("cells").EnumerateObject().ToDictionary(c => int.Parse(c.Name, Inv), c => Style(c.Value)!));
+                if (s.ValueKind == JsonValueKind.Object) styles[result.Rows[n]] = new ScriptStyle(Style(s.GetProperty("all")), s.GetProperty("cells").EnumerateObject().ToDictionary(c => int.Parse(c.Name, Inv), c => Style(c.Value)!));
             result = result with { Styles = styles };
         }
         return (result, warnings);
