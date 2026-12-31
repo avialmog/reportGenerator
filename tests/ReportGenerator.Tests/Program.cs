@@ -622,6 +622,34 @@ await Test("המרה ל-PDF עם LibreOffice", async () =>
     var writer = new PdfWriter(); foreach (var f in files) writer.AddPages(new PdfFile(f)); var m = new MemoryStream(); writer.Write(m); Equal(2, new PdfFile(m.ToArray()).Pages().Count);
 });
 
+// ---- שדות שמסכמים טבלה אחרת ----
+ReportField Summed(string name, CalcTable c) => new("", name, Calc: c);
+CalcTable lines = new("dbo.OrderLines", CalcFunction.Sum, [new("LineTotal")], [new("OrderId", "dbo.Orders", "OrderId")]);
+await Sync("סיכום של טבלה אחרת ב-SQL", () =>
+{
+    var q = Build(new(null, [F("Orders", "OrderId"), Summed("סך", lines), Summed("שורות", lines with { Function = CalcFunction.Count, Values = null })], Filters: [new("dbo.Orders", "OrderId", FilterOperator.Greater, "5")]));
+    Contains("OUTER APPLY (SELECT SUM(s.[LineTotal]) AS [v0], COUNT_BIG(*) AS [v1] FROM [dbo].[OrderLines] AS s WHERE s.[OrderId] = t0.[OrderId]) AS a0", q.Sql);
+    Equal(1, Regex.Matches(q.Sql, "OUTER APPLY").Count); Equal(0, Regex.Matches(q.Sql, "JOIN").Count); Contains("a0.[v1] AS [c2]", q.Sql); Equal(FieldKind.Decimal, q.Columns[1].Kind); Equal(FieldKind.Integer, q.Columns[2].Kind);
+    // חיבור וחיסור של עמודות, תנאי עם פרמטר, ופריסה לפי ערכים בשאילתה אחת
+    var spread = lines with { Values = [new("LineTotal"), new("LineNumber", true)], Conditions = [new("", "LineNumber", FilterOperator.Less, Parameter: "n")], Spread = new("ProductId", ["1", "2"]) };
+    ReportDefinition r = new(null, [F("Orders", "OrderId"), Summed("1", spread with { Pick = new(["1"]) }), Summed("2", spread with { Pick = new(["2"]) }), Summed("הפרש", spread with { Pick = new(["2"], ["1"]) })], Parameters: [new("n", null, FieldKind.Integer)]);
+    q = Build(ParameterResolver.ApplyToFilters(r, ParameterResolver.Resolve(r, new Dictionary<string, string?> { ["n"] = "9" }))); Equal(1, Regex.Matches(q.Sql, "OUTER APPLY").Count);
+    Contains("(ISNULL(s.[LineTotal], 0) - ISNULL(s.[LineNumber], 0))", q.Sql); Contains("s.[LineNumber] < @p", q.Sql); Contains("s.[ProductId] IN (@p", q.Sql); Equal(0, Regex.Matches(Build(ParameterResolver.ApplyToFilters(r, ParameterResolver.Resolve(r, null))).Sql, "<").Count);
+    var (sql, names) = SqlBuilder.BuildEditable(schema, r with { Filters = [new("dbo.Orders", "OrderId", FilterOperator.Greater, "5")] }, JoinPlanner.Plan(schema, r)); Equal(4, names.Count); Contains("(@n IS NULL OR s.[LineNumber] < @n)", sql); Contains(") AS a0\nWHERE", sql); if (sql.Contains("@p")) throw new Exception(sql);
+    // בדוח מקובץ השדה נכנס ל-GROUP BY, או מסוכם
+    Contains("GROUP BY a0.[v0]", Build(new(null, [Summed("סך", lines), F("Orders", "OrderId", Aggregate.Count)])).Sql); Contains("SUM(a0.[v0])", Build(new(null, [F("Orders", "CustomerId"), Summed("סך", lines) with { Aggregate = Aggregate.Sum }])).Sql);
+    Throws("מספרי", () => Build(new(null, [Summed("x", lines with { Table = "dbo.Customers", Values = [new("Name")], Keys = [new("CustomerId", "dbo.Orders", "CustomerId")] })]))); Throws("לא מאותו סוג", () => Build(new(null, [Summed("x", lines with { Keys = [new("OrderId", "dbo.Customers", "Name")] })])));
+    Throws("לא קיים", () => Build(new(null, [Summed("x", lines with { Values = [new("a] FROM x--")] })])));
+});
+await Sync("תקופות יחסיות וקבועות", () =>
+{
+    CalcTable orders = new("dbo.Orders", CalcFunction.Count, null, [new("CustomerId", "dbo.Customers", "CustomerId")]);
+    string Range(PeriodBound from, PeriodBound to, string at = "2026-12") { ReportDefinition r = new(null, [F("Customers", "Name"), Summed("x", orders with { Period = new("OrderDate", from, to, BaseParameter: "m") })], Parameters: [new("m", null, FieldKind.Month)]); var q = Build(ParameterResolver.ApplyToFilters(r, ParameterResolver.Resolve(r, new Dictionary<string, string?> { ["m"] = at }))); return string.Join("-", Regex.Matches(q.Sql, "'(\\d{6})01'").Select(m => m.Groups[1].Value)); }
+    Equal("202612-202701", Range(new(), new())); Equal("202601-202701", Range(new(Month: 1), new())); Equal("202512-202601", Range(new(YearOffset: -1), new(YearOffset: -1))); Equal("202501-202601", Range(new(Month: 1, YearOffset: -1), new(Month: 12, YearOffset: -1)));
+    Equal("202511-202602", Range(new(MonthOffset: -2), new(), "2026-01")); Equal("202403-202405", Range(new(2024, 3), new(2024, 4))); Equal("202402-202403", Range(new(2024), new(2024), "2026-02"));
+    Throws("מאוחרת", () => Range(new(), new(MonthOffset: -1))); Throws("צריך ערך", () => Range(new(), new(), "")); Throws("לא תקינה", () => Range(new(Month: 13), new()));
+});
+
 // ---- סקריפטים ב-JavaScript ----
 using var engine = new V8Engine(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Scripts:TimeoutSeconds"] = "2", ["Scripts:MemoryMegabytes"] = "64" }).Build());
 var scripts = new ScriptRunner(engine); var none = new Dictionary<string, string?>();
@@ -813,6 +841,33 @@ if (Environment.GetEnvironmentVariable("REPORT_TEST_CONNECTION") is { Length: > 
         var again = await Run(r with { Scripts = r.Scripts! with { Rows = "return rows.slice(0, 1)" } }, first.RunId, true); Equal(1, again.Raw.Rows.Count); Equal(first.RunId, again.RunId); Equal(3, (await Run(r, first.RunId, true)).Raw.Rows.Count);
         var sql = await Run(new("s", [new("", "City"), new("", "אורך", Script: "row.City.length")], Sql: "SELECT City FROM dbo.Customers WHERE City IS NOT NULL")); Equal(FieldKind.Integer, sql.Raw.Columns[1].Kind); Equal((long)((string)sql.Raw.Rows[0][0]!).Length, (long)sql.Raw.Rows[0][1]!); Equal(1, sql.SourceColumns.Count);
         var both = await Run(new("c", [], Combine: new(CombineMode.UnionAll, [new("א", new(null, [F("Customers", "CustomerId"), new("", "ח", Script: "'א'")])), new("ב", new(null, [F("Customers", "CustomerId"), new("", "ח", Script: "'ב'")]))]))); Equal(null, both.Sql); Equal("אב", string.Concat(both.Raw.Rows.Select(x => x[1]).Distinct()));
+    });
+    await Test("סיכום של טבלה אחרת על SQL Server", async () =>
+    {
+        var runner = new ReportRunner(database, config, new Microsoft.Extensions.Caching.Memory.MemoryCache(new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions { SizeLimit = 100000 }));
+        async Task<string> Run(ReportDefinition r, Dictionary<string, string?>? v = null) => Text((await runner.RunAsync(UserAccess.Full, r, v, 100, null, false, default)).Raw);
+        static string Text(ReportResult r) => string.Join("; ", r.Rows.Select(x => string.Join(",", x.Select(c => c is null ? "-" : c is string t ? t : Convert.ToDecimal(c).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)))));
+        Equal("101,4264,2; 102,2970,1; 103,2489,2; 104,1282,1", await Run(new(null, [F("Orders", "OrderId"), Summed("סך", lines), Summed("שורות", lines with { Function = CalcFunction.Count, Values = null })], Sorts: [new(0)])));
+        // פריסה לחודשים: אוקטובר, נובמבר, דצמבר, הכול, והפרש בין האחרון לראשון
+        CalcTable orders = new("dbo.Orders", CalcFunction.Count, null, [new("CustomerId", "dbo.Customers", "CustomerId")], Period: new("OrderDate", new(MonthOffset: -2), new(), BaseParameter: "חודש"), Spread: new());
+        ReportDefinition months = new(null, [F("Customers", "CustomerId"), .. new CalcPick?[] { new(["0"]), new(["1"]), new(["2"]), null, new(["2"], ["0"]) }.Select((p, i) => Summed("ח" + i, orders with { Pick = p }))], Sorts: [new(0)], Parameters: [new("חודש", null, FieldKind.Month)]);
+        const string expected = "1,1,1,0,2,-1; 2,0,1,0,1,0; 3,0,0,1,1,1; 4,0,0,0,0,0"; var december = new Dictionary<string, string?> { ["חודש"] = "2026-12" }; Equal(expected, await Run(months, december)); Equal(4L, (await runner.CountAsync(UserAccess.Full, months, december, default)).Rows);
+        // אותה תוצאה גם אחרי מעבר לעריכה ידנית
+        var (sql, _) = SqlBuilder.BuildEditable(real, months, JoinPlanner.Plan(real, months)); Equal(expected, await Run(new(null, [], Sql: sql, Parameters: months.Parameters), december));
+        // חודש הבסיס הוא שדה בשורה עצמה: היעד של החודש הקודם, מתחילת השנה, וממוצע חודשי
+        CalcTable target = new("dbo.MonthlyTargets", CalcFunction.Sum, [new("Target")], [new("CategoryId", "dbo.MonthlyTargets", "CategoryId")]); CalcPeriod At(PeriodBound from, PeriodBound to) => new("Period", from, to, BaseTable: "dbo.MonthlyTargets", BaseColumn: "Period");
+        Equal("202610,1,-,4000,4000; 202611,1,4000,9000,4500; 202611,2,-,3000,3000; 202612,1,5000,15000,5000; 202612,2,3000,6500,3250", await Run(new(null, [F("MonthlyTargets", "Period"), F("MonthlyTargets", "CategoryId"),
+            Summed("קודם", target with { Period = At(new(MonthOffset: -1), new(MonthOffset: -1)) }), Summed("מצטבר", target with { Period = At(new(Month: 1), new()) }), Summed("ממוצע", target with { Function = CalcFunction.MonthlyAverage, Period = At(new(Month: 1), new()) })], Sorts: [new(0), new(1)])));
+        // תאריך מלא כמספר, ופריסה לפי ערכים עם חיסור
+var dated = real.WithDates(new Dictionary<string, NumberDate> { ["ApprovedOn"] = NumberDate.YearMonthDay }); ReportDefinition approved = new(null, [F("Categories", "CategoryId"), Summed("אושרו", new("dbo.MonthlyTargets", CalcFunction.Count, null, [new("CategoryId", "dbo.Categories", "CategoryId")], Period: new("ApprovedOn", new(2026, 9), new(2026, 12))))], Sorts: [new(0)]);
+        Equal("1,3; 2,2", Text(await database.QueryAsync(null, SqlBuilder.Build(dated, approved, JoinPlanner.Plan(dated, approved), 100), 99, default)));
+        var products = lines with { Values = [new("LineTotal"), new("Quantity", true)], Spread = new("ProductId", ["1", "2"]) };
+        Equal("101,1698,2556,4254; 102,-,-,-; 103,-,-,-; 104,-,1278,1278", await Run(new(null, [F("Orders", "OrderId"), Summed("1", products with { Pick = new(["1"]) }), Summed("2", products with { Pick = new(["2"]) }), Summed("הכול", products)], Sorts: [new(0)])));
+        // הרשאות רוחב חלות גם על הטבלה המסוכמת, למרות שהיא לא מצורפת לדוח
+        var access = new UserAccess("דנה", false, new Profile("p", Tables: ["dbo.Orders", "dbo.Employees", "dbo.Customers"]), new RowRule("dbo.Employees.EmployeeId", ["dbo.Employees.EmployeeId", "dbo.Orders.CreatedBy"], "SELECT EmployeeId FROM dbo.UserEmployees WHERE UserName = @user"));
+        Equal("1,1; 2,1; 3,0; 4,0", Text((await runner.RunAsync(access, new(null, [F("Customers", "CustomerId"), Summed("הזמנות", orders with { Period = null, Spread = null })], Sorts: [new(0)]), null, 100, null, false, default)).Raw));
+        try { await runner.RunAsync(access, new(null, [F("Orders", "OrderId"), Summed("סך", lines)]), null, 100, null, false, default); throw new Exception("טבלה חסומה נקראה"); } catch (ReportException e) { Contains("לא קיימת", e.Message); }
+        var union = await runner.RunAsync(UserAccess.Full, new("u", [], Combine: new(CombineMode.UnionAll, [new("א", months), new("ב", months)])), december, 100, null, false, default); Equal(8, union.Raw.Rows.Count); Equal(true, union.Sql is not null);
     });
     await Test("הרשאות רוחב על SQL Server", async () =>
     {

@@ -12,7 +12,10 @@ public sealed record ReportQuery(string Sql, IReadOnlyDictionary<string, object>
 /// </summary>
 public static class SqlBuilder
 {
-    public static ReportQuery Build(DatabaseSchema schema, ReportDefinition report, JoinPlan plan, int limit, Dictionary<string, object>? shared = null)
+    public static ReportQuery Build(DatabaseSchema schema, ReportDefinition report, JoinPlan plan, int limit, Dictionary<string, object>? shared = null) => Build(schema, report, plan, limit, shared, null, out _);
+
+    /// <param name="editable">הפרמטרים של הדוח, כשהשאילתה מיועדת לעריכה ולכן הערכים נכתבים בתוכה.</param>
+    private static ReportQuery Build(DatabaseSchema schema, ReportDefinition report, JoinPlan plan, int limit, Dictionary<string, object>? shared, IReadOnlyList<ReportParameter>? editable, out int applies)
     {
         if (report.Fields.Count == 0) throw new ReportException("יש לבחור לפחות שדה אחד.");
         if (plan.Unlinked.Count > 0)
@@ -21,12 +24,15 @@ public static class SqlBuilder
         var alias = new Dictionary<string, string> { [plan.Root] = "t0" };
         foreach (var s in plan.Steps) alias[s.Right] = "t" + alias.Count;
         var parameters = shared ?? []; parameters["@limit"] = limit;
-        if (plan.Steps.Select(s => s.Right).Append(plan.Root).Any(t => schema.GetTable(t).RowFilter is not null)) parameters[RowRule.ValuesParameter] = schema.RowValues ?? "[]";
+        if (plan.Steps.Select(s => s.Right).Append(plan.Root).Concat(report.Fields.Where(f => f.Script is null && f.Calc is not null).Select(f => f.Calc!.Table)).Any(t => schema.GetTable(t).RowFilter is not null)) parameters[RowRule.ValuesParameter] = schema.RowValues ?? "[]";
         string Ref(string table, string column) => $"{alias[table]}.{Quote(column)}";
 
+        var calcs = new CalcCompiler(schema, Ref, parameters, editable, DateTime.Today); var added = new Dictionary<ReportField, (string, FieldKind)>(ReferenceEqualityComparer.Instance);
+        (string, FieldKind) Calc(ReportField f) => added.TryGetValue(f, out var known) ? known : added[f] = calcs.Add(f);
+
         // הביטוי של השדה אחרי הפונקציות שלו. אותו ביטוי בדיוק חייב להופיע גם ב-GROUP BY.
-        CompiledFormula? Compiled(ReportField f) => f.Formula is null ? null : Formula.Compile(schema, f.Formula, Ref);
-        (string Expression, FieldKind Kind) Value(ReportField f) => Compiled(f) is { } formula ? SqlFunctions.Apply(formula.Sql, formula.Kind, f) : SqlFunctions.Apply(Ref(f.Table, f.Column), schema.GetColumn(f.Table, f.Column).Kind, f);
+        CompiledFormula? Compiled(ReportField f) => f.Formula is null || f.Calc is not null ? null : Formula.Compile(schema, f.Formula, Ref);
+        (string Expression, FieldKind Kind) Value(ReportField f) => f.Calc is not null ? Calc(f) is var (e, k) ? SqlFunctions.Apply(e, k, f) : default : Compiled(f) is { } formula ? SqlFunctions.Apply(formula.Sql, formula.Kind, f) : SqlFunctions.Apply(Ref(f.Table, f.Column), schema.GetColumn(f.Table, f.Column).Kind, f);
 
         var expressions = new List<string>();
         var columns = new List<OutputColumn>();
@@ -49,6 +55,8 @@ public static class SqlBuilder
             sql.Append($"\n{(s.Type == JoinType.Inner ? "INNER" : "LEFT")} JOIN {TableName(schema, s.Right)} AS {alias[s.Right]} ON ");
             sql.AppendJoin(" AND ", s.Columns.Select(p => $"{Ref(s.Left, p.Left)} = {Ref(s.Right, p.Right)}"));
         }
+
+        applies = calcs.Lines.Count; foreach (var line in calcs.Lines) sql.Append('\n').Append(line);
 
         var where = (report.Filters ?? []).Select(f => Condition(f, schema.GetColumn(f.Table, f.Column), Ref(f.Table, f.Column), parameters)).ToList();
         if (where.Count > 0) sql.Append("\nWHERE ").AppendJoin("\n  AND ", where);
@@ -78,7 +86,7 @@ public static class SqlBuilder
         var kept = report.Fields.Index().Where(f => f.Item.Script is null).Select(f => f.Index).ToList();
         if (kept.Count < report.Fields.Count) report = report with { Fields = kept.Select(i => report.Fields[i]).ToList(), Totals = null,
             Sorts = (report.Sorts ?? []).Where(s => kept.Contains(s.Field)).Select(s => s with { Field = kept.IndexOf(s.Field) }).ToList(), Groups = (report.Groups ?? []).Where(g => kept.Contains(g.Field)).Select(g => new GroupLevel(kept.IndexOf(g.Field), g.Descending)).ToList() };
-        var query = Build(schema, report with { Filters = null }, plan, 0);
+        var query = Build(schema, report with { Filters = null }, plan, 0, null, report.Parameters ?? [], out var applies);
         var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var names = query.Columns.Select(c =>
         {
@@ -106,11 +114,11 @@ public static class SqlBuilder
         var alias = new Dictionary<string, string> { [plan.Root] = "t0" };
         foreach (var s in plan.Steps) alias[s.Right] = "t" + alias.Count;
         var where = (report.Filters ?? []).Select(f => EditableCondition(f, schema.GetColumn(f.Table, f.Column), $"{alias[f.Table]}.{Quote(f.Column)}", report.Parameters?.FirstOrDefault(p => p.Name == f.Parameter))).ToList();
-        if (where.Count > 0) lines.Insert(1 + names.Count + 1 + plan.Steps.Count, "WHERE " + string.Join("\n  AND ", where));
+        if (where.Count > 0) lines.Insert(1 + names.Count + 1 + plan.Steps.Count + applies, "WHERE " + string.Join("\n  AND ", where));
         return (string.Join("\n", lines), names);
     }
 
-    private static string EditableCondition(ReportFilter f, Column c, string reference, ReportParameter? parameter)
+    internal static string EditableCondition(ReportFilter f, Column c, string reference, ReportParameter? parameter)
     {
         var parameterKind = parameter?.Kind;
         if (f.Operator is FilterOperator.IsEmpty or FilterOperator.IsNotEmpty) return Condition(f, c, reference, new() { ["@limit"] = 0 });
@@ -124,7 +132,7 @@ public static class SqlBuilder
             while (at < condition.Length)
             {
                 if (string.CompareOrdinal(condition, at, reference, 0, prefix) == 0) { b.Append(reference); at += prefix; continue; }
-                var name = parameters.Keys.FirstOrDefault(k => k != "@limit" && string.CompareOrdinal(condition, at, k, 0, k.Length) == 0);
+                var name = parameters.Keys.OrderByDescending(k => k.Length).FirstOrDefault(k => k != "@limit" && string.CompareOrdinal(condition, at, k, 0, k.Length) == 0);
                 if (name is null) b.Append(condition[at++]);
                 else { b.Append(Literal(parameters[name])); at += name.Length; }
             }
@@ -174,7 +182,7 @@ public static class SqlBuilder
     private static FieldFormat FormatOf(DatabaseSchema schema, ReportField f)
     {
         var format = f.Format ?? new FieldFormat();
-        if (f.Formula is not null || f.Aggregate is Aggregate.Count or Aggregate.Sum or Aggregate.Average || f.Functions is { Count: > 0 }) return format with { NumberDate = null };
+        if (f.Formula is not null || f.Calc is not null || f.Aggregate is Aggregate.Count or Aggregate.Sum or Aggregate.Average || f.Functions is { Count: > 0 }) return format with { NumberDate = null };
         return format.NumberDate is null ? format with { NumberDate = schema.GetColumn(f.Table, f.Column).NumberDate } : format;
     }
 
@@ -228,7 +236,7 @@ public static class SqlBuilder
 
     public static string Quote(string name) => "[" + name.Replace("]", "]]") + "]";
 
-    private static string TableName(DatabaseSchema schema, string id)
+    internal static string TableName(DatabaseSchema schema, string id)
     {
         var t = schema.GetTable(id);
         var name = $"{Quote(t.Schema)}.{Quote(t.Name)}";
@@ -254,7 +262,7 @@ public static class SqlBuilder
         }
     }
 
-    private static string Condition(ReportFilter f, Column c, string reference, Dictionary<string, object> parameters)
+    internal static string Condition(ReportFilter f, Column c, string reference, Dictionary<string, object> parameters)
     {
         if (f.Operator is FilterOperator.IsEmpty or FilterOperator.IsNotEmpty)
         {

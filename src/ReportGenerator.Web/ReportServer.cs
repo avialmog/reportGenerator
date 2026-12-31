@@ -199,6 +199,12 @@ public static class ReportServer
             var f = Formula.Compile(await db.GetSchemaAsync(r.Database, false, Me(c), ct), r.Formula ?? "", (_, column) => SqlBuilder.Quote(column));
             return new { f.Kind, f.IsAggregate };
         });
+        app.MapPost("/api/calc", async (CalcRequest r, HttpContext c, SqlServerDatabase db, CancellationToken ct) =>
+        {
+            if (r.Calc is null || !ReportStore.IsComplete(r.Calc)) throw new ReportException("ההגדרה של השדה לא שלמה.");
+            var (kind, sql) = CalcTables.Check(await db.GetSchemaAsync(r.Database, false, Me(c), ct), r.Calc, r.Parameters);
+            return new { Kind = kind, Sql = sql };
+        });
         app.MapPost("/api/script/check", (ScriptCheckRequest r, HttpContext c, IScriptEngine engine, CancellationToken ct) =>
         {
             if (!Me(c).AllowScripts) throw new ReportException("למשתמש הזה אין הרשאה לכתוב סקריפטים.");
@@ -393,6 +399,7 @@ public sealed class ForbiddenException() : Exception("רק מנהל יכול ל�
 public sealed record LoginRequest(string? Name, string? Password);
 public sealed record RowCheckRequest(RowRule Rule, string? User, string? Database = null);
 public sealed record ScriptCheckRequest(string Kind, string? Code);
+public sealed record CalcRequest(string? Database, CalcTable? Calc, IReadOnlyList<ReportParameter>? Parameters = null);
 public sealed record FormulaRequest(string? Database, string? Formula);
 public sealed record ChoicesRequest(ReportDefinition Report, string Parameter);
 public sealed record RunRequest(ReportDefinition Report, Dictionary<string, string?>? Values = null, string? RunId = null, bool CachedOnly = false, bool ForPrint = false, int? Rows = null);

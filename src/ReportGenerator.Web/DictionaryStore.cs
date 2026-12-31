@@ -5,6 +5,8 @@ namespace ReportGenerator.Web;
 
 /// <summary>שדה מחושב ששמור ברשימת השדות, לשימוש בכל הדוחות.</summary>
 public sealed record SavedFormula(string Name, string Formula);
+/// <summary>שדה שמסכם טבלה אחרת, ששמור לשימוש בכל הדוחות. בלי Pick: כל דוח פורס אותו מחדש.</summary>
+public sealed record SavedCalc(string Name, CalcTable Calc);
 
 /// <summary>
 /// תיאורים בעברית. ב-Tables המפתח הוא "סכמה.טבלה". ב-Fields המפתח הוא שם שדה, שתקף בכל הטבלאות, או "סכמה.טבלה.שדה", שגובר עליו.
@@ -12,7 +14,7 @@ public sealed record SavedFormula(string Name, string Formula);
 /// </summary>
 public sealed record Descriptions(IReadOnlyDictionary<string, string> Tables, IReadOnlyDictionary<string, string> Fields, IReadOnlyDictionary<string, string>? Topics = null,
     IReadOnlyList<SavedLink>? Links = null, Catalog? Catalog = null,
-    IReadOnlyDictionary<string, NumberDate>? Dates = null, IReadOnlyList<SavedFormula>? Formulas = null)
+    IReadOnlyDictionary<string, NumberDate>? Dates = null, IReadOnlyList<SavedFormula>? Formulas = null, IReadOnlyList<SavedCalc>? Calcs = null)
 {
     /// <summary>רק התיאורים של מה שמותר למשתמש לראות.</summary>
     public Descriptions For(DatabaseSchema visible)
@@ -21,7 +23,8 @@ public sealed record Descriptions(IReadOnlyDictionary<string, string> Tables, IR
         var fields = visible.Tables.SelectMany(t => t.Columns.SelectMany(c => new[] { c.Name, $"{t.Id}.{c.Name}" })).ToHashSet(StringComparer.OrdinalIgnoreCase);
         static Dictionary<string, string> Only(IReadOnlyDictionary<string, string>? d, HashSet<string> keys) => (d ?? new Dictionary<string, string>()).Where(x => keys.Contains(x.Key)).ToDictionary(x => x.Key, x => x.Value);
         return new Descriptions(Only(Tables, tables), Only(Fields, fields), Only(Topics, tables), (Links ?? []).Where(l => tables.Contains(l.Left) && tables.Contains(l.Right)).ToList(),
-            Formulas: (Formulas ?? []).Where(f => { try { Formula.Tables(visible, f.Formula); return true; } catch (ReportException) { return false; } }).ToList());
+            Formulas: (Formulas ?? []).Where(f => { try { Formula.Tables(visible, f.Formula); return true; } catch (ReportException) { return false; } }).ToList(),
+            Calcs: (Calcs ?? []).Where(c => tables.Contains(c.Calc.Table) && c.Calc.OuterTables().All(tables.Contains)).ToList());
     }
 }
 
@@ -71,7 +74,8 @@ public sealed class DictionaryStore
         (d?.Links ?? []).Where(l => l?.Left is not null && l.Right is not null && l.Columns is { Count: > 0 } && l.Columns.All(p => p?.Left is not null && p.Right is not null)).ToList(),
         new Catalog(d?.Catalog?.OnlyTopics ?? false, d?.Catalog?.HiddenTables ?? [], d?.Catalog?.HiddenFields ?? []),
         new Dictionary<string, NumberDate>((d?.Dates ?? new Dictionary<string, NumberDate>()).Where(x => x.Value != NumberDate.None).DistinctBy(x => x.Key, StringComparer.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase),
-        (d?.Formulas ?? []).Where(f => !string.IsNullOrWhiteSpace(f?.Name) && !string.IsNullOrWhiteSpace(f.Formula)).DistinctBy(f => f.Name, StringComparer.OrdinalIgnoreCase).ToList());
+        (d?.Formulas ?? []).Where(f => !string.IsNullOrWhiteSpace(f?.Name) && !string.IsNullOrWhiteSpace(f.Formula)).DistinctBy(f => f.Name, StringComparer.OrdinalIgnoreCase).ToList(),
+        (d?.Calcs ?? []).Where(c => !string.IsNullOrWhiteSpace(c?.Name) && c.Calc is not null && ReportStore.IsComplete(c.Calc)).DistinctBy(c => c.Name, StringComparer.OrdinalIgnoreCase).ToList());
 
     private static SortedDictionary<string, string> CleanPart(IReadOnlyDictionary<string, string>? source)
     {

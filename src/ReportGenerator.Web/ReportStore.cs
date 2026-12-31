@@ -140,12 +140,15 @@ public sealed class ReportStore
     private static bool IsComplete(ReportDefinition d) =>
         (d.Fields is { Count: > 0 } || d.Procedure?.Id is not null || d.Sql is not null || d.Combine?.Parts is { Count: > 0 })
         && (d.Combine is null || All(d.Combine.Parts, p => p.Name is not null && p.Report is { Combine: null } r && IsComplete(r)))
-        && All(d.Fields, f => f.Table is not null && f.Column is not null && All(f.Functions, x => x.Name is not null))
+        && All(d.Fields, f => f.Table is not null && f.Column is not null && All(f.Functions, x => x.Name is not null) && (f.Calc is not { } c || IsComplete(c)))
         && All(d.Links, l => l.Left is not null && l.Right is not null && All(l.Columns, p => p.Left is not null && p.Right is not null))
         && All(d.Filters, f => f.Table is not null && f.Column is not null)
         && All(d.Parameters, p => p.Name is not null && All(p.Choice?.Options, o => o.Value is not null)) && All(d.Procedure?.Arguments, a => a.Name is not null)
         && All(d.Sorts, _ => true) && All(d.Totals, _ => true)
         && All(d.Groups, g => All(g.Header, _ => true) && All(g.Footer, _ => true));
+
+    internal static bool IsComplete(CalcTable c) => c.Table is not null && All(c.Values, v => v.Column is not null) && All(c.Keys, k => k.Column is not null && k.Table is not null && k.Field is not null) && All(c.Conditions, f => f.Column is not null)
+        && (c.Period is null || c.Period is { Column: not null, From: not null, To: not null }) && (c.Spread?.Values?.All(v => v is not null) ?? true) && (c.Pick is null || c.Pick.Plus is not null && c.Pick.Plus.Concat(c.Pick.Minus ?? []).All(v => v is not null));
 
     private static bool All<T>(IReadOnlyList<T>? list, Func<T, bool> ok) where T : class => list is null || list.All(x => x is not null && ok(x));
 }

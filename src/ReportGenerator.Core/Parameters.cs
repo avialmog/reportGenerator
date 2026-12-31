@@ -121,14 +121,25 @@ public static partial class ParameterResolver
         return date?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? value;
     }
 
-    /// <summary>מציב את ערכי הפרמטרים בסינונים. סינון שהפרמטר שלו ריק לא מופעל.</summary>
-    public static ReportDefinition ApplyToFilters(ReportDefinition report, IReadOnlyDictionary<string, string?> values) => report with
+    /// <summary>מציב את ערכי הפרמטרים בסינונים, וגם בתנאים ובתקופה של שדות שמסכמים טבלה אחרת. סינון שהפרמטר שלו ריק לא מופעל.</summary>
+    public static ReportDefinition ApplyToFilters(ReportDefinition report, IReadOnlyDictionary<string, string?> values)
     {
-        Filters = (report.Filters ?? [])
-            .Select(f => f.Parameter is null || f.Operator is FilterOperator.IsEmpty or FilterOperator.IsNotEmpty ? f : f with { Value = Lookup(values, f.Parameter), ValueKind = report.Parameters!.First(p => p.Name.Equals(f.Parameter, StringComparison.OrdinalIgnoreCase)).Kind switch { FieldKind.Date => FieldKind.Date, FieldKind.Month => FieldKind.Month, _ => (FieldKind?)null }, Values = report.Parameters!.First(p => p.Name.Equals(f.Parameter, StringComparison.OrdinalIgnoreCase)).Multiple ? List(Lookup(values, f.Parameter)) : null })
-            .Where(f => f.Parameter is null || f.Value is not null || f.Operator is FilterOperator.IsEmpty or FilterOperator.IsNotEmpty)
-            .ToList(),
-    };
+        List<ReportFilter> Filled(IReadOnlyList<ReportFilter>? filters) => (filters ?? []).Select(Fill).Where(f => f.Parameter is null || f.Value is not null || f.Operator is FilterOperator.IsEmpty or FilterOperator.IsNotEmpty).ToList();
+        ReportFilter Fill(ReportFilter f)
+        {
+            if (f.Parameter is null || f.Operator is FilterOperator.IsEmpty or FilterOperator.IsNotEmpty) return f;
+            var value = Lookup(values, f.Parameter); var p = report.Parameters!.First(p => p.Name.Equals(f.Parameter, StringComparison.OrdinalIgnoreCase));
+            return f with { Value = value, ValueKind = p.Kind is FieldKind.Date or FieldKind.Month ? p.Kind : null, Values = p.Multiple ? List(value) : null };
+        }
+        return report with
+        {
+            Filters = Filled(report.Filters),
+            Fields = report.Fields.Any(f => f.Calc is not null) ? report.Fields.Select(f => f.Calc is not { } c ? f : f with { Calc = c with
+            {
+                Conditions = Filled(c.Conditions), Period = c.Period?.BaseParameter is { } name && c.Period.BaseColumn is null ? c.Period with { BaseValue = Lookup(values, name) } : c.Period,
+            } }).ToList() : report.Fields,
+        };
+    }
 
     public static IReadOnlyList<BoundArgument> BindArguments(Procedure procedure, ProcedureCall call, IReadOnlyDictionary<string, string?> values, IReadOnlyList<ReportParameter>? parameters = null)
     {

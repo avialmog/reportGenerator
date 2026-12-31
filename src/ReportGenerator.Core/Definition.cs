@@ -17,9 +17,9 @@ public sealed record FieldFormat(int? Decimals = null, bool? Thousands = null, s
 /// <summary>פונקציית SQL על שדה, לפי השם ב-<see cref="SqlFunctions"/>.</summary>
 public sealed record FieldFunction(string Name, string? Argument = null);
 
-/// <summary>שדה בדוח. בדוח של פרוצדורה Table ריק ו-Column הוא שם העמודה בתוצאה. בשדה מחושב Table ריק, ו-Column הוא השם שלו. Script: הערך מחושב ב-JavaScript אחרי ההרצה.</summary>
+/// <summary>שדה בדוח. בדוח של פרוצדורה Table ריק ו-Column הוא שם העמודה בתוצאה. בשדה מחושב Table ריק, ו-Column הוא השם שלו. Script: הערך מחושב ב-JavaScript אחרי ההרצה. Calc: סיכום של טבלה אחרת.</summary>
 public sealed record ReportField(string Table, string Column, string? Header = null, Aggregate Aggregate = Aggregate.None, FieldFormat? Format = null,
-    IReadOnlyList<FieldFunction>? Functions = null, string? Formula = null, string? Script = null);
+    IReadOnlyList<FieldFunction>? Functions = null, string? Formula = null, string? Script = null, CalcTable? Calc = null);
 
 /// <summary>
 /// קישור שהמשתמש קבע בין שתי טבלאות: מפתח זר לפי שמו, או זוגות של שדות קישור.
