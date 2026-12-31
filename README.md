@@ -55,7 +55,7 @@
 
 ### תוכנת Windows
 
-הקובץ `ReportGenerator.exe` נבנה ב-GitHub ולא דורש התקנה של ‎.NET: לשונית **Actions**, ההרצה האחרונה, **ReportGenerator-Windows**. הקובץ לא חתום, ולכן Windows עשוי להציג אזהרה בהפעלה הראשונה. התוכנה משתמשת ב-[WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2), שמותקן מראש ב-Windows 11 ובדרך כלל גם ב-Windows 10.
+הקובץ `ReportGenerator.exe` נבנה ב-GitHub ולא דורש התקנה של ‎.NET: [הורדת הגרסה האחרונה](https://github.com/avialmog/reportGenerator/releases/latest/download/ReportGenerator.exe). גרסאות קודמות נמצאות בדף [Releases](https://github.com/avialmog/reportGenerator/releases). הקובץ לא חתום, ולכן Windows עשוי להציג אזהרה בהפעלה הראשונה. התוכנה משתמשת ב-[WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2), שמותקן מראש ב-Windows 11 ובדרך כלל גם ב-Windows 10.
 
 בהפעלה הראשונה נפתח מסך החיבורים (ואחר כך: תפריט **חיבורים**, **מסדי נתונים**). הסיסמאות נשמרות מוצפנות, ורק אותו משתמש באותו מחשב יכול לפענח אותן. הדוחות, המילון והחיבורים נמצאים ב-`%APPDATA%\ReportGenerator`. ה-API זמין רק בגרסת האתר.
 
