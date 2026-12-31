@@ -38,13 +38,13 @@ const table = id => { if (indexed !== schema) { indexed = schema; byId = new Map
 const column = f => table(f.table)?.columns.find(c => c.name === f.column);
 const fn = n => schema.functions.find(x => x.name === n);
 const kindAfter = (kind, functions) => functions.reduce((k, x) => fn(x.name)?.result || k, kind);
-const kindOf = f => f.table ? kindAfter(column(f)?.kind || "other", f.functions) : f.formula ? kindAfter(f.kind || "decimal", f.functions) : f.kind || "other";
-const fromDatabase = f => !!f.table || !!f.formula; // שדה מטבלה או מחושב, לעומת עמודה של פרוצדורה או שאילתה
+const kindOf = f => f.table ? kindAfter(column(f)?.kind || "other", f.functions) : f.formula || f.calc ? kindAfter(f.kind || "decimal", f.functions) : f.kind || "other";
+const fromDatabase = f => !!f.table || !!f.formula || !!f.calc; // שדה מטבלה או מחושב, לעומת עמודה של פרוצדורה או שאילתה
 // ---- תיאורים מהמילון: של השדה בטבלה, אחר כך של שם השדה בכל מקום, ואחר כך התיאור ששמור ב-SQL Server ----
 let words = { tables: new Map(), fields: new Map(), topics: new Map() };
 let savedLinks = [], savedCatalog = { onlyTopics: false, hiddenTables: [], hiddenFields: [] }, savedDates = {};
-const setWords = d => { savedLinks = d.links || []; if (d.catalog) savedCatalog = d.catalog; savedDates = d.dates || {}; savedFormulas = d.formulas || []; words = Object.fromEntries(["tables", "fields", "topics"].map(k => [k, new Map(Object.entries(d[k] || {}).map(([n, v]) => [n.toLowerCase(), v]))])); };
-const plainWords = () => ({ ...Object.fromEntries(["tables", "fields", "topics"].map(k => [k, Object.fromEntries(words[k])])), links: savedLinks.map(l => ({ ...l })), catalog: savedCatalog, dates: savedDates, formulas: savedFormulas });
+const setWords = d => { savedLinks = d.links || []; if (d.catalog) savedCatalog = d.catalog; savedDates = d.dates || {}; savedFormulas = d.formulas || []; savedCalcs = d.calcs || []; words = Object.fromEntries(["tables", "fields", "topics"].map(k => [k, new Map(Object.entries(d[k] || {}).map(([n, v]) => [n.toLowerCase(), v]))])); };
+const plainWords = () => ({ ...Object.fromEntries(["tables", "fields", "topics"].map(k => [k, Object.fromEntries(words[k])])), links: savedLinks.map(l => ({ ...l })), catalog: savedCatalog, dates: savedDates, formulas: savedFormulas, calcs: savedCalcs });
 async function saveWords(d, relink = false) { setWords(await json("/api/dictionary", d, { method: "PUT" })); if (relink) schema = await json(`/api/schema?database=${encodeURIComponent(database)}`); changed({ replan: true }); }
 const topicOf = t => words.topics.get(t.id.toLowerCase()) || "";
 const describeTable = t => words.tables.get(t.id.toLowerCase()) || t.description || "";
@@ -63,7 +63,7 @@ function toServer() {
   const proc = report.procedure;
   return {
     name: report.name || null, database: report.database || null,
-    fields: report.fields.map(f => ({ table: f.table, column: f.column, header: f.header || describe(f.table, f.column) || null, aggregate: f.aggregate, format: f.format, functions: f.functions, formula: f.formula || null, script: f.script || null })),
+    fields: report.fields.map(f => ({ table: f.table, column: f.column, header: f.header || describe(f.table, f.column) || null, aggregate: f.aggregate, format: f.format, functions: f.functions, formula: f.formula || null, script: f.script || null, calc: f.calc || null })),
     links: proc || report.sql !== null ? [] : report.links.filter(l => l.type === "cross" || !l.columns || (l.columns.length && l.columns.every(p => p.left && p.right))),
     filters: proc || report.sql !== null ? [] : report.filters.map(f => ({ table: f.table, column: f.column, operator: f.operator, value: f.parameter ? null : f.value, parameter: f.parameter || null, valueKind: !f.parameter && column(f)?.kind !== "date" && numberDate(f) !== "none" && !["isEmpty", "isNotEmpty"].includes(f.operator) ? inputKind(f) : null })),
     sorts: report.sorts.filter(s => at(s.uid) >= 0).map(s => ({ field: at(s.uid), descending: s.descending })),
@@ -76,7 +76,7 @@ function toServer() {
   };
 }
 function fromServer(id, d) {
-  const fields = (d.fields || []).map(f => ({ uid: uid(), table: f.table || "", column: f.column, header: f.header || "", aggregate: f.aggregate || "none", format: f.format || {}, functions: f.functions || [], formula: f.formula || null, script: f.script || null }));
+  const fields = (d.fields || []).map(f => ({ uid: uid(), table: f.table || "", column: f.column, header: f.header || "", aggregate: f.aggregate || "none", format: f.format || {}, functions: f.functions || [], formula: f.formula || null, script: f.script || null, calc: f.calc || null }));
   // כותרת שהגיעה מהמילון לא נחשבת כותרת שנכתבה ביד, וכך היא מתעדכנת יחד איתו
   for (const f of fields) if (f.header && f.header === describe(f.table, f.column)) f.header = "";
   const items = list => (list || []).map(i => ({ uid: fields[i.field]?.uid, fn: i.function, label: i.label || "" }));
@@ -97,6 +97,7 @@ async function updatePlan() {
   const seq = ++planSeq;
   // בדוח שנטען מקובץ עוד לא ידוע הסוג של הנוסחאות
   for (const f of report.fields.filter(f => f.formula && !f.kind)) try { Object.assign(f, await checkFormula(f.formula)); } catch { f.kind = "text"; }
+  for (const f of report.fields.filter(f => f.calc && !f.kind)) try { f.kind = (await checkCalc(f.calc)).kind; } catch { f.kind = "decimal"; }
   if (seq !== planSeq) return;
   if (report.procedure || report.sql !== null || report.combine || !report.fields.length) { plan = null; planError = ""; }
   else try { const p = await json("/api/plan", toServer()); if (seq !== planSeq) return; plan = p; planError = ""; }
@@ -252,15 +253,15 @@ const arrows = (list, i) => [button("↑", () => move(list, i, -1), { disabled: 
 const aggregatesFor = kind => AGGREGATES.filter(([a]) => a === "none" || a === "count" || (a === "sum" || a === "average" ? numeric(kind) : !["boolean", "other"].includes(kind)));
 let dragged = null, expanded = null;
 function fieldsPanel() {
-  const fixed = report.procedure || report.sql !== null || report.combine, calculated = fixed ? "" : button("שדה מחושב…", () => formulaDialog(null)), chooser = fixed ? "" : button("בחירת שדות מרשימה…", fieldsDialog), scripted = me.allowScripts && report.fields.length ? button("שדה JavaScript…", () => scriptFieldDialog(null), { title: "עמודה שהערך שלה מחושב בקוד, אחרי ההרצה" }) : "";
+  const fixed = report.procedure || report.sql !== null || report.combine, calculated = fixed ? "" : button("שדה מחושב…", () => formulaDialog(null)), chooser = fixed ? "" : button("בחירת שדות מרשימה…", fieldsDialog), summed = fixed || !report.fields.some(f => f.table) ? "" : button("סיכום מטבלה אחרת…", () => calcDialog(null), { title: "למשל: סך התשלומים של כל לקוח מתחילת השנה, בלי להכפיל שורות" }), scripted = me.allowScripts && report.fields.length ? button("שדה JavaScript…", () => scriptFieldDialog(null), { title: "עמודה שהערך שלה מחושב בקוד, אחרי ההרצה" }) : "";
   if (!report.fields.length) return [hint(fixed ? "השדות יופיעו כאן אחרי ההרצה הראשונה." : "מסמנים שדות ברשימת הטבלאות, או גוררים אותם לכאן. הקישורים בין הטבלאות נוצרים לבד לפי המפתחות."), el("div", { className: "row" }, chooser, calculated)];
   const grouped = report.fields.some(f => f.aggregate !== "none" || f.isAggregate);
   return [hint("לחיצה על שדה פותחת את האפשרויות שלו. גרירה משנה את הסדר: השדה הראשון הוא העמודה הימנית."),
     grouped ? el("p", { className: "notice good", textContent: "נבחרה פונקציית סיכום, ולכן שאר השדות עברו ל-GROUP BY: שורה אחת לכל צירוף של הערכים שלהם." }) : "", ...report.fields.map((f, i) => {
     const s = report.sorts.findIndex(x => x.uid === f.uid), sort = report.sorts[s];
-    const open = expanded === f.uid, badges = [f.functions.length && f.functions.map(g => fn(g.name)?.label.replace(/ \(.*/, "")).join(", "), f.aggregate !== "none" && name(AGGREGATES, f.aggregate), f.formula && "מחושב", f.script && "JavaScript", grouped && f.aggregate === "none" && !f.isAggregate && !f.script && "GROUP BY",
+    const open = expanded === f.uid, badges = [f.functions.length && f.functions.map(g => fn(g.name)?.label.replace(/ \(.*/, "")).join(", "), f.aggregate !== "none" && name(AGGREGATES, f.aggregate), f.formula && "מחושב", f.calc && "מטבלה אחרת", f.script && "JavaScript", grouped && f.aggregate === "none" && !f.isAggregate && !f.script && "GROUP BY",
       sort && `מיון ${sort.descending ? "↓" : "↑"}${report.sorts.length > 1 ? " " + (s + 1) : ""}`, f.format.hidden && "מוסתר", report.groups.some(g => g.uid === f.uid) && "קבוצה"].filter(Boolean);
-    const source = f.table ? `${short(f.table)}.${f.column}` : f.formula || f.script || f.column;
+    const source = f.table ? `${short(f.table)}.${f.column}` : f.formula || f.script || (f.calc ? `${name(CALC_FUNCTIONS, f.calc.function)}, ${tableName(f.calc.table)}` : f.column);
     const row = el("div", { className: "item field" + (open ? " open" : ""), draggable: true }, el("span", { className: "grip", textContent: "⠿", ariaHidden: "true" }),
       el("button", { type: "button", className: "expand grow", ariaExpanded: String(open), title: `${source}. לחיצה פותחת את האפשרויות של השדה`, onclick: () => { expanded = open ? null : f.uid; drawPanel(); $("panel").querySelector(".field.open .expand")?.focus(); } }, el("strong", { textContent: title(f) }), ...badges.map(b => el("span", { className: "badge", textContent: b }))),
       button("✕", () => removeField(f), { className: "quiet", ariaLabel: `הסרת ${title(f)}`, title: "הסרה" }),
@@ -270,7 +271,7 @@ function fieldsPanel() {
           if (!v) report.sorts.splice(s, 1); else if (sort) sort.descending = v === "desc"; else report.sorts.push({ uid: f.uid, descending: v === "desc" });
           changed(); }, `מיון לפי ${title(f)}`),
         sort && report.sorts.length > 1 ? select(report.sorts.map((_, n) => [String(n), `עדיפות ${n + 1}`]), String(s), v => { report.sorts.splice(Number(v), 0, report.sorts.splice(s, 1)[0]); changed(); }, `עדיפות המיון של ${title(f)}`) : "",
-        button("מאפיינים", () => fieldDialog(f)), f.formula ? button("עריכת הנוסחה", () => formulaDialog(f)) : "", f.script && me.allowScripts ? button("עריכת הסקריפט", () => scriptFieldDialog(f)) : "", fromDatabase(f) ? button("שכפול", () => { report.fields.splice(i + 1, 0, { ...structuredClone(f), uid: uid() }); changed(); }, { title: "הצגת אותו שדה פעם נוספת, למשל עם פונקציה אחרת" }) : "",
+        button("מאפיינים", () => fieldDialog(f)), f.formula ? button("עריכת הנוסחה", () => formulaDialog(f)) : "", f.calc ? button("עריכת הסיכום", () => calcDialog(f)) : "", f.script && me.allowScripts ? button("עריכת הסקריפט", () => scriptFieldDialog(f)) : "", fromDatabase(f) ? button("שכפול", () => { report.fields.splice(i + 1, 0, { ...structuredClone(f), uid: uid() }); changed(); }, { title: "הצגת אותו שדה פעם נוספת, למשל עם פונקציה אחרת" }) : "",
         ...arrows(report.fields, i)) : null);
     row.ondragstart = e => { dragged = f; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", f.uid); row.classList.add("drag"); };
     row.ondragend = () => { dragged = null; row.classList.remove("drag"); };
@@ -278,7 +279,7 @@ function fieldsPanel() {
     row.ondragleave = () => row.classList.remove("over");
     row.ondrop = e => { e.preventDefault(); if (!dragged || dragged === f) return; const from = report.fields.indexOf(dragged), to = report.fields.indexOf(f); report.fields.splice(to, 0, report.fields.splice(from, 1)[0]); dragged = null; changed(); };
     return row;
-  }), el("div", { className: "row" }, chooser, calculated, scripted)];
+  }), el("div", { className: "row" }, chooser, calculated, summed, scripted)];
 }
 
 /** התיאור של השדה, ישירות ברשימה. אפשר לשמור אותו גם במילון, לכל הדוחות. */
@@ -324,8 +325,9 @@ function formulaDialog(f) {
 /** השדות המחושבים השמורים, בראש רשימת הטבלאות */
 function formulaSection(q) {
   const found = savedFormulas.filter(f => f.name.toLowerCase().includes(q));
-  if (!found.length || report.sql !== null) return "";
-  return lazyDetails("topic", ["שדות מחושבים", el("span", { className: "type", textContent: ` (${found.length})` })], true, () => [el("div", { className: "columns" }, ...found.map(f => {
+  const calcs = savedCalcs.filter(c => c.name.toLowerCase().includes(q));
+  if (!found.length && !calcs.length || report.sql !== null) return "";
+  return lazyDetails("topic", ["שדות מחושבים", el("span", { className: "type", textContent: ` (${found.length + calcs.length})` })], true, () => [el("div", { className: "columns" }, ...calcs.map(savedCalcRow), ...found.map(f => {
     const box = el("input", { type: "checkbox", checked: report.fields.some(x => x.formula === f.formula && x.column === f.name) });
     box.onchange = guard(async () => {
       const old = report.fields.find(x => x.formula === f.formula && x.column === f.name);
@@ -334,6 +336,125 @@ function formulaSection(q) {
     });
     return el("div", { className: "row", style: "margin:0" }, el("label", { title: f.formula }, box, el("span", { className: "kind", textContent: "ƒ", ariaHidden: "true" }), f.name), me.isAdmin ? button("✕", guard(async () => { if (!confirm(`להסיר את ${f.name} מרשימת השדות? דוחות שכבר משתמשים בו לא ישתנו.`)) return; const d = plainWords(); d.formulas = d.formulas.filter(x => x.name !== f.name); await saveWords(d); }), { className: "quiet", ariaLabel: `הסרת ${f.name} מהרשימה` }) : null);
   }))], () => {});
+}
+
+// ---- סיכום של טבלה אחרת ----
+let savedCalcs = [];
+const CALC_FUNCTIONS = [["sum", "סכום"], ["count", "ספירה"], ["countDistinct", "ספירת ערכים שונים"], ["average", "ממוצע"], ["min", "מינימום"], ["max", "מקסימום"], ["monthlyAverage", "ממוצע לחודש"]];
+const checkCalc = calc => json("/api/calc", { database, calc, parameters: report.parameters });
+const bound = b => ({ year: b?.year ?? null, month: b?.month ?? null, yearOffset: b?.yearOffset ?? 0, monthOffset: b?.monthOffset ?? 0 });
+const PERIODS = { month: ["חודש הבסיס", {}, {}], previous: ["החודש הקודם", { monthOffset: -1 }, { monthOffset: -1 }], lastYearMonth: ["אותו חודש בשנה שעברה", { yearOffset: -1 }, { yearOffset: -1 }], year: ["מתחילת השנה", { month: 1 }, {}], lastYearToDate: ["התקופה המקבילה בשנה שעברה", { month: 1, yearOffset: -1 }, { yearOffset: -1 }], twelve: ["12 החודשים האחרונים", { monthOffset: -11 }, {}], lastYear: ["השנה הקודמת, כולה", { month: 1, yearOffset: -1 }, { month: 12, yearOffset: -1 }] };
+const EXTRAS = [["none", "רק העמודות"], ["sum", "וגם עמודת סיכום"], ["difference", "וגם הפרש: חצי שני פחות חצי ראשון"], ["onlySum", "רק עמודת הסיכום"], ["onlyDifference", "רק עמודת ההפרש"]];
+const monthIndex = (b, at) => (b.year ?? Math.floor(at / 12) + b.yearOffset) * 12 + (b.month !== null ? b.month - 1 : at % 12 + b.monthOffset);
+/** כמה עמודות יש בפריסה לחודשים. מתחילת השנה מספר החודשים משתנה, ולכן נספר המרבי. */
+function monthCount(p) { const [from, to] = [bound(p.from), bound(p.to)]; return Math.max(...Array.from({ length: 12 }, (_, i) => monthIndex(to, 2024 * 12 + i) - monthIndex(from, 2024 * 12 + i) + 1)); }
+function monthLabel(p, k) {
+  const from = bound(p.from), two = n => String(n).padStart(2, "0");
+  if (from.year !== null && from.month !== null) { const n = monthIndex(from, 0) + k; return `${two(n % 12 + 1)}/${Math.floor(n / 12)}`; }
+  if (from.month !== null) { const n = from.month - 1 + k, y = from.yearOffset + Math.floor(n / 12); return two(n % 12 + 1) + (y === 0 ? "" : y === -1 ? " (שנה קודמת)" : ` (שנה ${y > 0 ? "+" : ""}${y})`); }
+  if (from.year !== null) return `חודש ${k + 1}`;
+  const n = from.yearOffset * 12 + from.monthOffset + k; return n === 0 ? "החודש" : n === -1 ? "חודש קודם" : n < 0 ? `לפני ${-n} חודשים` : `בעוד ${n} חודשים`;
+}
+/** כל עמודה של פריסה היא שדה רגיל בדוח, ולכן אפשר לסדר, לעצב, למיין ולסכם כל אחת לחוד */
+function expandCalc(name, calc) {
+  const base = { ...calc, pick: null }; if (!calc.spread) return [{ name, calc: base }];
+  base.spread = { ...calc.spread, name }; const { column: by, values, extra } = base.spread;
+  const count = by ? values.length : monthCount(calc.period); if (!by && (count < 1 || count > 36)) throw new Error("אפשר לפרוס עד 36 חודשים.");
+  const parts = Array.from({ length: count }, (_, k) => by ? { id: values[k], name: `${name} ${values[k]}` } : { id: String(k), name: `${name} ${monthLabel(calc.period, k)}` });
+  const out = extra.startsWith("only") ? [] : parts.map(p => ({ name: p.name, calc: { ...base, pick: { plus: [p.id], minus: null } } }));
+  if (/sum/i.test(extra)) out.push({ name: `${name} ${["sum", "count"].includes(calc.function) ? "סה״כ" : "הכול"}`, calc: base });
+  if (/difference/i.test(extra)) {
+    if (parts.length < 2) throw new Error("להפרש צריך לפחות שתי עמודות."); const half = Math.ceil(parts.length / 2);
+    out.push({ name: `${name} הפרש`, calc: { ...base, pick: { plus: parts.slice(half).map(p => p.id), minus: parts.slice(0, half).map(p => p.id) } } });
+  }
+  return out;
+}
+const calcField = (x, kind) => ({ uid: uid(), table: "", column: x.name, header: "", aggregate: "none", format: {}, functions: [], formula: null, calc: x.calc, kind });
+const calcBase = f => JSON.stringify({ ...f.calc, pick: null });
+/** שדות שיכולים לציין חודש: זוג של שנה וחודש, תאריך, או מספר כמו 202612 */
+function periodColumns(t) {
+  if (!t) return []; const whole = t.columns.filter(c => ["integer", "decimal"].includes(c.kind)), years = whole.filter(c => /year|shana|שנה/i.test(c.name)), months = whole.filter(c => /month|hodesh|chodesh|חודש/i.test(c.name)), pairs = [];
+  for (const y of years) { const near = n => n.name.replace(/month|hodesh|chodesh|חודש/i, "") === y.name.replace(/year|shana|שנה/i, ""), m = months.find(near) || months[0]; if (m) pairs.push([[y.name, m.name], `${fieldName(t.id, y.name)} + ${fieldName(t.id, m.name)}`]); }
+  const marked = c => c.numberDate && c.numberDate !== "none";
+  return [...pairs, ...t.columns.filter(c => c.kind === "date" || marked(c)).map(c => [[c.name, null], fieldName(t.id, c.name)]), ...whole.filter(c => !marked(c) && (/period|tkufa|תקופה|yyyymm/i.test(c.name) || c.kind === "integer" && !c.isKey && !years.includes(c) && !months.includes(c) && !schema.foreignKeys.some(k => k.child === t.id && k.columns.some(p => p.left === c.name)))).map(c => [[c.name, null], `${fieldName(t.id, c.name)}, כמספר 202612`])];
+}
+/** איך לקשר: לפי מפתח זר, ואם אין כזה, לפי שדות מפתח באותו שם */
+function suggestKeys(id) {
+  const own = [...new Set(report.fields.map(f => f.table).filter(Boolean))], pair = (column, t, field) => ({ column, table: t, field });
+  const up = schema.foreignKeys.find(k => k.child === id && k.parent !== id && own.includes(k.parent)); if (up) return up.columns.map(p => pair(p.left, up.parent, p.right));
+  const down = schema.foreignKeys.find(k => k.parent === id && k.child !== id && own.includes(k.child)); if (down) return down.columns.map(p => pair(p.right, down.child, p.left));
+  const t = table(id), dates = new Set(periodColumns(t).slice(0, 1).flatMap(([c]) => c));
+  for (const o of own) { const same = (table(o)?.columns || []).filter(c => c.isKey && !dates.has(c.name) && t.columns.some(x => x.name === c.name)); if (same.length) return same.map(c => pair(c.name, o, c.name)); }
+  return [];
+}
+function calcDialog(f, preset = null) {
+  const start = f ? { ...f.calc } : preset?.calc || {}, list = x => structuredClone(x || []);
+  const d = { name: f ? f.calc.spread?.name || f.column : preset?.name || "", table: start.table || "", function: start.function || "sum", values: list(start.values), keys: list(start.keys), conditions: list(start.conditions).map(c => ({ ...c, value: c.values?.length ? c.values.join(", ") : c.value || "" })), period: start.period ? structuredClone(start.period) : null, spread: start.spread ? structuredClone(start.spread) : null };
+  const label = el("input", { value: d.name, required: true, maxLength: 80, placeholder: "למשל: תשלומים מתחילת השנה" }), keep = el("input", { type: "checkbox" }), body = el("div", { className: "form" }), status = el("p", { className: "hint", role: "status" }), preview = el("pre", { dir: "ltr", hidden: true });
+  const pick = el("input", { value: d.table ? tableName(d.table) : "", placeholder: "כותבים שם או תיאור ובוחרים", ariaLabel: "הטבלה שמסכמים" }), options = el("datalist", { id: "calcTables" }, ...schema.tables.slice(0, 5000).map(t => el("option", { value: tableName(t.id) }))); pick.setAttribute("list", "calcTables");
+  pick.onchange = () => { const v = pick.value.trim().toLowerCase(), t = schema.tables.find(t => [tableName(t.id), t.id, short(t.id)].some(x => x.toLowerCase() === v)); if (!t) { status.textContent = v ? "הטבלה לא נמצאה." : ""; return; } status.textContent = ""; if (t.id === d.table) return; Object.assign(d, { table: t.id, keys: suggestKeys(t.id), conditions: [], values: [], period: null, spread: null }); draw(); };
+  const remove = (l, i) => button("✕", () => { l.splice(i, 1); draw(); }, { className: "quiet", ariaLabel: "הסרה" });
+  const boundRow = (text, b) => { const y = b.year !== null ? "fixed" : String(b.yearOffset), n = el("input", { type: "number", value: b.year ?? "", min: 1900, max: 2200, ariaLabel: `${text}: שנה`, className: "short" }), o = el("input", { type: "number", value: b.monthOffset, min: -240, max: 240, ariaLabel: `${text}: הזזה בחודשים`, className: "short" }); n.onchange = () => b.year = Number(n.value) || null; o.onchange = () => b.monthOffset = Number(o.value) || 0;
+    return el("div", { className: "row" }, text, select([["0", "שנת הבסיס"], ["-1", "השנה הקודמת"], ["-2", "לפני שנתיים"], ...(["0", "-1", "-2", "fixed"].includes(y) ? [] : [[y, `שנה ${y}`]]), ["fixed", "שנה קבועה"]], y, v => { if (v === "fixed") Object.assign(b, { year: new Date().getFullYear(), yearOffset: 0 }); else Object.assign(b, { year: null, yearOffset: Number(v) }); draw(); }, `${text}: שנה`), b.year !== null ? n : null,
+      select([["", "חודש הבסיס"], ...Array.from({ length: 12 }, (_, i) => [String(i + 1), `חודש ${i + 1}`])], b.month === null ? "" : String(b.month), v => { Object.assign(b, { month: v ? Number(v) : null, monthOffset: 0 }); draw(); }, `${text}: חודש`), b.month === null ? el("label", { className: "c" }, "בהזזה של", o, "חודשים") : null); };
+  const draw = () => {
+    const t = table(d.table); if (!t) return body.replaceChildren();
+    const columns = t.columns.map(c => [c.name, fieldName(t.id, c.name)]), numbers = t.columns.filter(c => numeric(c.kind)), math = ["sum", "average", "monthlyAverage"].includes(d.function), able = (math || d.values.length > 1 ? numbers : t.columns.filter(c => !["min", "max"].includes(d.function) || !["boolean", "other"].includes(c.kind))).map(c => [c.name, fieldName(t.id, c.name)]);
+    if (d.function !== "count" && !d.values.length && able.length) d.values.push({ column: (numbers.find(c => !c.isKey && !d.keys.some(k => k.column === c.name) && !schema.foreignKeys.some(k => k.child === t.id && k.columns.some(p => p.left === c.name)) && c.kind === "decimal") || numbers.find(c => !c.isKey) || { name: able[0][0] }).name, minus: false });
+    const terms = d.values.map((v, i) => el("div", { className: "row" }, d.values.length > 1 ? select([["", "+ מוסיפים"], ["1", "− מחסרים"]], v.minus ? "1" : "", x => { v.minus = !!x; }, "חיבור או חיסור") : null, select(able, v.column, x => { v.column = x; }, "השדה שמחשבים"), d.values.length > 1 || d.function === "count" ? remove(d.values, i) : null));
+    const outside = [...new Set([...report.fields.map(x => x.table).filter(Boolean), ...d.keys.map(k => k.table)])], fields = outside.flatMap(o => (table(o)?.columns || []).map(c => [JSON.stringify([o, c.name]), `${fieldName(o, c.name)} (${short(o)})`]));
+    const keys = d.keys.map((k, i) => el("div", { className: "row" }, select(columns, k.column, v => k.column = v, "שדה בטבלה המסוכמת"), "=", select(fields, JSON.stringify([k.table, k.field]), v => [k.table, k.field] = JSON.parse(v), "שדה בשורת הדוח"), remove(d.keys, i)));
+    const conditions = d.conditions.map((c, i) => { const col = t.columns.find(x => x.name === c.column), kind = ({ yearMonth: "month", yearMonthDay: "date" })[col?.numberDate] || col?.kind || "text", none = /empty/i.test(c.operator), several = ["equal", "notEqual"].includes(c.operator) && ["text", "integer", "decimal"].includes(kind);
+      const value = several ? el("input", { value: c.value || "", placeholder: "ערך, או כמה עם פסיק", ariaLabel: "ערך" }) : valueInput(kind, c.value, v => c.value = v, "ערך"); if (several) value.onchange = () => c.value = value.value;
+      return el("div", { className: "row" }, select(columns, c.column, v => { Object.assign(c, { column: v, operator: "equal", value: "", parameter: null }); draw(); }, "שדה"), select(Object.entries(OPERATORS).filter(([k]) => kind === "text" || !["contains", "startsWith"].includes(k)), c.operator, v => { c.operator = v; draw(); }, "תנאי"),
+        none ? null : select([["", "ערך קבוע"], ...report.parameters.map(p => [p.name, `פרמטר: ${p.label || p.name}`])], c.parameter || "", v => { c.parameter = v || null; draw(); }, "מקור הערך"), none || c.parameter ? null : value, remove(d.conditions, i)); });
+    // ---- תקופה ----
+    const sources = periodColumns(t).map(([v, n]) => [JSON.stringify(v), n]), p = d.period, period = [];
+    if (p) { p.from = bound(p.from); p.to = bound(p.to); const same = ([, a, b]) => JSON.stringify([bound(a), bound(b)]) === JSON.stringify([p.from, p.to]), known = p.custom ? "custom" : Object.keys(PERIODS).find(k => same(PERIODS[k])) || "custom";
+      const bases = [["", "החודש הנוכחי, לפי תאריך ההרצה"], ...report.parameters.filter(x => ["date", "month"].includes(x.kind) && !x.multiple).map(x => ["p" + JSON.stringify([x.name]), `פרמטר: ${x.label || x.name}`]), ...outside.flatMap(o => periodColumns(table(o)).map(([v, n]) => ["f" + JSON.stringify([o, ...v]), `שדה בשורה: ${n} (${short(o)})`]))];
+      const at = p.baseColumn ? "f" + JSON.stringify([p.baseTable, p.baseColumn, p.baseMonthColumn ?? null]) : p.baseParameter ? "p" + JSON.stringify([p.baseParameter]) : "";
+      period.push(labeled("שדה התאריך בטבלה", select(sources, JSON.stringify([p.column, p.monthColumn ?? null]), v => [p.column, p.monthColumn] = JSON.parse(v), "שדה התאריך")), labeled("חודש הבסיס", select(bases, at, v => { Object.assign(p, { baseTable: null, baseColumn: null, baseMonthColumn: null, baseParameter: null }); if (v[0] === "p") [p.baseParameter] = JSON.parse(v.slice(1)); if (v[0] === "f") [p.baseTable, p.baseColumn, p.baseMonthColumn] = JSON.parse(v.slice(1)); }, "חודש הבסיס")),
+        labeled("התקופה", select([...Object.entries(PERIODS).map(([k, [n]]) => [k, n]), ["custom", "בחירה ידנית…"]], known, v => { p.custom = v === "custom"; if (!p.custom) { p.from = bound(PERIODS[v][1]); p.to = bound(PERIODS[v][2]); } draw(); }, "התקופה")), ...(known === "custom" ? [boundRow("מ", p.from), boundRow("עד", p.to)] : [])); }
+    const mode = !d.spread ? "" : d.spread.column ? "values" : "months", spread = [];
+    if (d.spread) { if (mode === "values") { const v = el("input", { value: (d.spread.values || []).join(", "), placeholder: "למשל: 1, 2, 7", ariaLabel: "הערכים" }); v.onchange = () => d.spread.values = split(v.value); spread.push(labeled("לפי השדה", select(columns, d.spread.column, x => d.spread.column = x, "שדה הפריסה")), labeled("עמודה לכל אחד מהערכים", v)); }
+      spread.push(labeled("סיכום והפרש", select(EXTRAS, d.spread.extra || "none", v => d.spread.extra = v, "סיכום והפרש"))); }
+    body.replaceChildren(el("fieldset", {}, el("legend", { textContent: "מה מחשבים" }), select(CALC_FUNCTIONS, d.function, v => { d.function = v; if (v === "count") d.values = []; if (["sum", "average", "monthlyAverage"].includes(v)) d.values = d.values.filter(x => numeric(t.columns.find(c => c.name === x.column)?.kind)); draw(); }, "פונקציה"), ...terms, d.function === "count" && !d.values.length ? hint("נספרות השורות.") : null, numbers.length && !["count", "countDistinct"].includes(d.function) ? el("div", {}, button("חיבור או חיסור של שדה נוסף", () => { d.values.push({ column: numbers[0].name, minus: false }); draw(); }, { className: "small" })) : ""),
+      el("fieldset", {}, el("legend", { textContent: "קישור לשורת הדוח" }), ...(keys.length ? keys : [el("p", { className: "notice", textContent: "בלי קישור, אותו סיכום של כל הטבלה יופיע בכל שורה." })]), el("div", {}, button("הוספת שדה קישור", () => { const [o, c] = JSON.parse(fields[0][0]); d.keys.push({ column: columns[0][0], table: o, field: c }); draw(); }, { className: "small", disabled: !fields.length }))),
+      el("fieldset", {}, el("legend", { textContent: "תנאים" }), ...conditions, el("div", {}, button("הוספת תנאי", () => { d.conditions.push({ column: columns[0][0], operator: "equal", value: "", parameter: null }); draw(); }, { className: "small" }))),
+      el("fieldset", {}, el("legend", { textContent: "תקופה" }), check("לסכם רק תקופה מסוימת", el("input", { type: "checkbox", checked: !!p, disabled: !sources.length, onchange: e => { if (e.target.checked) { const [column, monthColumn] = JSON.parse(sources[0][0]); d.period = { column, monthColumn, ...PERIOD_DEFAULT() }; } else { d.period = null; if (mode === "months") d.spread = null; } draw(); } })), sources.length ? null : hint("אין בטבלה שדה של תאריך או חודש."), ...period),
+      el("fieldset", {}, el("legend", { textContent: "פריסה לעמודות" }), select([["", "עמודה אחת"], ["values", "עמודה לכל ערך של שדה"], ...(p ? [["months", "עמודה לכל חודש בתקופה"]] : [])], mode, v => { d.spread = !v ? null : { column: v === "values" ? columns[0][0] : null, values: v === "values" ? [] : null, extra: d.spread?.extra || "none" }; draw(); }, "פריסה"), ...spread));
+  };
+  const PERIOD_DEFAULT = () => ({ from: bound(PERIODS.month[1]), to: bound(PERIODS.month[2]), baseTable: null, baseColumn: null, baseMonthColumn: null, baseParameter: null });
+  const split = text => [...new Set(text.split(",").map(x => x.trim()).filter(Boolean))];
+  const build = () => {
+    if (!d.table) throw new Error("יש לבחור טבלה."); const t = table(d.table); if (d.spread?.column && !d.spread.values?.length) throw new Error("יש לכתוב את הערכים שלפיהם נפרסות העמודות.");
+    const conditions = d.conditions.map(c => { const col = t.columns.find(x => x.name === c.column), nd = col?.numberDate || "none", none = /empty/i.test(c.operator), several = ["equal", "notEqual"].includes(c.operator) && ["text", "integer", "decimal"].includes(col?.kind) && nd === "none" && !c.parameter ? split(String(c.value)) : [];
+      if (!none && !c.parameter && !String(c.value).trim()) throw new Error(`חסר ערך בתנאי של ${fieldName(t.id, c.column)}.`);
+      return { table: d.table, column: c.column, operator: c.operator, value: none || c.parameter ? null : several.length ? several[0] : c.value, parameter: none ? null : c.parameter || null, valueKind: !none && !c.parameter && nd !== "none" ? nd === "yearMonth" ? "month" : "date" : null, values: several.length > 1 ? several : null }; });
+    const { custom, ...period } = d.period || {};
+    return { table: d.table, function: d.function, values: d.values.length ? d.values : null, keys: d.keys, conditions, period: d.period ? { ...period, from: bound(period.from), to: bound(period.to) } : null, spread: d.spread ? { extra: "none", ...d.spread } : null, pick: null };
+  };
+  const verify = button("בדיקה", async () => { try { const parts = expandCalc(label.value.trim() || "שדה", build()), r = await checkCalc(parts[0].calc); status.textContent = `תקין. ${parts.length > 1 ? `ייווצרו ${parts.length} עמודות: ${parts.slice(0, 4).map(x => x.name).join(", ")}${parts.length > 4 ? "…" : ""}` : `התוצאה: ${KINDS[r.kind]}.`}`; preview.textContent = r.sql; preview.hidden = false; } catch (e) { status.textContent = e.message; preview.hidden = true; } }, { className: "small" });
+  draw();
+  dialog(f ? "עריכת סיכום מטבלה אחרת" : "סיכום מטבלה אחרת", "אישור", [labeled("שם השדה", label), labeled("הטבלה שמסכמים", pick), options, body, el("div", { className: "row" }, verify, status), preview, me.isAdmin ? check("להוסיף לרשימת השדות, לשימוש בכל הדוחות", keep) : null], async () => {
+    const n = label.value.trim(), calc = build(), parts = expandCalc(n, calc), kinds = [];
+    for (const x of [parts[0], parts.at(-1)]) kinds.push((await checkCalc(x.calc)).kind);
+    const old = f ? report.fields.filter(x => x.calc && (x === f || f.calc.spread && calcBase(x) === calcBase(f))) : [];
+    for (const x of parts) if (report.fields.some(y => !old.includes(y) && !y.table && y.column === x.name)) throw new Error(`כבר יש בדוח שדה בשם ${x.name}.`);
+    const at = old.length ? report.fields.indexOf(old[0]) : report.fields.length;
+    // עמודה שנשארה שומרת על העיצוב, המיון והקבוצות שלה
+    const next = parts.map(x => { const same = old.find(y => JSON.stringify(y.calc.pick) === JSON.stringify(x.calc.pick)); if (same) old.splice(old.indexOf(same), 1); return same ? Object.assign(same, { column: x.name, calc: x.calc, kind: kinds[0] }) : calcField(x, kinds[0]); });
+    old.forEach(dropField); report.fields = report.fields.filter(x => !next.includes(x)); report.fields.splice(Math.min(at, report.fields.length), 0, ...next);
+    if (keep.checked) { const w = plainWords(); w.calcs = [...w.calcs.filter(x => x.name.toLowerCase() !== n.toLowerCase()), { name: n, calc }]; await saveWords(w); } else changed({ replan: true });
+  });
+}
+function savedCalcRow(c) {
+  const mine = () => report.fields.filter(x => x.calc && (x.calc.spread?.name || x.column) === c.name && x.calc.table === c.calc.table), box = el("input", { type: "checkbox", checked: mine().length > 0 });
+  box.onchange = guard(async () => {
+    const old = mine(); if (old.length) { old.forEach(dropField); return changed({ replan: true }); }
+    try { if (report.procedure || report.combine) throw new Error("סיכום מטבלה אחרת מתאים רק לדוח שנבנה מטבלאות."); const parts = expandCalc(c.name, c.calc), { kind } = await checkCalc(parts[0].calc); report.fields.push(...parts.map(x => calcField(x, kind))); changed({ replan: true }); } catch (e) { box.checked = false; throw e; }
+  });
+  return el("div", { className: "row", style: "margin:0" }, el("label", { title: tableName(c.calc.table) }, box, el("span", { className: "kind", textContent: "Σ", ariaHidden: "true" }), c.name), me.isAdmin ? button("✕", guard(async () => { if (!confirm(`להסיר את ${c.name} מרשימת השדות? דוחות שכבר משתמשים בו לא ישתנו.`)) return; const d = plainWords(); d.calcs = d.calcs.filter(x => x.name !== c.name); await saveWords(d); }), { className: "quiet", ariaLabel: `הסרת ${c.name} מהרשימה` }) : null);
 }
 
 // ---- סקריפטים ב-JavaScript ----
@@ -686,7 +807,7 @@ function queryPanel() {
     const edit = button("עריכת השאילתה", () => {
       if (!confirm("אחרי המעבר לעריכה, הקישורים והסינון נקבעים רק בטקסט של השאילתה. אפשר לחזור לבנייה האוטומטית. להמשיך?")) return;
       const { sql, columns } = edit.result; built = structuredClone(report);
-      report.fields.filter(f => !f.script).forEach((f, i) => Object.assign(f, { kind: shown(f), table: "", column: columns[i], header: "", aggregate: "none", functions: [], formula: null }));
+      report.fields.filter(f => !f.script).forEach((f, i) => Object.assign(f, { kind: shown(f), table: "", column: columns[i], header: "", aggregate: "none", functions: [], formula: null, calc: null }));
       Object.assign(report, { sql, links: [], filters: [] }); changed({ replan: true });
     }, { disabled: true });
     const blank = button("כתיבת שאילתה מאפס", () => { built = structuredClone(report); report = { ...empty(), id: report.id, name: report.name, parameters: report.parameters, sql: "SELECT " }; clearResult(); changed({ replan: true }); });
@@ -816,7 +937,7 @@ const check = (text, input) => el("label", { className: "c" }, input, text);
 function fieldDialog(original, target = original) {
   const f = { ...original, functions: structuredClone(original.functions) };
   // כשהפונקציות משתנות, הסוג של השדה משתנה, והדיאלוג נבנה מחדש עם האפשרויות המתאימות לו
-  const kind = shown(f), base = kindOf(f), m = f.format, x = {}, source = f.formula ? f.kind || "decimal" : column(f)?.kind;
+  const kind = shown(f), base = kindOf(f), m = f.format, x = {}, source = f.formula || f.calc ? f.kind || "decimal" : column(f)?.kind;
   const redraw = change => { const y = read(); change(y.functions); fieldDialog({ ...f, ...y }, target); };
   const functionRows = fromDatabase(f) ? el("div", {}, "פונקציות SQL", ...f.functions.map((g, i) => {
     const before = kindAfter(source, f.functions.slice(0, i)), info = fn(g.name);
@@ -896,7 +1017,7 @@ function parameterDialog(p, suggested = "") {
     if (report.parameters.some(q => q !== p && q.name.toLowerCase() === n.toLowerCase())) throw new Error("כבר יש פרמטר בשם הזה.");
     const v = { name: n, label: x.label.value.trim() || null, category: x.category.value.trim() || null, hint: x.hint.value.trim() || null, kind, default: x.multiple.checked ? null : d.default || null, min: d.min || null, max: d.max || null, maxLength: kind === "text" && d.maxLength ? Number(d.maxLength) : null, choice: build(), required: x.required.checked, multiple: x.multiple.checked, rangeStart: p?.rangeStart || null };
     if (p) for (const q of report.parameters) if (q.rangeStart === p.name) q.rangeStart = n;
-    if (p) { for (const f of [...report.filters, ...(report.procedure?.arguments || [])]) if (f.parameter === p.name) f.parameter = n; if (p.name !== n) { values[n] = values[p.name]; } if (p.default !== v.default || p.multiple !== v.multiple) delete values[n]; Object.assign(p, v); } else report.parameters.push(v);
+    if (p) { for (const f of [...report.filters, ...(report.procedure?.arguments || [])]) if (f.parameter === p.name) f.parameter = n; for (const { calc: c } of report.fields.filter(f => f.calc)) { if (c.period?.baseParameter === p.name) c.period.baseParameter = n; for (const x of c.conditions || []) if (x.parameter === p.name) x.parameter = n; } if (p.name !== n) { values[n] = values[p.name]; } if (p.default !== v.default || p.multiple !== v.multiple) delete values[n]; Object.assign(p, v); } else report.parameters.push(v);
     changed();
   });
 }
@@ -1288,7 +1409,7 @@ async function dictionaryDialog() {
   /** שדה מספרי שמייצג תאריך, לכל הדוחות */
   const dateSelect = (own, c) => { const k = own.toLowerCase(), n = c.name.toLowerCase(); return select([["none", "ערך רגיל"], ["yearMonth", "חודש: 202612"], ["yearMonthDay", "תאריך: 20261230"]], dates.get(k) || dates.get(n) || "none", v => { if (v === "none" && !dates.has(n)) dates.delete(k); else dates.set(k, v); }, `${c.name} מייצג תאריך`); };
   const labelOf = t => { const a = draft.tables.get(t.id.toLowerCase()) || t.description; return a ? `${a} (${short(t.id)})` : short(t.id); };
-  const draft = { tables: new Map(words.tables), fields: new Map(words.fields), topics: new Map(words.topics) }, links = savedLinks.map(l => ({ ...l })), formulas = [...savedFormulas], rows = el("div", { className: "words" }), search = el("input", { type: "search", placeholder: "חיפוש", ariaLabel: "חיפוש במילון" }), notes = el("div");
+  const draft = { tables: new Map(words.tables), fields: new Map(words.fields), topics: new Map(words.topics) }, links = savedLinks.map(l => ({ ...l })), formulas = [...savedFormulas], calcs = [...savedCalcs], rows = el("div", { className: "words" }), search = el("input", { type: "search", placeholder: "חיפוש", ariaLabel: "חיפוש במילון" }), notes = el("div");
   let current = "";
   const topicNames = el("datalist", { id: "topicNames" });
   const topicInput = t => {
@@ -1343,14 +1464,15 @@ async function dictionaryDialog() {
       bulkName.value = to; say(`השם שונה ב-${size} טבלאות.`); fillTopics(); draw();
     }, { className: "small" })));
   const picker = select([["", "כל הטבלאות: שיוך לנושאים"], ...full.tables.map(t => [t.id, labelOf(t)])], current, v => { current = v; draw(); }, "טבלה");
-  const plain = () => ({ tables: Object.fromEntries(draft.tables), fields: Object.fromEntries(draft.fields), topics: Object.fromEntries(draft.topics), links, catalog: { onlyTopics: catalog.onlyTopics, hiddenTables: [...catalog.tables], hiddenFields: [...catalog.fields] }, dates: Object.fromEntries(dates), formulas });
+  const plain = () => ({ tables: Object.fromEntries(draft.tables), fields: Object.fromEntries(draft.fields), topics: Object.fromEntries(draft.topics), links, catalog: { onlyTopics: catalog.onlyTopics, hiddenTables: [...catalog.tables], hiddenFields: [...catalog.fields] }, dates: Object.fromEntries(dates), formulas, calcs });
   const file = el("input", { type: "file", accept: ".json,application/json", hidden: true });
   file.onchange = async () => {
     try {
       const d = JSON.parse(await file.files[0].text()), ok = x => x === undefined || (x && typeof x === "object" && !Array.isArray(x) && Object.values(x).every(v => typeof v === "string"));
-      if (!d || typeof d !== "object" || !(d.tables || d.fields || d.topics || d.catalog || d.dates || d.formulas) || !ok(d.tables) || !ok(d.fields) || !ok(d.topics)) throw 0;
+      if (!d || typeof d !== "object" || !(d.tables || d.fields || d.topics || d.catalog || d.dates || d.formulas || d.calcs) || !ok(d.tables) || !ok(d.fields) || !ok(d.topics)) throw 0;
       for (const k of ["tables", "fields", "topics"]) for (const [n, v] of Object.entries(d[k] || {})) put(draft[k], n, v);
       for (const x of Array.isArray(d.formulas) ? d.formulas : []) if (x?.name && x.formula && !formulas.some(y => y.name === x.name)) formulas.push(x);
+      for (const x of Array.isArray(d.calcs) ? d.calcs : []) if (x?.name && x.calc && !calcs.some(y => y.name === x.name)) calcs.push(x);
       for (const [k, v] of Object.entries(d.dates || {})) if (["yearMonth", "yearMonthDay"].includes(v)) dates.set(k.toLowerCase(), v);
       if (d.catalog) { only.checked = catalog.onlyTopics = !!d.catalog.onlyTopics; for (const x of d.catalog.hiddenTables || []) catalog.tables.add(String(x).toLowerCase()); for (const x of d.catalog.hiddenFields || []) catalog.fields.add(String(x).toLowerCase()); }
       if (Array.isArray(d.links)) for (const l of d.links) if (!links.some(x => JSON.stringify([x.left, x.right, x.columns]) === JSON.stringify([l.left, l.right, l.columns]))) links.push(l);

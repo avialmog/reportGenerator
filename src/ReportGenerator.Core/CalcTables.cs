@@ -27,8 +27,8 @@ public sealed record CalcPeriod(string Column, PeriodBound From, PeriodBound To,
 
 public enum SpreadExtra { None, Sum, Difference, OnlySum, OnlyDifference }
 
-/// <summary>פריסה לכמה עמודות: לפי הערכים של Column, או לפי חודשי התקופה כשהוא ריק. כל עמודה היא שדה בדוח, וה-Pick שלו אומר איזה חלק הוא מציג.</summary>
-public sealed record CalcSpread(string? Column = null, IReadOnlyList<string>? Values = null, SpreadExtra Extra = SpreadExtra.None);
+/// <summary>פריסה לכמה עמודות: לפי הערכים של Column, או לפי חודשי התקופה כשהוא ריק. כל עמודה היא שדה בדוח, וה-Pick שלו אומר איזה חלק הוא מציג. Name הוא השם המשותף לכל העמודות.</summary>
+public sealed record CalcSpread(string? Column = null, IReadOnlyList<string>? Values = null, SpreadExtra Extra = SpreadExtra.None, string? Name = null);
 
 /// <summary>החלקים של הפריסה שהשדה מציג: ערכים, או מספרי חודשים מתחילת התקופה (מ-0). Minus: החלקים שמחסרים מהם, בעמודת הפרש.</summary>
 public sealed record CalcPick(IReadOnlyList<string> Plus, IReadOnlyList<string>? Minus = null);
@@ -91,12 +91,14 @@ internal sealed class CalcCompiler(DatabaseSchema schema, Func<string, string, s
         if (c.Function is CalcFunction.Min or CalcFunction.Max && kind is FieldKind.Boolean or FieldKind.Other) throw Bad("מינימום ומקסימום לא מתאימים לשדה הזה.");
 
         // ---- התקופה ----
-        var (from, to) = c.Period is { } p ? (Bound(p.From, Base(p, Bad), Bad), Bound(p.To, Base(p, Bad), Bad)) : default;
+        // SQL Server לא מאפשר לסכם ביטוי שיש בו גם עמודה פנימית וגם עמודה של שורת הדוח, ולכן חודש הבסיס נכנס קודם לטבלה המסוכמת כעמודה
+        var at0 = c.Period is null ? default : Base(c.Period, Bad); var start = at0.Sql is null ? at0 : new Index("s.[#base]", 0);
+        var (from, to) = c.Period is { } p ? (Bound(p.From, start, Bad), Bound(p.To, start, Bad)) : default;
         if (c.Period is not null && from.Sql is null && to.Sql is null && from.Value > to.Value) throw Bad("תחילת התקופה מאוחרת מהסוף שלה.");
         if (c.Function == CalcFunction.MonthlyAverage && c.Period is null) throw Bad("לממוצע חודשי צריך לבחור תקופה.");
 
         // ---- המשותף לכל העמודות של אותה פריסה ----
-        var key = JsonSerializer.Serialize(c with { Pick = null, Values = null, Function = default, Spread = c.Spread is null ? null : c.Spread with { Extra = default } });
+        var key = JsonSerializer.Serialize(c with { Pick = null, Values = null, Function = default, Spread = c.Spread is null ? null : c.Spread with { Extra = default, Name = null } });
         if (!_applies.TryGetValue(key, out var apply))
         {
             var where = new List<string>();
@@ -109,7 +111,7 @@ internal sealed class CalcCompiler(DatabaseSchema schema, Func<string, string, s
             foreach (var f in c.Conditions ?? []) where.Add(Condition(f with { Table = table.Id }));
             if (c.Spread is { Column: { } by }) where.Add(Values(by, c.Spread.Values is { Count: > 0 } all ? all : throw Bad("יש לכתוב את הערכים שלפיהם נפרסות העמודות.")));
             if (c.Period is { } period) where.Add(Between(period, from, to));
-            apply = new Apply("a" + _applies.Count, $"FROM {SqlBuilder.TableName(schema, table.Id)} AS s" + (where.Count == 0 ? "" : " WHERE " + string.Join(" AND ", where)), []);
+            apply = new Apply("a" + _applies.Count, (at0.Sql is null ? $"FROM {SqlBuilder.TableName(schema, table.Id)} AS s" : $"FROM (SELECT r.*, {at0.Sql} AS [#base] FROM {SqlBuilder.TableName(schema, table.Id)} AS r) AS s") + (where.Count == 0 ? "" : " WHERE " + string.Join(" AND ", where)), []);
             _applies[key] = apply;
         }
 

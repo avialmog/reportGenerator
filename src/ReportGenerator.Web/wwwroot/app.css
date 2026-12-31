@@ -128,3 +128,4 @@ dialog{max-width:calc(100vw - 24px)}
 .ask{background:var(--soft)}.ask label{display:block}
 @media (max-width:560px){.dual{grid-template-columns:minmax(0,1fr)}.dual .between{display:flex;flex-wrap:wrap}.dual select{height:120px}}
 pre.sample{margin:0 0 8px}pre.sample bdi{unicode-bidi:isolate}
+input.short{width:80px}fieldset .row{margin:0}
