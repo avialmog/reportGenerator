@@ -768,6 +768,20 @@ if (Environment.GetEnvironmentVariable("REPORT_TEST_CONNECTION") is { Length: > 
     var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["ConnectionStrings:Default"] = connection + ";Initial Catalog=ReportDemo" }).Build();
     var database = new SqlServerDatabase(config);
     var real = await database.GetSchemaAsync(null, false, UserAccess.Full, default);
+    await Test("מסד הבדיקות הגדול: 10 טבלאות, 1,000 רשומות בכל אחת, ומפתח של ארבעה שדות", async () =>
+    {
+        await using (DbConnection db = new SqlConnection(connection))
+        {
+            await db.OpenAsync();
+            foreach (var batch in Regex.Split(File.ReadAllText(Path.Combine(Path.GetDirectoryName(Environment.GetEnvironmentVariable("REPORT_TEST_SCRIPT") ?? "samples/demo.sql")!, "demo-large.sql")), @"^GO\s*$", RegexOptions.Multiline).Where(b => b.Trim().Length > 0))
+            { await using var cmd = db.CreateCommand(); cmd.CommandText = batch; await cmd.ExecuteNonQueryAsync(); }
+        }
+        var large = new SqlServerDatabase(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["ConnectionStrings:Default"] = connection + ";Initial Catalog=ReportDemoLarge" }).Build());
+        var s = await large.GetSchemaAsync(null, false, UserAccess.Full, default); Equal(10, s.Tables.Count); Equal(9, s.ForeignKeys.Count); Equal(6, s.ForeignKeys.Count(k => k.Columns.Count == 4));
+        foreach (var t in s.Tables) Equal(1000L, Convert.ToInt64((await large.QueryTextAsync(null, $"SELECT COUNT_BIG(*) FROM {t.Id}", [], 1, default)).Rows[0][0]));
+        ReportDefinition r = new(null, [new("dbo.Salaries", "SalaryId"), new("dbo.Employees", "LastName"), new("dbo.Companies", "CompanyName")]);
+        Equal(1000, (await large.QueryAsync(null, SqlBuilder.Build(s, r, JoinPlanner.Plan(s, r), 5000), 5000, default)).Rows.Count);
+    });
     await Test("בדיקת חיבור", async () => Equal(true, (await SqlServerDatabase.TestAsync(connection, default)).Contains("ReportDemo")));
     await Sync("קריאת המבנה", () => { Equal(10, real.Tables.Count); Equal(8, real.ForeignKeys.Count); Equal(2, real.Procedures.Count); Equal(3, real.GetProcedure("dbo.SalesByCustomer").Parameters.Count); Equal(true, real.GetColumn("dbo.Orders", "OrderId").IsKey); Equal("עיר מגורים", real.GetColumn("dbo.Customers", "City").Description); });
     async Task<ReportResult> Query(ReportDefinition r, int limit = 100) => await database.QueryAsync(null, SqlBuilder.Build(real, r, JoinPlanner.Plan(real, r), limit + 1), limit, default);
