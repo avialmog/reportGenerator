@@ -49,7 +49,7 @@ public sealed partial class ReportRunner(SqlServerDatabase database, IConfigurat
     /// <param name="cachedOnly">true: לא פונים למסד. אם אין תוצאה שמורה שמתאימה לדוח, נזרקת StaleResultException.</param>
     public async Task<RunOutcome> RunAsync(UserAccess access, ReportDefinition report, IReadOnlyDictionary<string, string?>? values, int limit, string? runId, bool cachedOnly, CancellationToken ct)
     {
-        report = report with { Fields = report.Fields ?? [] };
+        report = (report with { Fields = report.Fields ?? [] }).Active();
         values = Inputs(report, values, ct);
         if (report.Combine is not null) return await RunCombinedAsync(access, report, values, limit, runId, cachedOnly, ct);
         var name = database.Resolve(report.Database);
@@ -72,7 +72,7 @@ public sealed partial class ReportRunner(SqlServerDatabase database, IConfigurat
                     outcome.MoreResultSets ? ["הפרוצדורה החזירה כמה טבלאות תוצאה. מוצגת הראשונה."] : []);
                 runId = Store(cached);
             }
-            return Finish(report, new RunOutcome(runId!, null!, null, cached.Warnings, cached.Outputs, cached.Raw.Columns, cached.Raw.MatchByName(report.Fields), cached.At), true, values, ct);
+            return Finish(report, new RunOutcome(runId!, null!, null, cached.Warnings, cached.Outputs, cached.Raw.Columns, cached.Raw.MatchByName(report.Fields, report.Inactive), cached.At), true, values, ct);
         }
 
         if (report.Sql is not null)
@@ -89,7 +89,7 @@ public sealed partial class ReportRunner(SqlServerDatabase database, IConfigurat
                 cached = new CachedRun(signature, await database.QueryTextAsync(name, sql, parameters, limit, ct), new Dictionary<string, object?>(), []);
                 runId = Store(cached);
             }
-            return Finish(report, new RunOutcome(runId!, null!, report.Sql, cached.Warnings, cached.Outputs, cached.Raw.Columns, cached.Raw.MatchByName(report.Fields), cached.At), true, values, ct);
+            return Finish(report, new RunOutcome(runId!, null!, report.Sql, cached.Warnings, cached.Outputs, cached.Raw.Columns, cached.Raw.MatchByName(report.Fields, report.Inactive), cached.At), true, values, ct);
         }
 
         var filtered = ParameterResolver.ApplyToFilters(report, resolved);
@@ -114,7 +114,7 @@ public sealed partial class ReportRunner(SqlServerDatabase database, IConfigurat
     /// </summary>
     public async Task<(long? Rows, bool Exact)> CountAsync(UserAccess access, ReportDefinition report, IReadOnlyDictionary<string, string?>? values, CancellationToken ct)
     {
-        values = Inputs(report, values, ct);
+        report = report.Active(); values = Inputs(report, values, ct);
         if (report.Combine is not null) return await CountCombinedAsync(access, report, values, ct);
         if (report.Procedure is not null) return (null, false);
         var name = database.Resolve(report.Database);

@@ -19,7 +19,7 @@ public sealed record FieldFunction(string Name, string? Argument = null);
 
 /// <summary>שדה בדוח. בדוח של פרוצדורה Table ריק ו-Column הוא שם העמודה בתוצאה. בשדה מחושב Table ריק, ו-Column הוא השם שלו. Script: הערך מחושב ב-JavaScript אחרי ההרצה. Calc: סיכום של טבלה אחרת.</summary>
 public sealed record ReportField(string Table, string Column, string? Header = null, Aggregate Aggregate = Aggregate.None, FieldFormat? Format = null,
-    IReadOnlyList<FieldFunction>? Functions = null, string? Formula = null, string? Script = null, CalcTable? Calc = null);
+    IReadOnlyList<FieldFunction>? Functions = null, string? Formula = null, string? Script = null, CalcTable? Calc = null, bool Disabled = false);
 
 /// <summary>
 /// קישור שהמשתמש קבע בין שתי טבלאות: מפתח זר לפי שמו, או זוגות של שדות קישור.
@@ -29,7 +29,7 @@ public sealed record LinkChoice(string Left, string Right, string? ForeignKey = 
     IReadOnlyList<ColumnPair>? Columns = null, JoinType Type = JoinType.Left);
 
 /// <summary>ValueKind קובע שהערך הוא תאריך או חודש, גם כשהשדה עצמו מספרי. כשהערך מגיע מפרמטר, הסוג נלקח ממנו.</summary>
-public sealed record ReportFilter(string Table, string Column, FilterOperator Operator, string? Value = null, string? Parameter = null, FieldKind? ValueKind = null, IReadOnlyList<string>? Values = null, int Group = 0);
+public sealed record ReportFilter(string Table, string Column, FilterOperator Operator, string? Value = null, string? Parameter = null, FieldKind? ValueKind = null, IReadOnlyList<string>? Values = null, int Group = 0, bool Disabled = false);
 
 /// <summary>
 /// פרמטר של הדוח: ערך שמתבקש בכל הרצה, ומשמש בסינון או כארגומנט של פרוצדורה.
@@ -111,4 +111,8 @@ public sealed record ReportDefinition(
     CombineSettings? Combine = null,
     PageSettings? Page = null,
     ReportScripts? Scripts = null,
-    IReadOnlyList<FilterGroup>? FilterGroups = null);
+    IReadOnlyList<FilterGroup>? FilterGroups = null)
+{
+    /// <summary>השמות של השדות הלא פעילים, אחרי Active. כך עמודה של שאילתה או פרוצדורה לא חוזרת לדוח כעמודה חדשה.</summary>
+    [System.Text.Json.Serialization.JsonIgnore] public IReadOnlyList<string>? Inactive { get; init; }
+}

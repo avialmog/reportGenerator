@@ -10,7 +10,7 @@ public sealed record ReportResult(IReadOnlyList<OutputColumn> Columns, IReadOnly
     /// מתאים תוצאה של פרוצדורה לשדות הדוח לפי שם העמודה. שדה שלא חזר מהפרוצדורה נשאר במקומו, ריק ומוסתר,
     /// כדי שהקבוצות והסיכומים ימשיכו להצביע על השדות הנכונים. עמודות חדשות מתווספות בסוף.
     /// </summary>
-    public ReportResult MatchByName(IReadOnlyList<ReportField> fields)
+    public ReportResult MatchByName(IReadOnlyList<ReportField> fields, IReadOnlyList<string>? inactive = null)
     {
         var order = new List<int>();
         var columns = new List<OutputColumn>();
@@ -24,7 +24,7 @@ public sealed record ReportResult(IReadOnlyList<OutputColumn> Columns, IReadOnly
             columns.Add(new OutputColumn(string.IsNullOrWhiteSpace(f.Header) ? f.Column : f.Header.Trim(),
                 i < 0 ? FieldKind.Other : Columns[i].Kind, i < 0 ? format with { Hidden = true } : format));
         }
-        for (var i = 0; i < Columns.Count; i++) if (!order.Contains(i)) { order.Add(i); columns.Add(Columns[i]); }
+        for (var i = 0; i < Columns.Count; i++) if (!order.Contains(i) && inactive?.Contains(Columns[i].Header) != true) { order.Add(i); columns.Add(Columns[i]); }
         return this with { Columns = columns, Rows = Rows.Select(r => order.Select(i => i < 0 ? null : r[i]).ToArray()).ToList() };
     }
 }

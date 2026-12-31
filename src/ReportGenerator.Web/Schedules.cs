@@ -196,7 +196,7 @@ public sealed class Scheduler(ScheduleStore store, ReportStore reports, UserStor
         s.When.Validate();
         if (s.Keep is < 1 or > 1000) throw new ReportException("מספר הקבצים לשמירה צריך להיות בין 1 ל-1000.");
         ReportDefinition report;
-        try { report = (await reports.GetAsync(s.ReportId, ct)).Definition; } catch (KeyNotFoundException) { throw new ReportException("הדוח שהתזמון מריץ נמחק."); }
+        try { report = (await reports.GetAsync(s.ReportId, ct)).Definition.Active(); } catch (KeyNotFoundException) { throw new ReportException("הדוח שהתזמון מריץ נמחק."); }
         if (!string.IsNullOrWhiteSpace(s.Database)) report = report with { Database = s.Database };
         if (s.Format is not ("xlsx" or "csv" or "json" or "xml" or "letters")) throw new ReportException("סוג הקובץ לא מוכר.");
         if (s.Format == "letters" && report.Letter is null) throw new ReportException("לדוח הזה לא הוגדרו מכתבים.");
