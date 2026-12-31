@@ -638,7 +638,7 @@ if (Environment.GetEnvironmentVariable("REPORT_TEST_CONNECTION") is { Length: > 
     var database = new SqlServerDatabase(config);
     var real = await database.GetSchemaAsync(null, false, UserAccess.Full, default);
     await Test("בדיקת חיבור", async () => Equal(true, (await SqlServerDatabase.TestAsync(connection, default)).Contains("ReportDemo")));
-    await Sync("קריאת המבנה", () => { Equal(9, real.Tables.Count); Equal(8, real.ForeignKeys.Count); Equal(3, real.Procedures.Single().Parameters.Count); Equal(true, real.GetColumn("dbo.Orders", "OrderId").IsKey); Equal("עיר מגורים", real.GetColumn("dbo.Customers", "City").Description); });
+    await Sync("קריאת המבנה", () => { Equal(10, real.Tables.Count); Equal(8, real.ForeignKeys.Count); Equal(2, real.Procedures.Count); Equal(3, real.GetProcedure("dbo.SalesByCustomer").Parameters.Count); Equal(true, real.GetColumn("dbo.Orders", "OrderId").IsKey); Equal("עיר מגורים", real.GetColumn("dbo.Customers", "City").Description); });
     async Task<ReportResult> Query(ReportDefinition r, int limit = 100) => await database.QueryAsync(null, SqlBuilder.Build(real, r, JoinPlanner.Plan(real, r), limit + 1), limit, default);
     await Test("דוח עם צירוף, סיכום, קיבוץ ומיון", async () =>
     {
