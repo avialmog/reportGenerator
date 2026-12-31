@@ -127,3 +127,4 @@ dialog{max-width:calc(100vw - 24px)}
 .dual>div{display:grid;gap:4px}.dual>div:not(.between){align-self:stretch;align-content:end}.dual select{width:100%;height:190px;padding:4px}.dual span{font-size:13px;color:var(--muted)}
 .ask{background:var(--soft)}.ask label{display:block}
 @media (max-width:560px){.dual{grid-template-columns:minmax(0,1fr)}.dual .between{display:flex;flex-wrap:wrap}.dual select{height:120px}}
+pre.sample{margin:0 0 8px}pre.sample bdi{unicode-bidi:isolate}

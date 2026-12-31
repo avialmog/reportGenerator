@@ -341,23 +341,28 @@ function formulaSection(q) {
 function scriptNames() { const used = new Set(); return report.fields.map(f => { let n = title(f); for (let i = 2; used.has(n); i++) n = `${title(f)} (${i})`; used.add(n); return n; }); }
 /** הסוג של שדה JavaScript ידוע רק אחרי שהוא חושב */
 const scriptKinds = (r, fields) => fields.forEach((f, i) => { if (f.script && r.kinds[i]) f.kind = r.kinds[i]; });
+/** בתיבת טקסט, עברית ומספרים בתוך קוד מתערבבים על המסך. כאן כל מחרוזת מבודדת, והקוד מוצג בסדר האמיתי שלו. */
+const readable = code => code.split(/("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\[\s\S])*`)/).map(t => /[\u0590-\u08ff]/.test(t) && /^["'`]/.test(t) ? [t[0], el("bdi", { textContent: t.slice(1, -1) }), t.at(-1)] : [t]).flat();
+const mixed = code => /[\u0590-\u08ff]/.test(code);
+const codeSample = code => el("pre", { dir: "ltr", className: "sample" }, ...readable(code));
 /** תיבת קוד עם בדיקת כתיב ועם כפתורים שמוסיפים שדה או פרמטר */
 function codeEditor(kind, value, onchange, { rows = 6, label, own = null }) {
   const area = el("textarea", { className: "code", dir: "ltr", spellcheck: false, rows, value, maxLength: 50000, readOnly: !me.allowScripts, ariaLabel: label }), status = el("p", { className: "hint", role: "status" });
-  const insert = text => { area.setRangeText(text, area.selectionStart, area.selectionEnd, "end"); area.focus(); onchange(area.value); };
-  area.oninput = () => { status.textContent = ""; onchange(area.value); };
-  // Tab מוסיף הזחה. Esc ואז Tab יוצא מהתיבה, כדי שאפשר יהיה לעבוד רק עם מקלדת.
-  let leave = false; area.onkeydown = e => { if (e.key === "Escape") { leave = true; return; } if (e.key === "Tab" && !e.shiftKey && !leave && !area.readOnly) { e.preventDefault(); insert("  "); } leave = false; };
+  const view = el("pre", { dir: "ltr", className: "sample" }), shownAs = el("div", {}, hint("כך הקוד נקרא. בתיבה עצמה, עברית ומספרים עשויים להופיע בסדר מבולבל:"), view);
+  const show = () => { shownAs.hidden = !mixed(area.value); view.replaceChildren(...readable(area.value)); };
+  area.oninput = () => { status.textContent = ""; show(); onchange(area.value); };
+  const insert = text => { area.setRangeText(text, area.selectionStart, area.selectionEnd, "end"); area.focus(); area.oninput(); };
+  show();
   const verify = button("בדיקת תקינות", async () => { verify.disabled = true; try { await call("/api/script/check", { kind, code: area.value }); status.textContent = "הסקריפט תקין."; } catch (e) { status.textContent = e.message; } finally { verify.disabled = false; } }, { className: "small" });
   const chip = (text, code) => button(text, () => insert(code), { className: "small" }), of = kind === "field" || kind === "style" ? "row" : "r";
   const names = kind === "parameters" ? [] : scriptNames().filter((_, i) => report.fields[i] !== own);
-  return { area, status, box: el("div", {}, area, me.allowScripts ? el("div", { className: "chips" }, ...names.map(n => chip(n, `${of}[${JSON.stringify(n)}]`)), ...report.parameters.map(p => chip(`פרמטר: ${p.label || p.name}`, `params[${JSON.stringify(p.name)}]`))) : null, me.allowScripts ? el("div", { className: "row" }, verify, status) : null) };
+  return { area, status, box: el("div", {}, area, shownAs, me.allowScripts ? el("div", { className: "chips" }, ...names.map(n => chip(n, `${of}[${JSON.stringify(n)}]`)), ...report.parameters.map(p => chip(`פרמטר: ${p.label || p.name}`, `params[${JSON.stringify(p.name)}]`))) : null, me.allowScripts ? el("div", { className: "row" }, verify, status) : null) };
 }
 function scriptFieldDialog(f) {
   let code = f?.script || ""; const label = el("input", { value: f ? f.column : "", required: true, maxLength: 100, placeholder: "למשל: רמת סיכון" });
   const editor = codeEditor("field", code, v => code = v, { label: "הסקריפט של השדה", own: f });
   dialog(f ? "עריכת שדה JavaScript" : "שדה JavaScript חדש", "אישור", [labeled("שם השדה", label), hint("כותבים ביטוי, או כמה שורות עם return. row היא הרשומה, params הם הפרמטרים, rows כל הרשומות ו-index המיקום."),
-    el("pre", { dir: "ltr", textContent: 'row["סכום"] > 1000 ? "גבוה" : "רגיל"' }), editor.box], async () => {
+    codeSample('row["סכום"] > 1000 ? "גבוה" : "רגיל"'), editor.box], async () => {
     const n = label.value.trim(); if (!n) throw new Error("חסר שם לשדה.");
     if (report.fields.some(x => x !== f && (title(x) === n || !x.table && x.column === n))) throw new Error("כבר יש בדוח שדה בשם הזה.");
     await call("/api/script/check", { kind: "field", code });
@@ -376,10 +381,10 @@ function scriptsPanel() {
   return [hint("הסקריפטים רצים בשרת, ולכן הם משפיעים גם על ייצוא, על תזמונים ועל ה-API. אין להם גישה לקבצים, לרשת או למסד."), me.allowScripts ? "" : el("p", { className: "notice", textContent: "אפשר לראות כאן את הסקריפטים של הדוח. כדי לשנות אותם נדרשת הרשאה." }),
     isSeparate() ? hint("כשכל שאילתה מוצגת לחוד, סקריפטים של שורות ועיצוב כותבים בתוך כל שאילתה.") : "", ...keys.map(k => {
       const [heading, about, example] = SCRIPTS[k];
-      const set = v => { report.scripts[k] = v; clearTimeout(scriptTimer); scriptTimer = setTimeout(() => { drawTabs(); refreshLayout(); }, 900); };
+      const set = v => { report.scripts[k] = v; if (use) use.hidden = !!v.trim(); clearTimeout(scriptTimer); scriptTimer = setTimeout(() => { drawTabs(); refreshLayout(); }, 900); };
       const editor = codeEditor(k, report.scripts[k], set, { label: heading, rows: 5 });
-      const use = me.allowScripts && !report.scripts[k].trim() ? button("התחלה מהדוגמה", () => { editor.area.value = example; report.scripts[k] = example; use.remove(); drawTabs(); editor.area.focus(); }, { className: "small" }) : null;
-      return el("div", { className: "band" }, el("h3", { textContent: heading }), hint(about), el("pre", { dir: "ltr", textContent: example, style: "margin:0 0 8px" }), use, editor.box);
+      const use = me.allowScripts && !report.scripts[k].trim() ? button("התחלה מהדוגמה", () => { editor.area.value = example; editor.area.oninput(); editor.area.focus(); }, { className: "small" }) : null;
+      return el("div", { className: "band" }, el("h3", { textContent: heading }), hint(about), codeSample(example), use, editor.box);
     })];
 }
 
@@ -1005,7 +1010,7 @@ function drawResult(r, used, counted = last?.counted, rows = last?.rows) {
 }
 /** שורת הסיכום שמעל התוצאה: כמה רשומות, ועם אילו ערכים הדוח רץ */
 function drawUsed(used, counted) {
-  const total = counted?.rows == null ? "" : `${counted.exact ? "" : "יותר מ-"}${(counted.exact ? counted.rows : counted.limit).toLocaleString("en")} רשומות`;
+  const total = counted?.rows == null ? "" : `${counted.exact ? "" : "יותר מ-"}${(counted.exact ? counted.rows : counted.limit).toLocaleString("en")} רשומות${report.scripts.rows.trim() ? " מהמסד, לפני הסקריפט" : ""}`;
   $("stale").hidden = true; $("export").disabled = false; $("letters").disabled = isSeparate();
   const title2 = p => report.parameters.some(q => q.rangeStart === p.name) ? `${p.label || p.name} מ` : p.label || p.name;
   const show = (p, v) => p.multiple ? (a => a.length ? a.slice(0, 4).map(x => one(p, x)).join(", ") + (a.length > 4 ? ` ועוד ${a.length - 4}` : "") : "ללא")(listOf(v)) : one(p, v), one = (p, v) => choiceKind(p) && choiceLabels.get(p.name)?.get(v) ? choiceLabels.get(p.name).get(v) : p.choice?.options?.find(o => o.value === v)?.label ? p.choice.options.find(o => o.value === v).label : v === "" || v === undefined ? "ללא" : p.kind === "date" || p.kind === "month" ? v.slice(0, 10).split("-").reverse().join("/") : p.kind === "boolean" ? (v === "true" ? "כן" : "לא") : v;

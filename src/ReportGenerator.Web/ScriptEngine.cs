@@ -2,6 +2,7 @@ using System.Diagnostics;
 using Microsoft.ClearScript;
 using Microsoft.ClearScript.V8;
 using ReportGenerator.Core;
+using IScriptEngine = ReportGenerator.Core.IScriptEngine;
 
 namespace ReportGenerator.Web;
 
