@@ -11,6 +11,8 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        // תהליך העזר של הסקריפטים, בלי חלון
+        if (ScriptWorker.Wanted(args)) return ScriptWorker.Run(args);
         ApplicationConfiguration.Initialize();
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
         Application.ThreadException += (_, e) => ShowError(null, e.Exception.Message);

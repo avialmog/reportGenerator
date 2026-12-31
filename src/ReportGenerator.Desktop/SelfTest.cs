@@ -33,10 +33,11 @@ internal static class SelfTest
         var saved = store.Load().Single();
         if (saved.ProtectedPassword!.Contains("סוד") || !store.ConnectionString(saved).Contains("סוד;=1")) throw new InvalidOperationException("Password protection failed");
 
-        // הספרייה של V8 ארוזה בתוך הקובץ היחיד, ולכן בודקים שהיא נטענת ממנו
+        // תהליך העזר הוא אותו קובץ, ו-V8 ארוז בתוכו, ולכן בודקים ששניהם עולים
         var fields = new ReportDefinition(null, [new("", "a"), new("", "b", Script: "row.a * 2")]);
         var data = new ReportResult([new OutputColumn("a", FieldKind.Integer, new FieldFormat())], [[21]], false).MatchByName(fields.Fields);
-        var (scripted, _) = new ScriptRunner(new V8Engine(new ConfigurationBuilder().Build())).Apply(fields, data, false, new Dictionary<string, string?>(), default);
+        using var engine = new V8Engine(new ConfigurationBuilder().Build());
+        var (scripted, _) = new ScriptRunner(engine).Apply(fields, data, false, new Dictionary<string, string?>(), default);
         if (scripted.Rows[0][1] is not 42L) throw new InvalidOperationException("The script engine failed");
 
         await form.Ready;

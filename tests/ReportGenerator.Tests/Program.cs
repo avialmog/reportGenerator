@@ -623,7 +623,7 @@ await Test("המרה ל-PDF עם LibreOffice", async () =>
 });
 
 // ---- סקריפטים ב-JavaScript ----
-var engine = new V8Engine(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Scripts:TimeoutSeconds"] = "2", ["Scripts:MemoryMegabytes"] = "64" }).Build());
+using var engine = new V8Engine(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Scripts:TimeoutSeconds"] = "2", ["Scripts:MemoryMegabytes"] = "64" }).Build());
 var scripts = new ScriptRunner(engine); var none = new Dictionary<string, string?>();
 ReportResult Sales() => new([Out("לקוח", FieldKind.Text), Out("סכום", FieldKind.Decimal), Out("תאריך", FieldKind.Date), Out("מזהה", FieldKind.Integer)],
     [["א", 10.10m, new DateTime(2026, 3, 1), 9007199254740993L], ["ב", 250m, new DateTime(2026, 12, 31, 8, 15, 0), 2L], ["א", null, null, 3L]], false);
@@ -678,7 +678,19 @@ await Sync("טעויות בסקריפט, והגבלות", () =>
     // אין גישה לקבצים, לרשת או ל-.NET
     Equal("undefined,undefined,undefined,undefined", (string)Scripted(J("[typeof require, typeof fetch, typeof host, typeof System].join()")).Result.Rows[0][4]!);
     Throws("2 שניות", () => Scripted(J("while (true) {} return 1"))); Throws("נעצר", () => Scripted(J("const a = []; while (true) a.push(new Array(1000).fill(index)); return 1")));
+    // סקריפט שממלא את הזיכרון מפיל רק את תהליך העזר, והסקריפט הבא רץ כרגיל
+    Throws("נעצר", () => Scripted(J("'x'.repeat(5e8).split('').length"))); Equal(1L, (long)Scripted(J("1")).Result.Rows[0][4]!);
+    Parallel.For(0, 12, i => { if ((long)Scripted(J($"{i} + index")).Result.Rows[1][4]! != i + 1) throw new Exception("תוצאה של סקריפט אחר"); });
+    using (var stop = new CancellationTokenSource(300)) { var stopped = false; try { scripts.Apply(J("while (true) {} return 1"), Sales().MatchByName(J("1").Fields), false, none, stop.Token); } catch (OperationCanceledException) { stopped = true; } Equal(true, stopped); }
     Throws("כבויה", () => new ScriptRunner(new V8Engine(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Scripts:Enabled"] = "false" }).Build())).Check("field", "1", default));
+});
+await Sync("סקריפט על 100,000 שורות", () =>
+{
+    var big = new ReportResult([.. Enumerable.Range(0, 12).Select(i => Out("ש" + i, FieldKind.Other))], [.. Enumerable.Range(0, 100_000).Select(n => (object?[])[n, n * 1.25m, "לקוח מספר " + n, new DateTime(2026, 1, 1).AddMinutes(n), true, null, n, n + 0.5m, "עיר", "רחוב " + n, new DateTime(2026, 1, 1), 7L])], false);
+    using var roomy = new V8Engine(new ConfigurationBuilder().Build()); var watch = System.Diagnostics.Stopwatch.StartNew();
+    var fields = Enumerable.Range(0, 12).Select(i => new ReportField("", "ש" + i)).Append(new("", "ח", Script: "row['ש0'] * 2")).ToList();
+    var r = new ScriptRunner(roomy).Apply(new(null, fields, Scripts: new(Rows: "for (const r of rows) r['ש8'] += '!'", Style: "row['ש0'] % 2 ? { bold: true } : null")), big.MatchByName(fields), false, none, default).Result;
+    Equal(199_998L, Convert.ToInt64(r.Rows[^1][12])); Equal("עיר!", (string)r.Rows[^1][8]!); Equal(50_000, r.Styles!.Count); Console.WriteLine($"100,000 שורות עברו שלושה סקריפטים ב-{watch.Elapsed.TotalSeconds:0.0} שניות.");
 });
 await Test("סקריפט רץ בלי הרשאה רק אם הוא כבר שמור", async () =>
 {
