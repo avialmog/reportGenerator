@@ -862,8 +862,8 @@ if (Environment.GetEnvironmentVariable("REPORT_TEST_CONNECTION") is { Length: > 
             Equal("", string.Join(";", results[id].Warnings));
         }
         string Of(string id, int column) => string.Join(",", results[id].Raw.Rows.Select(r => r[column] is null ? "-" : r[column] is string t ? t : Convert.ToDecimal(r[column]).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)));
-        Equal("orders 4;customer-sales 3;groups 6;parameters 3;paid 4;months 4;previous 5;script 4;sql 4;procedure 4;combine 7", string.Join(";", results.Select(r => $"{r.Key} {r.Value.Raw.Rows.Count}")));
-        Equal("7234,2489,1282", Of("customer-sales", 3)); Equal("4264,2970,2489,1282", Of("paid", 2)); Equal("4264,-,2489,-", Of("paid", 3)); Equal("2970,1282,0,0", Of("script", 4)); Equal(2, results["script"].Raw.Styles!.Count);
+        Equal("orders 4;customer-sales 4;groups 6;parameters 3;paid 4;months 4;previous 5;script 4;sql 3;procedure 4;combine 7", string.Join(";", results.Select(r => $"{r.Key} {r.Value.Raw.Rows.Count}")));
+        Equal("7234,2489,1282,-", Of("customer-sales", 3)); Equal("4264,2970,2489,1282", Of("paid", 2)); Equal("4264,-,2489,-", Of("paid", 3)); Equal("2970,1282,0,0", Of("script", 4)); Equal(2, results["script"].Raw.Styles!.Count);
     });
     await Test("סיכום של טבלה אחרת על SQL Server", async () =>
     {

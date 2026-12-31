@@ -176,6 +176,13 @@
      "field": 4,
      "function": "sum"
     }
+   ],
+   "filters": [
+    {
+     "table": "dbo.OrderLines",
+     "column": "LineTotal",
+     "operator": "isNotEmpty"
+    }
    ]
   }
  },
