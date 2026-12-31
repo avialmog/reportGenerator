@@ -41,6 +41,7 @@ internal sealed class MainForm : Form
             new ToolStripSeparator(), Item("ייצוא…", "Ctrl+E", () => Click("export")), new ToolStripSeparator(), Item("יציאה", "Alt+F4", Close)));
         menu.Items.Add(Menu("דוח", Item("הרצה", "F5", () => Click("run")), Item("קריאה מחדש של מבנה המסד", null, () => Click("refresh"))));
         menu.Items.Add(Menu("חיבורים", Item("מסדי נתונים…", null, EditConnections), Item("שרת משותף…", null, EditServer)));
+        menu.Items.Add(Menu("תצוגה", Item("מראה בהיר", null, () => SetTheme("light")), Item("מראה כהה", null, () => SetTheme("dark")), Item("לפי Windows", null, () => SetTheme("system"))));
         menu.Items.Add(Menu("עזרה", Item("מדריך למשתמש", "F1", () => Click("helpButton")), new ToolStripSeparator(), Item("פתיחת תיקיית הדוחות", null, OpenReportsFolder), Item("אודות", null, () => MessageBox.Show(this, $"{Program.Title}\n{Application.ProductVersion.Split('+')[0]}", Program.Title))));
         Controls.Add(_view);
         Controls.Add(menu);
@@ -175,6 +176,11 @@ internal sealed class MainForm : Form
     private async void Click(string button)
     {
         if (_view.CoreWebView2 is { } core) await core.ExecuteScriptAsync($"document.getElementById('{button}')?.click()");
+    }
+
+    private async void SetTheme(string choice)
+    {
+        if (_view.CoreWebView2 is { } core) await core.ExecuteScriptAsync($"setTheme('{choice}')");
     }
 
     private static ToolStripMenuItem Menu(string text, params ToolStripItem[] items) => new(text, null, items);

@@ -1090,7 +1090,9 @@ function reportTable(r) {
     if (c?.width) e.style.width = e.style.minWidth = c.width + "px";
     return e;
   };
-  const paint = (td, s) => { if (s) Object.assign(td.style, { color: s.color || "", background: s.background || "", fontWeight: s.bold ? "700" : "", fontStyle: s.italic ? "italic" : "" }); };
+  // רקע בלי צבע טקסט מקבל טקסט כהה או לבן, לפי מה שקריא עליו. בלי זה, רקע בהיר במראה כהה היה מסתיר את הטקסט.
+  const readableOn = hex => { const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)); return r * .299 + g * .587 + b * .114 > 140 ? "#1c2b33" : "#fff"; };
+  const paint = (td, s) => { if (!s) return; if (s.color && !s.background) { td.classList.add("toned"); td.style.setProperty("--tone", s.color); } Object.assign(td.style, { color: s.background ? s.color || readableOn(s.background) : "", background: s.background || "", fontWeight: s.bold ? "700" : "", fontStyle: s.italic ? "italic" : "" }); };
   const body = el("tbody");
   for (const row of r.rows) {
     const tr = el("tr", { className: row.kind + (row.pageBreakAfter ? " break" : "") }), pad = row.kind === "groupHeader" || row.kind === "groupFooter" ? 9 + row.level * 18 : 0;

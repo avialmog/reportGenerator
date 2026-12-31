@@ -50,6 +50,12 @@ internal static class SelfTest
         }
         await using (var file = File.Create(Path.Combine(output, "main.png"))) await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, file);
 
+        // הבחירה נשמרת בעוגייה, כי בכל הפעלה הפורט אחר
+        if (await core.ExecuteScriptAsync("setTheme('dark'); themeChoice() === 'dark' && getComputedStyle(document.body).backgroundColor === 'rgb(17, 24, 27)'") != "true") throw new InvalidOperationException("The dark theme was not applied");
+        await Task.Delay(300);
+        await using (var file = File.Create(Path.Combine(output, "dark.png"))) await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, file);
+        await core.ExecuteScriptAsync("setTheme('light')");
+
         // המדריך נפתח מהתפריט, עם הנושא של תוכנת Windows ובלי הנושא של ה-API
         if (await core.ExecuteScriptAsync("document.getElementById('helpButton').click(); const names = helpTopics().map(t => t.id); $('help').open && names.includes('windows') && !names.includes('api')") != "true") throw new InvalidOperationException("The help did not open");
         await Task.Delay(300);

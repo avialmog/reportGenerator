@@ -1,0 +1,10 @@
+"use strict";
+// נטען לפני שהדף מצויר, כדי שמסך כהה לא יהבהב בלבן.
+// הבחירה נשמרת בעוגייה ולא ב-localStorage, כי תוכנת Windows נפתחת בכל פעם בפורט אחר, ועוגייה לא תלויה בפורט.
+const systemDark = matchMedia("(prefers-color-scheme: dark)");
+const themeChoice = () => /(?:^|; )theme=(light|dark)(?:;|$)/.exec(document.cookie)?.[1] || "system";
+const applyTheme = () => { const choice = themeChoice(); document.documentElement.dataset.theme = choice === "system" ? systemDark.matches ? "dark" : "light" : choice; const s = document.getElementById("theme"); if (s) s.value = choice; };
+function setTheme(choice) { document.cookie = `theme=${choice}; path=/; max-age=31536000; samesite=lax`; applyTheme(); }
+systemDark.addEventListener("change", applyTheme);
+applyTheme();
+addEventListener("DOMContentLoaded", () => { applyTheme(); document.getElementById("theme").onchange = e => setTheme(e.target.value); });
