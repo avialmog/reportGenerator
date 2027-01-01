@@ -27,7 +27,7 @@ public static class ActiveParts
             Sorts = report.Sorts?.Where(s => Has(s.Field)).Select(s => s with { Field = At(s.Field) }).ToList(),
             Groups = report.Groups?.Where(g => Has(g.Field)).Select(g => g with { Field = At(g.Field), Header = Items(g.Header), Footer = Items(g.Footer) }).ToList(),
             Totals = Items(report.Totals),
-            Gauges = report.Gauges?.Where(g => Has(g.Field) && (g.By is not { } b || Has(b)) && (g.MaxField is not { } m || Has(m))).Select(g => g with { Field = At(g.Field), By = g.By is { } b ? At(b) : null, MaxField = g.MaxField is { } m ? At(m) : null }).ToList(),
+            Gauges = report.Gauges?.Where(g => Has(g.Field) && (g.By is not { } b || Has(b)) && (g.MaxField is not { } m || Has(m))).Select(g => g with { Field = At(g.Field), By = g.By is { } b ? At(b) : null, MaxField = g.MaxField is { } m ? At(m) : null, SeriesBy = g.SeriesBy is { } s && Has(s) ? At(s) : null, Second = g.Second is { } n && Has(n) ? At(n) : null }).ToList(),
             Letter = report.Letter is { By: { } b } letter ? letter with { By = At(b) } : report.Letter,
         };
     }

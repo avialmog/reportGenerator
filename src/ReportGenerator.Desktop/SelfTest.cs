@@ -44,7 +44,7 @@ internal static class SelfTest
         var core = form.View.CoreWebView2;
         for (var i = 0; ; i++)
         {
-            if (await core.ExecuteScriptAsync("document.querySelectorAll('#screens button').length > 3 && document.getElementById('api').hidden") == "true") break;
+            if (await core.ExecuteScriptAsync("(() => { const d = document.querySelector('iframe')?.contentDocument; return !!d && d.querySelectorAll('#screens button').length > 3 && d.getElementById('api').hidden; })()") == "true") break;
             if (i == 50) throw new TimeoutException("The interface did not load: " + await core.ExecuteScriptAsync("document.body.innerText"));
             await Task.Delay(200);
         }
@@ -57,9 +57,15 @@ internal static class SelfTest
         await core.ExecuteScriptAsync("setTheme('light')");
 
         // המדריך נפתח מהתפריט, עם הנושא של תוכנת Windows ובלי הנושא של ה-API
-        if (await core.ExecuteScriptAsync("document.getElementById('helpButton').click(); const names = helpTopics().map(t => t.id); $('help').open && names.includes('windows') && !names.includes('api')") != "true") throw new InvalidOperationException("The help did not open");
+        if (await core.ExecuteScriptAsync("document.getElementById('helpButton').click(); reportTabs.active().eval(\"helpTopics().some(t => t.id === 'windows') && !helpTopics().some(t => t.id === 'api') && $('help').open\")") != "true") throw new InvalidOperationException("The help did not open");
         await Task.Delay(300);
         await using (var file = File.Create(Path.Combine(output, "help.png"))) await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, file);
+
+        // דוח שני נפתח בלשונית משלו
+        await core.ExecuteScriptAsync("reportTabs.active().eval(\"$('help').close()\"); reportTabs.open()");
+        await Task.Delay(1500);
+        if (await core.ExecuteScriptAsync("reportTabs.count() === 2 && !!reportTabs.active().reportTab") != "true") throw new InvalidOperationException("A second report did not open");
+        await using (var file = File.Create(Path.Combine(output, "tabs.png"))) await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, file);
 
         using var connections = new ConnectionsForm(store);
         connections.Show(form);
