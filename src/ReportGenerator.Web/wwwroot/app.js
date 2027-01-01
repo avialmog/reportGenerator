@@ -189,7 +189,7 @@ function columnItem(t, c) {
   return item;
 }
 
-// ---- גרירה מהרשימה אל מסך העיצוב: לשדות, לסינון, לקבוצות או לשאילתה, לפי הלשונית הפתוחה ----
+// ---- גרירה מהרשימה אל מסך העיצוב: לשדות, לסינון, לקבוצות או לשאילתה, לפי המסך הפתוח ----
 let incoming = null;
 const clearDrop = () => document.querySelectorAll(".over").forEach(e => e.classList.remove("over"));
 $("design").addEventListener("dragover", e => {
@@ -236,19 +236,40 @@ function pickProcedure(p) {
 // ---- לשוניות ----
 const activeCount = list => { const n = list.filter(x => !x.disabled).length; return n === list.length ? n : `${n}/${list.length}`; };
 const activeBox = (x, about, replan) => { const b = el("input", { type: "checkbox", checked: !x.disabled, ariaLabel: about, title: x.disabled ? "לא פעיל. סימון יחזיר אותו לדוח" : "פעיל. הסרת הסימון תוציא אותו מהדוח בלי למחוק אותו" }); b.onchange = () => { x.disabled = !b.checked; changed({ replan }); }; return b; };
+/** במסך הראשי נמצאים השדות והתוצאות. כל שאר ההגדרות נפתחות במסך נפרד, וכפתור החזרה של הדפדפן או הטלפון חוזר מהן. */
+const HOME_TABS = ["combine", "fields", "procedure"], onHome = () => HOME_TABS.includes(tab);
+let homeTab = "fields", leaving = false;
+if (history.state?.screen) history.replaceState(null, ""); // אחרי טעינה מחדש של הדף
 function drawTabs() {
-  const tabs = report.combine ? [["combine", `שאילתות (${report.combine.parts.length})`]] : [];
+  const tabs = report.combine ? [["combine", `שאילתות (${report.combine.parts.length})`]] : [], screens = [];
   if (!isSeparate()) tabs.push(["fields", `שדות (${activeCount(report.fields)})`]);
   if (report.procedure) tabs.push(["procedure", "ערכים לפרוצדורה"]);
-  else if (report.sql === null && !report.combine) tabs.push(["links", `קישורים (${plan?.steps.length || 0})` + (plan?.unlinked.length || planError ? " !" : "")], ["filters", `סינון (${activeCount(report.filters)})`]);
-  if (!report.procedure && !report.combine) tabs.push(["query", report.sql === null ? "שאילתה" : "שאילתה (ערוכה)"]);
-  tabs.push(["parameters", `פרמטרים (${report.parameters.length})`]);
-  if (!isSeparate()) tabs.push(["groups", `קבוצות וסיכומים (${report.groups.length})`]);
-  if (me.allowScripts || Object.values(report.scripts).some(x => x)) tabs.push(["scripts", `סקריפטים (${Object.values(report.scripts).filter(x => x.trim()).length})`]);
-  if (!outer) tabs.push(["page", "כותרות"]);
-  if (!tabs.some(t => t[0] === tab)) tab = tabs[0][0];
+  else if (report.sql === null && !report.combine) screens.push(["links", "קישורים", plan?.steps.length, plan?.unlinked.length || planError], ["filters", "סינון", activeCount(report.filters)]);
+  if (!report.procedure && !report.combine) screens.push(["query", "שאילתה", report.sql === null ? 0 : "ערוכה"]);
+  screens.push(["parameters", "פרמטרים", report.parameters.length]);
+  if (!isSeparate()) screens.push(["groups", "קבוצות וסיכומים", report.groups.length + report.totals.length]);
+  if (me.allowScripts || Object.values(report.scripts).some(x => x)) screens.push(["scripts", "סקריפטים", Object.values(report.scripts).filter(x => x.trim()).length]);
+  if (!outer) screens.push(["page", "כותרות"]);
+  if (![...tabs, ...screens].some(t => t[0] === tab)) tab = tabs.some(t => t[0] === homeTab) ? homeTab : tabs[0][0];
+  const home = onHome(), at = history.state?.screen; if (home) homeTab = tab;
+  if (!home && at !== tab) at ? history.replaceState({ screen: tab }, "") : history.pushState({ screen: tab }, "");
+  else if (home && at && !leaving) { leaving = true; history.back(); }
+  $("tabs").hidden = $("screens").hidden = !home; $("screenHead").hidden = home; $("result").hidden = !home;
+  // רשימת הטבלאות נשארת רק במסכים שאפשר לגרור אליהם ממנה שדות
+  document.body.classList.toggle("noSource", !home && !(tab === "filters" || tab === "query" || tab === "groups" && !report.procedure && !report.combine));
+  $("screenTitle").textContent = screens.find(t => t[0] === tab)?.[1] || "";
   $("tabs").replaceChildren(...tabs.map(([k, t]) => button(t, () => { tab = k; drawTabs(); drawPanel(); }, { role: "tab", ariaSelected: String(tab === k) })));
+  $("screens").replaceChildren(...screens.map(([k, t, n, alert]) => { const b = button(t, () => openScreen(k), { title: alert ? "יש טבלה שלא נמצא לה קישור" : "" }); b.dataset.screen = k; if (n) b.append(" ", el("span", { className: "badge", textContent: n })); if (alert) b.append(" ", el("span", { className: "badge alert", textContent: "!" })); return b; }));
 }
+function openScreen(k) { tab = k; drawTabs(); drawPanel(); scrollTo(0, 0); $("screenTitle").focus({ preventScroll: true }); }
+function goHome() { if (onHome()) return; const from = tab; tab = homeTab; drawTabs(); drawPanel(); scrollTo(0, 0); $("screens").querySelector(`[data-screen=${from}]`)?.focus({ preventScroll: true }); }
+$("screenBack").onclick = goHome;
+addEventListener("popstate", e => {
+  leaving = false; const to = e.state?.screen;
+  if (to ? to === tab : onHome()) return;
+  if ($("dialog").open) $("dlgCancel").click();
+  if (to) openScreen(to); else goHome();
+});
 const drawPanel = () => $("panel").replaceChildren(...{ fields: fieldsPanel, links: linksPanel, filters: filtersPanel, parameters: parametersPanel, groups: groupsPanel, query: queryPanel, procedure: procedurePanel, combine: combinePanel, page: pagePanel, scripts: scriptsPanel }[tab]().filter(Boolean));
 const hint = textContent => el("p", { className: "hint", textContent });
 const move = (list, i, by) => { const j = i + by; if (j < 0 || j >= list.length) return; [list[i], list[j]] = [list[j], list[i]]; changed(); };
@@ -731,7 +752,7 @@ function sqlParameters(sql) {
 }
 const undefinedParameters = () => report.sql === null ? [] : sqlParameters(report.sql).filter(n => !report.parameters.some(p => p.name.toLowerCase() === n.toLowerCase()));
 const defineParameters = names => { for (const n of names) report.parameters.push({ name: n, label: null, kind: guessKind(n), default: null, required: false }); };
-/** ניחוש סוג לפי השם. אפשר לשנות אותו בלשונית הפרמטרים. */
+/** ניחוש סוג לפי השם. אפשר לשנות אותו במסך הפרמטרים. */
 const guessKind = n => /month|period|חודש|תקופה/i.test(n) ? "month" : /date|from|until|תאריך|^מ?עד|^to$/i.test(n) ? "date" : /(id|count|year|number|qty|quantity)$|^(מספר|שנה|כמות)/i.test(n) ? "integer" : /amount|total|price|sum|סכום|מחיר/i.test(n) ? "decimal" : "text";
 function newParameterFor(f) {
   const base = describe(f.table, f.column) || f.column, op = { greater: "מ", greaterOrEqual: "מ", less: "עד ", lessOrEqual: "עד " }[f.operator] || "";
@@ -767,7 +788,7 @@ function newRange(name, label, kind, category = null) {
 const plainName = t => t.replace(/[^\p{L}\p{N}_]+/gu, "_").replace(/^_+|_+$/g, "") || "ערך";
 function rangeDialog() {
   const label = el("input", { required: true, placeholder: "למשל: תאריך הזמנה", maxLength: 80 }), category = el("input", { placeholder: NO_CATEGORY, maxLength: 60 }); let kind = "date";
-  dialog("טווח מ-עד", "אישור", [labeled("כיתוב", label), labeled("סוג הערך", select([["date", "תאריך מלא"], ["month", "חודש ושנה"], ["integer", "מספר שלם"], ["decimal", "מספר עשרוני"], ["text", "טקסט"]], kind, v => kind = v)), labeled("קטגוריה", category), hint("נוצרים שני פרמטרים שמוצגים יחד. מחברים אותם לתנאי בלשונית הסינון, או כותבים אותם בשאילתה.")], () => { newRange(plainName(label.value.trim()), label.value.trim(), kind, category.value.trim() || null); changed(); });
+  dialog("טווח מ-עד", "אישור", [labeled("כיתוב", label), labeled("סוג הערך", select([["date", "תאריך מלא"], ["month", "חודש ושנה"], ["integer", "מספר שלם"], ["decimal", "מספר עשרוני"], ["text", "טקסט"]], kind, v => kind = v)), labeled("קטגוריה", category), hint("נוצרים שני פרמטרים שמוצגים יחד. מחברים אותם לתנאי במסך הסינון, או כותבים אותם בשאילתה.")], () => { newRange(plainName(label.value.trim()), label.value.trim(), kind, category.value.trim() || null); changed(); });
 }
 const choiceLabels = new Map(); // התיאורים של הערכים, להצגה מעל הדוח
 /** פרמטר עם כמה ערכים נשמר כמערך JSON */
@@ -1115,7 +1136,7 @@ async function execute() {
   if (isSeparate()) return executeSeparate(used, counted, owner);
   const r = await work("הדוח רץ,", (signal, headers) => json("/api/run", { report: sent, values: used }, { signal, headers }), expected(counted, schema.previewRows));
   if (owner !== report) return; // בינתיים נפתח דוח אחר
-  scriptKinds(r, asked);
+  goHome(); scriptKinds(r, asked);
   if (report.procedure || report.sql !== null || report.combine) {
     // שדה שהוסר מהשאילתה מוסר גם מהדוח
     if (!report.procedure) for (const f of report.fields.filter(f => !f.script && !r.sourceColumns.some(c => c.header === f.column))) dropField(f);
@@ -1293,6 +1314,7 @@ function drawPart() { $("partBar").hidden = !outer; $("combine").disabled = !!ou
 
 /** כל השאילתות במקביל. כל תוצאה מוצגת ברגע שהיא מגיעה, ושגיאה באחת לא עוצרת את האחרות. */
 async function executeSeparate(used, counted, owner) {
+  goHome();
   const parts = report.combine.parts.map(p => ({ name: p.name, body: partReport(p), result: null, error: "" }));
   const run = last = { values: used, counted, parts, view: -1, sent: JSON.stringify(report.combine) }; drawSeparate(); $("result").scrollIntoView({ behavior: "smooth", block: "start" });
   await work("השאילתות רצות,", async (signal, _, progress) => {

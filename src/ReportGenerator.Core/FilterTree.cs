@@ -31,7 +31,7 @@ internal static class FilterTree
         var filters = report.Filters ?? []; var groups = report.FilterGroups ?? [];
         if (groups.Count == 0 && filters.All(f => f.Group == 0)) return filters.Select(condition).ToList();
         if (groups.Select(g => g.Id).Distinct().Count() < groups.Count || groups.Any(g => g.Id != 0 && g.Parent != 0 && groups.All(p => p.Id != g.Parent)) || filters.Any(f => f.Group != 0 && groups.All(g => g.Id != f.Group)))
-            throw new ReportException("הקבוצות של התנאים לא תקינות. יש לבנות אותן מחדש בלשונית הסינון.");
+            throw new ReportException("הקבוצות של התנאים לא תקינות. יש לבנות אותן מחדש במסך הסינון.");
         var parts = filters.Select(f => { var sql = condition(f); return (f.Group, Part: new Part(sql, f.Parameter is { } p && sql.StartsWith(Lead("@" + p)) ? ["@" + p] : null)); }).ToList();
 
         var seen = 0;
@@ -41,7 +41,7 @@ internal static class FilterTree
             return [.. parts.Where(p => p.Group == id).Select(p => p.Part), .. groups.Where(g => g.Id != 0 && g.Parent == id).Select(g => { seen++; return Group(Items(g.Id, depth + 1), g.Mode); }).OfType<Part>()];
         }
         var top = Items(0, 0);
-        if (seen != groups.Count(g => g.Id != 0)) throw new ReportException("הקבוצות של התנאים לא תקינות. יש לבנות אותן מחדש בלשונית הסינון."); // קבוצה שמכילה את עצמה
+        if (seen != groups.Count(g => g.Id != 0)) throw new ReportException("הקבוצות של התנאים לא תקינות. יש לבנות אותן מחדש במסך הסינון."); // קבוצה שמכילה את עצמה
         var mode = groups.FirstOrDefault(g => g.Id == 0)?.Mode ?? GroupMode.All;
         return mode == GroupMode.All ? top.Select(p => p.InAll).ToList() : Group(top, mode) is { } all ? [all.InAll] : [];
     }

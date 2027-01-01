@@ -204,7 +204,7 @@ public sealed partial class ReportRunner(SqlServerDatabase database, IConfigurat
         return SqlGuard.Check(report.Sql).Select(used =>
         {
             var p = report.Parameters?.FirstOrDefault(x => x.Name.Equals(used, StringComparison.OrdinalIgnoreCase))
-                ?? throw new ReportException($"הפרמטר @{used} מופיע בשאילתה ולא מוגדר בדוח. יש להוסיף אותו בלשונית הפרמטרים, או ללחוץ על הרצה והוא יתווסף לבד.");
+                ?? throw new ReportException($"הפרמטר @{used} מופיע בשאילתה ולא מוגדר בדוח. יש להוסיף אותו במסך הפרמטרים, או ללחוץ על הרצה והוא יתווסף לבד.");
             if (p.Multiple) return new QueryParameter(p.Name, values[p.Name], "nvarchar"); // בשאילתה: IN (SELECT value FROM OPENJSON(@x))
             var type = QueryParameter.TypeOf(p.Kind);
             return new QueryParameter(p.Name, values[p.Name] is { } v ? ValueParser.Parse(v, p.Kind, type, p.Label ?? p.Name) : null, type);
