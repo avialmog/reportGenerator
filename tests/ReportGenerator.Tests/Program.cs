@@ -907,6 +907,36 @@ if (Environment.GetEnvironmentVariable("REPORT_TEST_CONNECTION") is { Length: > 
         ReportDefinition r = new(null, [new("dbo.Salaries", "SalaryId"), new("dbo.Employees", "LastName"), new("dbo.Companies", "CompanyName")]);
         Equal(1000, (await large.QueryAsync(null, SqlBuilder.Build(s, r, JoinPlanner.Plan(s, r), 5000), 5000, default)).Rows.Count);
     });
+    await Test("TMP codes", async () =>
+    {
+        async Task Batch(string sql) { await using DbConnection db = new SqlConnection(connection); await db.OpenAsync(); foreach (var batch in Regex.Split(sql, @"^GO\s*$", RegexOptions.Multiline).Where(b => b.Trim().Length > 0)) { await using var cmd = db.CreateCommand(); cmd.CommandText = batch; cmd.CommandTimeout = 120; await cmd.ExecuteNonQueryAsync(); } }
+        Task RunFile(string f) => Batch(File.ReadAllText(Path.Combine(Path.GetDirectoryName(Environment.GetEnvironmentVariable("REPORT_TEST_SCRIPT") ?? "samples/demo.sql")!, f)));
+        string? same = null; (string T, string K, string N, string Src)[] codes = [("arim", "ir", "shem_ir", "pratim"), ("matzavei_mishpaha", "matzav_mishpahti", "shem_matzav", "pratim"), ("kupot_holim", "kupat_holim", "shem_kupat_holim", "bituah_briut"), ("kupot_pensia", "kupa", "shem_kupa", "pensia"), ("emtzaei_hagaa", "emtzai", "shem_emtzai", "nesiot"), ("ofanei_tashlum", "ofen", "shem_ofen", "ofen_tashlum"), ("tafkidim", "tafkid", "shem_tafkid", "heskemim"), ("sugei_heskem", "sug_heskem", "shem_sug_heskem", "heskemim")];
+        SqlServerDatabase Big() => new(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["ConnectionStrings:Default"] = connection + ";Initial Catalog=ReportDemoPayroll" }).Build());
+        async Task<string> Q(string sql) => string.Join("/", (await Big().QueryTextAsync(null, sql, [], 30, default)).Rows.Select(x => string.Join("|", x)));
+        // הטקסט של כל עמודה בכל שורה, לפני ההמרה ואחריה
+        async Task<string> Before() => string.Join(";", await Task.WhenAll(codes.Select(c => Q($"SELECT CHECKSUM_AGG(CHECKSUM(hevra, year1, month1, oved, {(c.K == "kupa" ? "shem_kupa" : c.K)})) FROM dbo.{c.Src}"))));
+        async Task<string> After() => string.Join(";", await Task.WhenAll(codes.Select(c => Q($"SELECT CHECKSUM_AGG(CHECKSUM(s.hevra, s.year1, s.month1, s.oved, x.{c.N})) FROM dbo.{c.Src} AS s JOIN dbo.{c.T} AS x ON x.{c.K} = s.{c.K}"))));
+        async Task Check(bool extra)
+        {
+            var big = Big(); var s = await big.GetSchemaAsync(null, false, UserAccess.Full, default); Equal(37, s.Tables.Count); Equal(34, s.ForeignKeys.Count(k => !k.Child.Contains("Table_")));
+            Equal("35|95", await Q("SELECT COUNT(*), SUM(keycount) FROM dbo.Table_dt")); Equal("199", await Q("SELECT COUNT(*) FROM dbo.Table_columns"));
+            Equal("0", await Q("SELECT COUNT(*) FROM dbo.Table_columns AS a LEFT JOIN sys.columns AS c ON c.object_id = OBJECT_ID(N'dbo.' + a.tablename) AND c.name = a.columnname AND c.column_id = a.[index] WHERE c.name IS NULL"));
+            foreach (var c in codes) Equal(FieldKind.Integer, s.GetColumn("dbo." + c.Src, c.K).Kind);
+            Equal(0, s.Tables.Where(t => !t.Name.StartsWith("Table_")).Count(t => string.IsNullOrEmpty(t.Description) || t.Columns.Any(c => string.IsNullOrEmpty(c.Description))));
+            ReportDefinition r = new(null, [new("dbo.main_kh", "oved"), .. codes.Select(c => new ReportField("dbo." + c.T, c.N)), new("dbo.hevrot", "shem_hevra"), new("dbo.dargot", "shem_darga")], Sorts: [new(0)]);
+            var plan = JoinPlanner.Plan(s, r); Equal(0, plan.Unlinked.Count); var o = await big.QueryAsync(null, SqlBuilder.Build(s, r, plan, 9000), 9000, default); Equal(5000, o.Rows.Count); Equal(true, o.Rows.All(x => x.All(v => v is not null)));
+            var now = await After(); if (!extra) { same ??= now; Equal(same, now); }
+            Console.WriteLine("TMPINFO " + string.Join("|", o.Rows[0]) + " " + await Q("SELECT COUNT(*), MAX(ir) FROM dbo.arim"));
+        }
+        foreach (var (start, extra) in new[] { ("tmp-old-payroll.sql", false), ("tmp-prev-payroll.sql", false), ("tmp-prev2-payroll.sql", false), ("tmp-prev3-payroll.sql", false), ("tmp-prev3-payroll.sql", true), ("tmp-demo-payroll.sql", false) })
+        {
+            await RunFile(start); if (extra) await Batch("USE ReportDemoPayroll;\nGO\nUPDATE dbo.pratim SET ir = N'עיר אחרת' WHERE oved = 1001;\nGO\n");
+            if (!start.Contains("demo")) { var was = await Before(); await RunFile("tmp-payroll-aliases.sql"); Equal(was, await After()); if (extra) Equal("13|20", await Q("SELECT MAX(s.ir), COUNT(*) FROM dbo.pratim AS s JOIN dbo.arim AS x ON x.ir = s.ir WHERE x.shem_ir = N'עיר אחרת'")); }
+            await Check(extra); await RunFile("tmp-payroll-aliases.sql"); await Check(extra);
+            SqlConnection.ClearAllPools(); await Batch("ALTER DATABASE ReportDemoPayroll SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE ReportDemoPayroll");
+        }
+    });
     await Test("בדיקת חיבור", async () => Equal(true, (await SqlServerDatabase.TestAsync(connection, default)).Contains("ReportDemo")));
     await Sync("קריאת המבנה", () => { Equal(10, real.Tables.Count); Equal(8, real.ForeignKeys.Count); Equal(2, real.Procedures.Count); Equal(3, real.GetProcedure("dbo.SalesByCustomer").Parameters.Count); Equal(true, real.GetColumn("dbo.Orders", "OrderId").IsKey); Equal("עיר מגורים", real.GetColumn("dbo.Customers", "City").Description); });
     async Task<ReportResult> Query(ReportDefinition r, int limit = 100) => await database.QueryAsync(null, SqlBuilder.Build(real, r, JoinPlanner.Plan(real, r), limit + 1), limit, default);
