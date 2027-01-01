@@ -739,6 +739,13 @@ await Sync("שדות ותנאים לא פעילים", () =>
     var back = JsonSerializer.Deserialize<ReportDefinition>(JsonSerializer.Serialize(r, Json.Options), Json.Options)!; Equal(true, back.Fields[0].Disabled && back.Filters![0].Disabled);
 });
 
+await Sync("תיאור של קוד מביא איתו את הטבלה של הקוד", () =>
+{
+    ReportDefinition name = new(null, [F("Customers", "Name") with { Via = "dbo.Orders" }]); var plan = JoinPlanner.Plan(schema, name);
+    Equal("dbo.Orders", plan.Root); Equal("dbo.Customers", plan.Steps.Single().Right); Equal("dbo.Customers", JoinPlanner.Plan(schema, new(null, [F("Customers", "Name")])).Root);
+    var back = JsonSerializer.Deserialize<ReportDefinition>(JsonSerializer.Serialize(name, Json.Options), Json.Options)!; Equal("dbo.Orders", back.Fields[0].Via);
+});
+
 // ---- שדות שמסכמים טבלה אחרת ----
 ReportField Summed(string name, CalcTable c) => new("", name, Calc: c);
 CalcTable lines = new("dbo.OrderLines", CalcFunction.Sum, [new("LineTotal")], [new("OrderId", "dbo.Orders", "OrderId")]);
@@ -1059,6 +1066,12 @@ if (Environment.GetEnvironmentVariable("REPORT_TEST_CONNECTION") is { Length: > 
         Equal("Name 4", await Shape(new(null, [new("", "City", Disabled: true)  , new("", "Name")], Sql: "SELECT Name, City FROM dbo.Customers")));
         ReportDefinition a = new(null, [F("Customers", "Name"), F("Customers", "City") with { Disabled = true }]), b = new(null, [new("", "Name"), new("", "City", Disabled: true)], Sql: "SELECT Name, City FROM dbo.Customers");
         Equal("Name 8", await Shape(new(null, [], Combine: new(CombineMode.UnionAll, [new("א", a), new("ב", b)]))));
+    });
+    await Test("תיאור של קוד על SQL Server", async () =>
+    {
+        ReportDefinition r = new(null, [F("Customers", "Name") with { Via = "dbo.Orders" }]);
+        var runner = new ReportRunner(database, config, new Microsoft.Extensions.Caching.Memory.MemoryCache(new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions { SizeLimit = 100000 }), engine);
+        Equal(4, (await runner.RunAsync(UserAccess.Full, r, null, 50, null, false, default)).Raw.Rows.Count); // ארבע הזמנות, ולא רשימת הלקוחות
     });
     await Test("סיכום של טבלה אחרת על SQL Server", async () =>
     {
