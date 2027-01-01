@@ -46,6 +46,8 @@ public static class XlsxExporter
     private const string Main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
     private const string Rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
     private const int MaxCell = 32767;
+    /// <summary>גיליון של Excel מכיל עד 1,048,576 שורות, כולל הכותרות. ההמשך נכתב בגיליון נוסף.</summary>
+    public const int MaxSheetRows = 1_048_000;
 
     /// <summary>אוסף את העיצובים שבשימוש. סדר ההוספה הוא המספר שהתאים מפנים אליו.</summary>
     private sealed class Styles
@@ -63,12 +65,18 @@ public static class XlsxExporter
     public static void Write(Stream output, ReportLayout r, ExportOptions options, ReportHeading? heading = null) => Write(output, [(options.SheetName, r)], options, heading);
 
     public static void Write(Stream output, IReadOnlyList<(string? Name, ReportLayout Layout)> sheets, ExportOptions options, ReportHeading? heading = null,
-        IReadOnlyList<IReadOnlyList<GaugeSet>>? charts = null)
+        IReadOnlyList<IReadOnlyList<GaugeSet>>? charts = null, int sheetRows = MaxSheetRows)
     {
+        var separate = sheets.Count > 1;
+        if (sheets.Any(s => s.Layout.Rows.Count > sheetRows))
+        {
+            charts = charts is null ? null : sheets.SelectMany((s, i) => Enumerable.Range(0, Math.Max(1, (s.Layout.Rows.Count + sheetRows - 1) / sheetRows)).Select(n => n == 0 ? charts[i] : [])).ToList();
+            sheets = sheets.SelectMany(s => s.Layout.Rows.Count <= sheetRows ? [s] : s.Layout.Rows.Chunk(sheetRows).Select(rows => (s.Name, s.Layout with { Rows = rows }))).ToList();
+        }
         // Excel לא פותח קובץ עם שני גיליונות באותו שם, גם אם ההבדל הוא רק באותיות גדולות
         var names = new List<string>();
         var drawn = options.Charts && charts is not null ? charts.Index().Where(x => x.Item.Count > 0).ToList() : []; // גיליון גרפים אחרי הנתונים, לכל שאילתה שיש בה גרפים
-        foreach (var name in sheets.Select(s => s.Name).Concat(drawn.Select(x => sheets.Count > 1 ? $"גרפים - {sheets[x.Index].Name}" : "גרפים"))) { var clean = SheetName(name); var unique = clean; for (var n = 2; names.Contains(unique, StringComparer.OrdinalIgnoreCase); n++) { var end = $" ({n})"; unique = clean[..Math.Min(clean.Length, 31 - end.Length)] + end; } names.Add(unique); }
+        foreach (var name in sheets.Select(s => s.Name).Concat(drawn.Select(x => separate ? $"גרפים - {sheets[x.Index].Name}" : "גרפים"))) { var clean = SheetName(name); var unique = clean; for (var n = 2; names.Contains(unique, StringComparer.OrdinalIgnoreCase); n++) { var end = $" ({n})"; unique = clean[..Math.Min(clean.Length, 31 - end.Length)] + end; } names.Add(unique); }
         var numbers = Enumerable.Range(1, names.Count).ToList();
         var pages = drawn.Select((x, i) => (Sheet: sheets.Count + 1 + i, Page: new XlsxCharts(names[sheets.Count + i], x.Item))).ToList();
         using var zip = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true);
@@ -82,7 +90,7 @@ public static class XlsxExporter
         var styles = new Styles();
         foreach (var n in numbers.Take(sheets.Count))
             using (var x = XmlWriter.Create(zip.CreateEntry($"xl/worksheets/sheet{n}.xml").Open(), new XmlWriterSettings { CloseOutput = true }))
-                Sheet(x, sheets[n - 1].Layout, options, styles, sheets.Count > 1 ? heading is null ? null : heading with { Subtitle = heading.Subtitle is null ? sheets[n - 1].Name : $"{heading.Subtitle} - {sheets[n - 1].Name}" } : heading);
+                Sheet(x, sheets[n - 1].Layout, options, styles, separate ? heading is null ? null : heading with { Subtitle = heading.Subtitle is null ? sheets[n - 1].Name : $"{heading.Subtitle} - {sheets[n - 1].Name}" } : heading);
         foreach (var (n, page) in pages)
         {
             using (var x = XmlWriter.Create(zip.CreateEntry($"xl/worksheets/sheet{n}.xml").Open(), new XmlWriterSettings { CloseOutput = true })) ChartSheet(x, page, styles);

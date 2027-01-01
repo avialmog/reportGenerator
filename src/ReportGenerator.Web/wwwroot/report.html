@@ -30,19 +30,21 @@
     <div id="tree"></div>
   </aside>
   <main>
+    <div class="tabs mainTabs" id="tabs" role="tablist" aria-label="מסכי הדוח"></div>
     <nav id="screens" class="screens" aria-label="הגדרות הדוח"></nav>
     <section class="card" id="design">
       <div id="screenHead" class="screenHead" hidden><button id="screenBack">חזרה לדוח</button><h1 id="screenTitle" tabindex="-1"></h1></div>
-      <div class="tabs" id="tabs" role="tablist"></div>
       <div id="panel"></div>
     </section>
     <section class="card result" id="result">
-      <div class="row resultBar"><strong class="grow">תוצאות</strong><label class="group db">תצוגה <select id="viewAs"><option value="table">טבלה</option><option value="json">JSON</option><option value="xml">XML</option></select></label><button id="wide" class="small" aria-pressed="false" title="Esc ליציאה">מסך מלא</button></div>
+      <div class="row resultBar"><strong id="resultTitle" class="grow"></strong><button id="editCharts">הגדרת גרפים</button><label id="allRowsBox" class="group db" title="כל השורות של הדוח, ולא רק תחילתו. הסיכומים והגרפים מחושבים אז מכולן."><input id="allRows" type="checkbox"> כל השורות</label><label id="viewAsBox" class="group db">תצוגה <select id="viewAs"><option value="table">טבלה</option><option value="json">JSON</option><option value="xml">XML</option></select></label><button id="wide" class="small" aria-pressed="false" title="Esc ליציאה">מסך מלא</button></div>
       <div id="stale" class="notice" hidden>הדוח השתנה מאז ההרצה האחרונה. <button id="rerun">הרצה מחדש</button></div>
       <div id="used" class="row" hidden><span id="usedText"></span><button id="changeValues" class="small">שינוי ערכים והרצה</button></div>
       <div id="views" class="tabs" role="tablist" hidden></div>
       <div id="messages"></div>
-      <div id="output"><p class="hint">בוחרים שדות מהרשימה שבצד ולוחצים על הרצה.</p></div>
+      <div id="resultGroups"></div>
+      <div id="output"></div>
+      <div id="charts"></div>
       <pre id="rawOutput" dir="ltr" tabindex="0" aria-label="התוצאה כטקסט" hidden></pre>
       <details id="sqlBox" hidden><summary>השאילתה שרצה</summary><pre id="sql" dir="ltr"></pre></details>
     </section>

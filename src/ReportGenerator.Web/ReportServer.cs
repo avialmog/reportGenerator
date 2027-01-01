@@ -29,7 +29,7 @@ public static class ReportServer
         builder.Configuration.AddEnvironmentVariables().AddCommandLine(options.Args ?? []);
         builder.Configuration["SettingsFile"] = settingsFile;
         builder.Configuration["Desktop"] = windowKey is null ? "false" : "true";
-        builder.Services.AddMemoryCache(o => o.SizeLimit = 500_000); // סך השורות השמורות
+        builder.Services.AddMemoryCache(o => o.SizeLimit = 1_500_000); // סך השורות השמורות
         builder.Services.AddSingleton<SqlServerDatabase>().AddSingleton<ReportStore>().AddSingleton<DictionaryStore>().AddSingleton<UserStore>().AddSingleton<TemplateStore>().AddSingleton<FileStore>().AddSingleton<PdfConverter>().AddSingleton<LetterMaker>().AddSingleton<V8Engine>().AddSingleton<IScriptEngine>(s => s.GetRequiredService<V8Engine>()).AddSingleton<ReportRunner>().AddSingleton<ScheduleStore>().AddSingleton<Scheduler>().AddSingleton<Mailer>();
         builder.Services.AddHostedService(s => s.GetRequiredService<Scheduler>());
         builder.Services.ConfigureHttpJsonOptions(o => Json.Configure(o.SerializerOptions));
@@ -174,7 +174,7 @@ public static class ReportServer
         app.MapGet("/api/schema", async (string? database, bool? refresh, bool? all, HttpContext c, SqlServerDatabase db, ReportRunner runner, CancellationToken ct) =>
         {
             var s = await db.GetSchemaAsync(database, refresh ?? false, Me(c), ct, all ?? false);
-            return new { s.Tables, s.ForeignKeys, s.Procedures, FieldFormat.DateFormats, Functions = SqlFunctions.All, FormulaFunctions = Formula.Functions, runner.PreviewRows, runner.PrintRows, runner.ExportRows };
+            return new { s.Tables, s.ForeignKeys, s.Procedures, FieldFormat.DateFormats, Functions = SqlFunctions.All, FormulaFunctions = Formula.Functions, runner.PreviewRows, runner.PrintRows, runner.ScreenRows, runner.ExportRows };
         });
 
         app.MapPost("/api/plan", async (ReportDefinition report, HttpContext c, SqlServerDatabase db, CancellationToken ct) =>
@@ -223,14 +223,14 @@ public static class ReportServer
         app.MapPost("/api/run", async (RunRequest r, HttpContext c, ReportRunner runner, ReportStore store, CancellationToken ct) =>
         {
             await store.DemandScriptsAsync(r.Report, Me(c), ct);
-            var limit = r.ForPrint ? runner.PrintRows : Math.Clamp(r.Rows ?? runner.PreviewRows, 1, Math.Max(runner.PreviewRows, runner.PrintRows));
+            var limit = r.ForPrint ? runner.PrintRows : Math.Clamp(r.Rows ?? runner.PreviewRows, 1, Math.Max(runner.ScreenRows, runner.PrintRows));
             return View(await runner.RunAsync(Me(c), r.Report, r.Values, limit, r.RunId, r.CachedOnly, ct), limit, By(c));
         });
 
         app.MapPost("/api/export", async (ExportRequest r, HttpContext c, ReportRunner runner, ReportStore store, CancellationToken ct) =>
         {
             await store.DemandScriptsAsync(r.Report, Me(c), ct);
-            var limit = r.PreviewOnly ? Math.Clamp(r.Rows ?? runner.PreviewRows, 1, Math.Max(runner.PreviewRows, runner.PrintRows)) : runner.ExportRows;
+            var limit = r.PreviewOnly ? Math.Clamp(r.Rows ?? runner.PreviewRows, 1, Math.Max(runner.ScreenRows, runner.PrintRows)) : runner.ExportRows;
             var options = new ExportOptions(r.Headers, r.Totals, Separator(r.Separator), r.Report.Name, r.Charts);
             // ייצוא לא מריץ פרוצדורה פעם שנייה
             var runs = r.Report.Combine?.Mode == CombineMode.Separate
@@ -391,7 +391,8 @@ public static class ReportServer
                 Shortened = rows.Count > limit * 2 ? rows.Count : 0,
                 SourceColumns = run.SourceColumns.Select(c => new { c.Header, c.Kind, c.Format }),
                 run.Gauges, run.Values, Kinds = run.Raw.Columns.Select(c => c.Kind), // הסוג של שדה JavaScript ידוע רק אחרי ההרצה
-                Columns = run.Layout.Columns.Select(c => new { c.Header, c.Kind, c.Format.Align, c.Format.Width }),
+                // Field: המקום ברשימת השדות, כדי שאפשר יהיה לגרור כותרת של עמודה
+                Columns = run.Layout.Columns.Select(c => new { c.Header, c.Kind, c.Format.Align, c.Format.Width, Field = run.Raw.Columns.TakeWhile(x => !ReferenceEquals(x, c)).Count() }),
                 Rows = rows.Take(limit * 2).Select(r => new { r.Kind, r.Level, r.Text, r.PageBreakAfter, r.Styles, Cells = r.Cells.Select((c, i) => ValueFormatter.Format(c, run.Layout.Columns[i])) }),
             };
         }
