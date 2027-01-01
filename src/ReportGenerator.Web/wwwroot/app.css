@@ -57,7 +57,7 @@ details.table .tag{color:var(--muted);font-size:12px}
 .band h3{margin:8px 0 4px;font-size:14px}
 .band .item{padding:4px 8px}
 .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px}
-#output{overflow:auto;max-height:70vh}
+#output{overflow:auto;max-height:max(50vh,calc(100vh - 330px))}
 progress{width:180px;accent-color:var(--main)}.resultBar{margin-bottom:6px}#views{margin-bottom:10px}#views .failed{color:var(--badInk)}
 .heading h1{font-size:20px;margin:0 0 2px}.heading p{margin:0 0 4px}.heading .produced{color:var(--muted);font-size:13px}.heading:not(:empty){margin-bottom:10px}
 #output h2{font-size:16px;margin:18px 0 6px;color:var(--main)}
@@ -162,3 +162,12 @@ body.noSource .source{display:none}body.noSource .layout{grid-template-columns:m
 .strip{display:flex;gap:6px;align-items:end;padding:6px 10px 0;background:var(--soft);border-bottom:1px solid var(--line)}#reports{display:flex;gap:4px;overflow-x:auto;min-width:0}.tabItem{display:flex;align-items:center;gap:2px;padding-inline:8px 2px;border:1px solid transparent;border-bottom:0;border-radius:8px 8px 0 0;flex:none}.tabItem.on{background:var(--card);border-color:var(--line)}.tabItem button{border:0;background:none;padding:6px 4px}.tabItem [role=tab]{max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tabItem.on [role=tab]{font-weight:600}.tabItem .close{color:var(--muted);font-size:12px;padding:4px 7px;border-radius:5px}.tabItem .close:hover{background:var(--line)}#addReport{flex:none;border:0;background:none;padding:6px 8px;color:var(--main)}
 .mark{width:8px;height:8px;border-radius:50%;flex:none}.mark.unsaved{background:var(--alone)}.mark.running{width:12px;height:12px;border:2px solid var(--main);border-inline-start-color:transparent;animation:spin 1s linear infinite}
 main>*{min-width:0}
+.mainTabs{gap:6px}.mainTabs button[role=tab]{font-size:17px;padding:8px 18px}
+/* במסך הגרפים מוצגים רק הגרפים, ובתוצאה רק הטבלה */
+body:not(.charts) #charts,body:not(.charts) #editCharts,body.charts #output,body.charts #rawOutput,body.charts #sqlBox,body.charts #viewAsBox{display:none}
+#charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,460px),1fr));gap:0 16px;align-items:start}#charts>h2,#charts>.hint,#charts .gaugeSet:has(.gauges){grid-column:1/-1}#charts>h2{font-size:16px;margin:14px 0 0;color:var(--main)}#charts .gaugeSet{min-width:0}body.wide #charts{align-content:start}
+main:has(#stale:not([hidden])) #tabs :is([data-tab=result],[data-tab=charts])::after{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--alone);margin-inline-start:6px}
+.report .sizer{visibility:collapse}.report .gap{border:0;padding:0}
+.groupZone{display:flex;flex-wrap:wrap;gap:8px;align-items:center;border:1px dashed var(--muted);border-radius:8px;padding:8px 10px;margin-bottom:10px;min-height:44px}.groupZone .hint{margin:0}.groupZone.loose{border-style:solid;border-color:var(--line)}.groupZone.over{background:var(--soft);border-color:var(--main)}
+.chip{display:inline-flex;gap:6px;align-items:center;border:1px solid var(--line);border-radius:16px;padding:4px 10px;background:var(--card)}.chip.over{border-color:var(--main);box-shadow:3px 0 0 var(--main)}.chip .quiet{padding:0 4px}
+.report th.over{box-shadow:inset -3px 0 0 var(--main)}body.charts #resultGroups{display:none}#resultGroups .groupZone{margin:8px 0}@media (hover:none){#resultGroups .groupZone:not(:has(.chip)){display:none}}

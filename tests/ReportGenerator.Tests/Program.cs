@@ -788,6 +788,9 @@ await Sync("גרפים ב-Excel", () =>
     // הגרף מפנה לתאים של הגיליון, והערכים הם מספרים
     Contains("!$O$3:$O$5", f["xl/charts/chart2_1.xml"]); Contains("ב &amp; ג", f["xl/charts/chart2_1.xml"]); Contains("<c r=\"O3\" s=", f["xl/worksheets/sheet2.xml"]); Contains("<v>1000.5</v>", f["xl/worksheets/sheet2.xml"]); Contains("הגרף חלקי", f["xl/worksheets/sheet2.xml"]);
     foreach (var (i, kind) in new[] { "barChart", "barChart", "lineChart", "pieChart", "doughnutChart" }.Index()) Contains($"<c:{kind}>", f[$"xl/charts/chart2_{i + 1}.xml"]);
+    // מה שלא נכנס בגיליון אחד ממשיך בגיליון הבא, עם אותן כותרות, והגרפים לא נכפלים
+    var split = new MemoryStream(); XlsxExporter.Write(split, [("דוח", layout)], new(), null, [sets], sheetRows: 3);
+    using (var zip = new ZipArchive(split)) { string Part(string n) { using var r = new StreamReader(zip.GetEntry(n)!.Open()); return r.ReadToEnd(); } Equal(3, zip.Entries.Count(e => e.FullName.StartsWith("xl/worksheets/sheet"))); Contains("name=\"דוח (2)\"", Part("xl/workbook.xml")); Contains("name=\"גרפים\"", Part("xl/workbook.xml")); Contains("סכום", Part("xl/worksheets/sheet2.xml")); Equal(2, Regex.Matches(Part("xl/worksheets/sheet2.xml"), "<row").Count); }
     Equal(false, File(new(Charts: false), sets).Keys.Any(k => k.Contains("chart"))); Equal(false, File(new(), [])["xl/workbook.xml"].Contains("גרפים"));
     f = File(new(), sets, [], empty); Contains("גרפים - דוח 0", f["xl/workbook.xml"]); Equal(false, f["xl/workbook.xml"].Contains("גרפים - דוח 1")); Equal(true, f["xl/worksheets/sheet5.xml"].Contains("אין נתונים") && !f["xl/worksheets/sheet5.xml"].Contains("drawing"));
 });

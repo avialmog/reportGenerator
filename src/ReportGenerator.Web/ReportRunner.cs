@@ -44,7 +44,9 @@ public sealed partial class ReportRunner(SqlServerDatabase database, IConfigurat
 
     public int PreviewRows => config.GetValue("Reports:PreviewRows", 500);
     public int PrintRows => config.GetValue("Reports:PrintRows", 5000);
-    public int ExportRows => config.GetValue("Reports:ExportRows", 100_000);
+    /// <summary>הכי הרבה שורות על המסך, כשמבקשים להציג את כולן</summary>
+    public int ScreenRows => Math.Max(PreviewRows, config.GetValue("Reports:ScreenRows", 200_000));
+    public int ExportRows => config.GetValue("Reports:ExportRows", 1_000_000);
 
     /// <param name="runId">הרצה קודמת שאפשר להשתמש בתוצאה שלה, אם הנתונים שהתבקשו לא השתנו.</param>
     /// <param name="cachedOnly">true: לא פונים למסד. אם אין תוצאה שמורה שמתאימה לדוח, נזרקת StaleResultException.</param>

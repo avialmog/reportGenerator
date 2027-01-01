@@ -237,13 +237,62 @@ $("design").addEventListener("drop", e => {
   const at = row ? [...$("panel").querySelectorAll(".item")].indexOf(row) : undefined;
   if (tab === "groups" && !report.procedure) {
     if (!report.fields.some(f => f.table === t.id && f.column === c.name)) addField(t.id, c.name, undefined, via);
-    const f = report.fields.find(f => f.table === t.id && f.column === c.name);
-    if (!report.groups.some(g => g.uid === f.uid)) report.groups.push({ uid: f.uid, descending: false, pageBreak: false, header: [], footer: [] });
+    groupBy(report.fields.find(f => f.table === t.id && f.column === c.name).uid);
     return changed({ replan: true });
   }
   addField(t.id, c.name, at, via);
   if (tab !== "fields") { tab = "fields"; drawTabs(); drawPanel(); }
 });
+/** מוסיף קבוצה לפי השדה, או מזיז קבוצה קיימת למקום אחר בלי לאבד את הסיכומים שלה */
+function groupBy(id, at = report.groups.length) {
+  const from = report.groups.findIndex(g => g.uid === id), [g] = from < 0 ? [{ uid: id, descending: false, pageBreak: false, header: [], footer: [] }] : report.groups.splice(from, 1);
+  report.groups.splice(from >= 0 && from < at ? at - 1 : at, 0, g);
+}
+let draggedGroup = null;
+/** האזור שגוררים אליו שדות כדי לקבץ לפיהם. הסדר מימין לשמאל: הקבוצה החיצונית ראשונה. */
+function groupZone() {
+  const accepts = () => dragged || draggedGroup || incoming && !report.procedure && !report.combine && report.sql === null;
+  const zone = el("div", { className: "groupZone", role: "group", ariaLabel: "קבוצות" }, el("strong", { textContent: "קבוצות" }), ...report.groups.map((g, i) => {
+    const f = report.fields.find(x => x.uid === g.uid), chip = el("span", { className: "chip", draggable: true, title: "גרירה משנה את סדר הקבוצות" }, el("span", { className: "grip", textContent: "⠿", ariaHidden: "true" }), title(f), button("✕", () => { report.groups.splice(i, 1); regroup(); }, { className: "quiet", ariaLabel: `ביטול הקיבוץ לפי ${title(f)}` }));
+    chip.ondragstart = e => { draggedGroup = g.uid; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", title(f)); }; chip.ondragend = () => { draggedGroup = null; clearDrop(); };
+    return chip;
+  }), el("span", { className: "hint", textContent: report.groups.length ? "אפשר לגרור לכאן עוד שדות" : "גוררים לכאן שדה כדי לקבץ לפיו" }));
+  zone.ondragover = e => { if (!accepts()) return; e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = incoming ? "copy" : "move"; clearDrop(); (e.target.closest(".chip") || zone).classList.add("over"); };
+  zone.ondragleave = e => { if (!zone.contains(e.relatedTarget)) clearDrop(); };
+  zone.ondrop = e => {
+    if (!accepts()) return;
+    e.preventDefault(); e.stopPropagation(); const chip = e.target.closest(".chip"), at = chip ? [...zone.querySelectorAll(".chip")].indexOf(chip) : undefined, from = incoming; let id = draggedGroup || dragged?.uid;
+    incoming = dragged = draggedGroup = null; document.body.classList.remove("dragging"); clearDrop();
+    if (from) { const find = () => report.fields.find(f => f.table === from.table.id && f.column === from.column.name); if (!find()) addField(from.table.id, from.column.name, undefined, from.via); id = find().uid; }
+    groupBy(id, at); regroup(!!from);
+  };
+  return zone;
+}
+/** שינוי שנעשה מתוך התוצאה מוצג בה מיד, גם כשהסדר החדש דורש פנייה למסד */
+function regroup(replan = false) { changed({ replan }); if (tab === "result" && last && !last.parts) guard(relayout)(); }
+async function relayout() {
+  clearTimeout(refreshTimer); if (running) return void ($("stale").hidden = false);
+  const run = last, asked = activeFields();
+  try {
+    const r = await work("מסדר את הדוח,", (signal, headers) => json("/api/run", { report: toServer(), values: run.values, runId: run.runId, cachedOnly: procedures().length > 0, rows: run.rows }, { signal, headers }), expected(run.counted, run.rows || schema.previewRows));
+    if (last === run) { scriptKinds(r, asked); drawResult(r, run.values); }
+  } catch (e) { if (last === run) $("stale").hidden = false; throw e; }
+}
+const drawResultGroups = () => $("resultGroups").replaceChildren(...(tab === "result" && last && !last.parts && report.fields.length ? [groupZone()] : []));
+/** כותרת של עמודה בתוצאה: אפשר לגרור אותה לאזור הקבוצות, או למקום של עמודה אחרת. קבוצה שנגררת לטבלה מתבטלת. */
+function dragHeader(th, f) {
+  th.draggable = true; th.title = "אפשר לגרור לאזור הקבוצות, או לעמודה אחרת כדי לשנות את הסדר";
+  th.ondragstart = e => { dragged = f; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", title(f)); }; th.ondragend = () => { dragged = null; clearDrop(); };
+  th.ondragover = e => { if (!draggedGroup && (!dragged || dragged === f)) return; e.preventDefault(); clearDrop(); th.classList.add("over"); }; th.ondragleave = () => th.classList.remove("over");
+  th.ondrop = e => {
+    if (!draggedGroup && (!dragged || dragged === f)) return;
+    e.preventDefault(); const group = draggedGroup, moved = dragged; draggedGroup = dragged = null; clearDrop();
+    if (group) report.groups = report.groups.filter(g => g.uid !== group);
+    else { const to = report.fields.indexOf(f); report.fields.splice(report.fields.indexOf(moved), 1); report.fields.splice(to, 0, moved); }
+    regroup();
+  };
+  return th;
+}
 function addField(tableId, columnName, at = report.fields.length, via = null) {
   if (report.procedure) { if (!confirm("בחירת שדות מהטבלאות תחליף את הדוח שמבוסס על הפרוצדורה. להמשיך?")) return drawTree(); report = { ...empty(), id: null, name: report.name }; clearResult(); }
   report.fields.splice(Math.min(at, report.fields.length), 0, { uid: uid(), table: tableId, column: columnName, header: "", aggregate: "none", format: {}, functions: [], via });
@@ -266,9 +315,9 @@ function pickProcedure(p) {
 // ---- לשוניות ----
 const activeCount = list => { const n = list.filter(x => !x.disabled).length; return n === list.length ? n : `${n}/${list.length}`; };
 const activeBox = (x, about, replan) => { const b = el("input", { type: "checkbox", checked: !x.disabled, ariaLabel: about, title: x.disabled ? "לא פעיל. סימון יחזיר אותו לדוח" : "פעיל. הסרת הסימון תוציא אותו מהדוח בלי למחוק אותו" }); b.onchange = () => { x.disabled = !b.checked; changed({ replan }); }; return b; };
-/** במסך הראשי נמצאים השדות והתוצאות. כל שאר ההגדרות נפתחות במסך נפרד, וכפתור החזרה של הדפדפן או הטלפון חוזר מהן. */
-const HOME_TABS = ["combine", "fields", "procedure"], onHome = () => HOME_TABS.includes(tab);
-let homeTab = "fields", leaving = false;
+/** השדות, התוצאה והגרפים הם שלושה מסכים נפרדים, עם לשוניות למעבר ביניהם. ההגדרות האחרות נפתחות מהשדות, וכפתור החזרה של הדפדפן או הטלפון חוזר מכולם לשדות. */
+const HOME_TABS = ["combine", "fields", "procedure"], onHome = () => HOME_TABS.includes(tab), VIEWS = { result: "תוצאה", charts: "גרפים" };
+let homeTab = "fields", leaving = false, fromCharts = false;
 // בתוך לשונית ההיסטוריה של הדפדפן משותפת לכולן, ולכן סרגל הלשוניות מנהל אותה, וכאן נשמר רק המסך הפתוח
 const nav = !shell ? history : {
   state: null, pushState(s) { this.state = s; shell.changed(); }, replaceState(s) { this.state = s; },
@@ -282,31 +331,34 @@ function drawTabs() {
   else if (report.sql === null && !report.combine) screens.push(["links", "קישורים", plan?.steps.length, plan?.unlinked.length || planError], ["filters", "סינון", activeCount(report.filters)]);
   if (!report.procedure && !report.combine) screens.push(["query", "שאילתה", report.sql === null ? 0 : "ערוכה"]);
   screens.push(["parameters", "פרמטרים", report.parameters.length]);
-  if (!isSeparate()) screens.push(["groups", "קבוצות וסיכומים", report.groups.length + report.totals.length], ["gauges", "גרפים", report.gauges.length]);
+  if (!isSeparate()) screens.push(["groups", "קבוצות וסיכומים", report.groups.length + report.totals.length], ["gauges", "הגדרת גרפים", report.gauges.length]);
   if (me.allowScripts || Object.values(report.scripts).some(x => x)) screens.push(["scripts", "סקריפטים", Object.values(report.scripts).filter(x => x.trim()).length]);
   if (!outer) screens.push(["page", "כותרות"]);
-  if (![...tabs, ...screens].some(t => t[0] === tab)) tab = tabs.some(t => t[0] === homeTab) ? homeTab : tabs[0][0];
+  const view = VIEWS[tab]; if (!view && ![...tabs, ...screens].some(t => t[0] === tab)) tab = tabs.some(t => t[0] === homeTab) ? homeTab : tabs[0][0];
   shell?.changed(); const home = onHome(), at = nav.state?.screen; if (home) homeTab = tab;
   if (!home && at !== tab) at ? nav.replaceState({ screen: tab }, "") : nav.pushState({ screen: tab }, "");
   else if (home && at && !leaving) { leaving = true; nav.back(); }
   $("combineBar").hidden = !report.combine || !!outer; $("combineLeave").textContent = beforeCombine ? "ביטול השילוב וחזרה לדוח" : "יציאה מהשילוב";
-  $("tabs").hidden = $("screens").hidden = !home; $("screenHead").hidden = home; $("result").hidden = !home;
+  $("tabs").hidden = !home && !view; $("screens").hidden = !home; $("design").hidden = !!view; $("screenHead").hidden = home; $("result").hidden = !view;
+  document.body.classList.toggle("charts", tab === "charts"); $("resultTitle").textContent = view || ""; $("editCharts").hidden = isSeparate(); $("screenBack").textContent = fromCharts && tab === "gauges" ? "חזרה לגרפים" : "חזרה לדוח"; if (tab === "charts") drawCharts(); drawResultGroups();
   // רשימת הטבלאות נשארת רק במסכים שאפשר לגרור אליהם ממנה שדות
   document.body.classList.toggle("noSource", !home && !(tab === "filters" || tab === "query" || tab === "groups" && !report.procedure && !report.combine));
   $("screenTitle").textContent = screens.find(t => t[0] === tab)?.[1] || "";
-  $("tabs").replaceChildren(...tabs.map(([k, t]) => button(t, () => { tab = k; drawTabs(); drawPanel(); }, { role: "tab", ariaSelected: String(tab === k) })));
+  $("tabs").replaceChildren(...[...tabs, ...Object.entries(VIEWS)].map(([k, t]) => { const b = button(t, () => { tab = k; drawTabs(); drawPanel(); scrollTo(0, 0); $("tabs").querySelector("[aria-selected=true]")?.focus({ preventScroll: true }); }, { role: "tab", ariaSelected: String(tab === k) }); b.dataset.tab = k; return b; }));
   $("screens").replaceChildren(...screens.map(([k, t, n, alert]) => { const b = button(t, () => openScreen(k), { title: alert ? "יש טבלה שלא נמצא לה קישור" : "" }); b.dataset.screen = k; if (n) b.append(" ", el("span", { className: "badge", textContent: n })); if (alert) b.append(" ", el("span", { className: "badge alert", textContent: "!" })); return b; }));
 }
-function openScreen(k) { tab = k; drawTabs(); drawPanel(); scrollTo(0, 0); $("screenTitle").focus({ preventScroll: true }); }
-function goHome() { if (onHome()) return; const from = tab; tab = homeTab; drawTabs(); drawPanel(); scrollTo(0, 0); $("screens").querySelector(`[data-screen=${from}]`)?.focus({ preventScroll: true }); }
-$("screenBack").onclick = goHome;
+/** אחרי הרצה עוברים לתוצאה. מי שכבר נמצא בגרפים נשאר בהם. */
+function showResult() { if (!VIEWS[tab]) { tab = "result"; drawTabs(); drawPanel(); } scrollTo(0, 0); }
+function openScreen(k) { fromCharts = k === "gauges" && tab === "charts"; tab = k; drawTabs(); drawPanel(); scrollTo(0, 0); $("screenTitle").focus({ preventScroll: true }); }
+function goHome() { if (onHome()) return; const from = tab; tab = from === "gauges" && fromCharts ? "charts" : homeTab; fromCharts = false; drawTabs(); drawPanel(); scrollTo(0, 0); $("screens").querySelector(`[data-screen=${from}]`)?.focus({ preventScroll: true }); }
+$("screenBack").onclick = goHome; $("editCharts").onclick = () => openScreen("gauges");
 addEventListener("popstate", e => {
   leaving = false; const to = e.state?.screen;
   if (to ? to === tab : onHome()) return;
   if ($("dialog").open) $("dlgCancel").click();
   if (to) openScreen(to); else goHome();
 });
-const drawPanel = () => $("panel").replaceChildren(...{ fields: fieldsPanel, links: linksPanel, filters: filtersPanel, parameters: parametersPanel, groups: groupsPanel, gauges: gaugesPanel, query: queryPanel, procedure: procedurePanel, combine: combinePanel, page: pagePanel, scripts: scriptsPanel }[tab]().filter(Boolean));
+const drawPanel = () => $("panel").replaceChildren(...{ fields: fieldsPanel, links: linksPanel, filters: filtersPanel, parameters: parametersPanel, groups: groupsPanel, gauges: gaugesPanel, query: queryPanel, procedure: procedurePanel, combine: combinePanel, page: pagePanel, scripts: scriptsPanel, result: () => [], charts: () => [] }[tab]().filter(Boolean));
 const hint = textContent => el("p", { className: "hint", textContent });
 const move = (list, i, by) => { const j = i + by; if (j < 0 || j >= list.length) return; [list[i], list[j]] = [list[j], list[i]]; changed(); };
 const arrows = (list, i) => [button("↑", () => move(list, i, -1), { disabled: i === 0, ariaLabel: "הזזה למעלה" }), button("↓", () => move(list, i, 1), { disabled: i === list.length - 1, ariaLabel: "הזזה למטה" })];
@@ -318,7 +370,7 @@ function fieldsPanel() {
   if (!report.fields.length) return [hint(fixed ? "השדות יופיעו כאן אחרי ההרצה הראשונה." : "מסמנים שדות ברשימת הטבלאות, או גוררים אותם לכאן. הקישורים בין הטבלאות נוצרים לבד לפי המפתחות."), el("div", { className: "row" }, chooser, calculated, fixed || outer ? "" : button("התחלה מדוגמה…", guard(samplesDialog)))];
   const grouped = activeFields().some(f => f.aggregate !== "none" || f.isAggregate);
   return [hint("לחיצה על שדה פותחת את האפשרויות שלו. גרירה משנה את הסדר: השדה הראשון הוא העמודה הימנית. שדה בלי סימון נשאר ברשימה ולא משתתף בדוח."),
-    grouped ? el("p", { className: "notice good", textContent: "נבחרה פונקציית סיכום, ולכן שאר השדות עברו ל-GROUP BY: שורה אחת לכל צירוף של הערכים שלהם." }) : "", ...report.fields.map((f, i) => {
+    isSeparate() ? "" : groupZone(), grouped ? el("p", { className: "notice good", textContent: "נבחרה פונקציית סיכום, ולכן שאר השדות עברו ל-GROUP BY: שורה אחת לכל צירוף של הערכים שלהם." }) : "", ...report.fields.map((f, i) => {
     const s = report.sorts.findIndex(x => x.uid === f.uid), sort = report.sorts[s];
     const open = expanded === f.uid, badges = [f.disabled && "לא פעיל", f.functions.length && f.functions.map(g => fn(g.name)?.label.replace(/ \(.*/, "")).join(", "), f.aggregate !== "none" && name(AGGREGATES, f.aggregate), f.formula && "מחושב", f.calc && "מטבלה אחרת", f.script && "JavaScript", grouped && !f.disabled && f.aggregate === "none" && !f.isAggregate && !f.script && "GROUP BY",
       sort && `מיון ${sort.descending ? "↓" : "↑"}${report.sorts.length > 1 ? " " + (s + 1) : ""}`, f.format.hidden && "מוסתר", report.groups.some(g => g.uid === f.uid) && "קבוצה"].filter(Boolean);
@@ -332,7 +384,7 @@ function fieldsPanel() {
           if (!v) report.sorts.splice(s, 1); else if (sort) sort.descending = v === "desc"; else report.sorts.push({ uid: f.uid, descending: v === "desc" });
           changed(); }, `מיון לפי ${title(f)}`),
         sort && report.sorts.length > 1 ? select(report.sorts.map((_, n) => [String(n), `עדיפות ${n + 1}`]), String(s), v => { report.sorts.splice(Number(v), 0, report.sorts.splice(s, 1)[0]); changed(); }, `עדיפות המיון של ${title(f)}`) : "",
-        button("מאפיינים", () => fieldDialog(f)), f.formula ? button("עריכת הנוסחה", () => formulaDialog(f)) : "", f.calc ? button("עריכת הסיכום", () => calcDialog(f)) : "", f.script && me.allowScripts ? button("עריכת הסקריפט", () => scriptFieldDialog(f)) : "", fromDatabase(f) ? button("שכפול", () => { report.fields.splice(i + 1, 0, { ...structuredClone(f), uid: uid() }); changed(); }, { title: "הצגת אותו שדה פעם נוספת, למשל עם פונקציה אחרת" }) : "",
+        button("מאפיינים", () => fieldDialog(f)), isSeparate() ? "" : report.groups.some(g => g.uid === f.uid) ? button("ביטול הקיבוץ", () => { report.groups = report.groups.filter(g => g.uid !== f.uid); changed(); }) : button("קיבוץ לפי השדה", () => { groupBy(f.uid); changed(); }), f.formula ? button("עריכת הנוסחה", () => formulaDialog(f)) : "", f.calc ? button("עריכת הסיכום", () => calcDialog(f)) : "", f.script && me.allowScripts ? button("עריכת הסקריפט", () => scriptFieldDialog(f)) : "", fromDatabase(f) ? button("שכפול", () => { report.fields.splice(i + 1, 0, { ...structuredClone(f), uid: uid() }); changed(); }, { title: "הצגת אותו שדה פעם נוספת, למשל עם פונקציה אחרת" }) : "",
         ...arrows(report.fields, i)) : null);
     row.ondragstart = e => { dragged = f; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", f.uid); row.classList.add("drag"); };
     row.ondragend = () => { dragged = null; row.classList.remove("drag"); };
@@ -987,7 +1039,11 @@ function bandItems(heading, list, first) {
 }
 function groupsPanel() {
   if (!report.fields.length) return [hint("קודם בוחרים שדות לדוח.")];
-  const out = [hint("כל קבוצה מתחילה בשורת ראש ומסתיימת בשורות הסיכום שלה. הקבוצה הראשונה היא החיצונית. שדה שמופיע בראש קבוצה לא חוזר בשורות הפירוט.")];
+  const loose = report.fields.filter(f => !report.groups.some(g => g.uid === f.uid)).map(f => {
+    const chip = el("span", { className: "chip", draggable: true }, el("span", { className: "grip", textContent: "⠿", ariaHidden: "true" }), title(f));
+    chip.ondragstart = e => { dragged = f; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", f.uid); }; chip.ondragend = () => { dragged = null; clearDrop(); }; return chip;
+  });
+  const out = [groupZone(), loose.length ? el("div", { className: "groupZone loose" }, el("strong", { textContent: "שדות בדוח" }), ...loose) : "", hint("כל קבוצה מתחילה בשורת ראש ומסתיימת בשורות הסיכום שלה. הקבוצה הראשונה היא החיצונית. שדה שמופיע בראש קבוצה לא חוזר בשורות הפירוט.")];
   report.groups.forEach((g, i) => {
     const used = report.groups.filter(x => x !== g).map(x => x.uid);
     const page = el("input", { type: "checkbox", checked: g.pageBreak }); page.onchange = () => { g.pageBreak = page.checked; changed(); };
@@ -1012,7 +1068,7 @@ const MAX_GAUGES = 12, CHARTS = [["column", "עמודות"], ["bar", "שורות
 function gaugesPanel() {
   const able = report.fields.filter(f => numeric(shown(f)) || f.script || f.kind === "other"), number = (value, set, label, options = {}) => { const i = el("input", { type: "number", step: "any", value, ariaLabel: label, ...options }); i.onchange = () => { set(i.value); changed(); }; return i; };
   if (!report.fields.length) return [hint("קודם בוחרים שדות לדוח.")];
-  const out = [hint("הגרפים מופיעים מעל הטבלה, וגם בהדפסה. הם מחושבים מהשדות שבדוח.")];
+  const out = [hint("הגרפים מופיעים במסך הגרפים, בהדפסה וב-Excel. הם מחושבים מהשדות שבדוח.")];
   report.gauges.forEach((g, i) => {
     const gauge = g.kind === "gauge", heading = el("input", { value: g.title, maxLength: 100, placeholder: "אוטומטית, לפי השדות" }); heading.onchange = () => { g.title = heading.value.trim(); changed(); };
     const check = (key, text) => { const b = el("input", { type: "checkbox", checked: g[key] }); b.onchange = () => { g[key] = b.checked; changed(); }; return el("label", { className: "check" }, b, ` ${text}`); };
@@ -1288,20 +1344,22 @@ async function execute(output = null) {
     if (counted?.confirm && !await ask("הדוח גדול", `הדוח יחזיר ${counted.exact ? "" : "יותר מ-"}${(counted.exact ? counted.rows : counted.limit).toLocaleString("en")} רשומות. להריץ אותו? אפשר גם לבטל ולהוסיף סינון.`, "הרצה")) return;
   }
   if (isSeparate()) return executeSeparate(used, counted, owner, output);
-  const r = await work("הדוח רץ,", (signal, headers) => json("/api/run", { report: sent, values: used }, { signal, headers }), expected(counted, schema.previewRows));
+  const r = await work("הדוח רץ,", (signal, headers) => json("/api/run", { report: sent, values: used, rows: wantedRows() }, { signal, headers }), expected(counted, wantedRows() || schema.previewRows));
   if (owner !== report) return; // בינתיים נפתח דוח אחר
-  goHome(); scriptKinds(r, asked);
+  scriptKinds(r, asked);
   if (report.procedure || report.sql !== null || report.combine) {
     // שדה שהוסר מהשאילתה מוסר גם מהדוח
     if (!report.procedure) for (const f of report.fields.filter(f => !f.script && !r.sourceColumns.some(c => c.header === f.column))) dropField(f);
     for (const [i, c] of r.sourceColumns.entries()) { const f = report.fields.find(x => !x.script && x.column === c.header); if (f) f.kind = c.kind; else report.fields.splice(report.combine ? i : report.fields.length, 0, { uid: uid(), table: "", column: c.header, header: "", kind: c.kind, aggregate: "none", format: report.combine ? c.format : {}, functions: [] }); }
     drawTabs(); drawPanel();
   }
-  drawResult(r, used, counted); $("result").scrollIntoView({ behavior: "smooth", block: "start" });
+  drawResult(r, used, counted, wantedRows()); showResult();
   if (JSON.stringify(sent) !== JSON.stringify(toServer())) return refreshLayout(); // הדוח נערך בזמן ההרצה
   if (output && output.format !== "screen") await exportFile(output);
 }
-function reportTable(r) {
+/** lazy: בדוח ארוך נבנות רק השורות שקרובות למה שרואים. בהדפסה נבנות כולן. */
+function reportTable(r, lazy = false) {
+  const active = activeFields();
   const cell = (tag, text, c) => {
     const kind = c && (numeric(c.kind) ? "num" : c.kind === "date" ? "date" : "");
     const e = el(tag, { className: kind || "" }, kind ? el("span", { textContent: text }) : text);
@@ -1312,42 +1370,63 @@ function reportTable(r) {
   // רקע בלי צבע טקסט מקבל טקסט כהה או לבן, לפי מה שקריא עליו. בלי זה, רקע בהיר במראה כהה היה מסתיר את הטקסט.
   const readableOn = hex => { const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)); return r * .299 + g * .587 + b * .114 > 140 ? "#1c2b33" : "#fff"; };
   const paint = (td, s) => { if (!s) return; if (s.color && !s.background) { td.classList.add("toned"); td.style.setProperty("--tone", s.color); } Object.assign(td.style, { color: s.background ? s.color || readableOn(s.background) : "", background: s.background || "", fontWeight: s.bold ? "700" : "", fontStyle: s.italic ? "italic" : "" }); };
-  const body = el("tbody");
-  for (const row of r.rows) {
+  const rowOf = row => {
     const tr = el("tr", { className: row.kind + (row.pageBreakAfter ? " break" : "") }), pad = row.kind === "groupHeader" || row.kind === "groupFooter" ? 9 + row.level * 18 : 0;
     if (row.text !== null && row.cells.every(c => c === "")) { const td = el("td", { colSpan: r.columns.length, textContent: row.text }); if (pad) td.style.paddingInlineStart = pad + "px"; tr.append(td); }
     else row.cells.forEach((c, i) => { const td = i === 0 && row.text !== null ? el("td", { textContent: row.text }) : cell("td", c, r.columns[i]); paint(td, row.styles?.[i]); if (i === 0 && pad) td.style.paddingInlineStart = pad + "px"; tr.append(td); });
-    body.append(tr);
-  }
-  return el("table", { className: "report" }, el("thead", {}, el("tr", {}, ...r.columns.map(c => cell("th", c.header, { ...c, kind: "" })))), body);
+    return tr;
+  }, head = el("thead", {}, el("tr", {}, ...r.columns.map(c => { const th = cell("th", c.header, { ...c, kind: "" }), f = lazy && !isSeparate() && active[c.field]; return f ? dragHeader(th, f) : th; }))), SIZE = 200;
+  if (!lazy || r.rows.length <= SIZE * 3) return el("table", { className: "report" }, head, el("tbody", {}, ...r.rows.map(rowOf)));
+  // שורה מוסתרת עם הטקסט הארוך בכל עמודה קובעת את הרוחב, כדי שהעמודות לא יזוזו בזמן הגלילה
+  const longest = r.columns.map(() => ""); for (const row of r.rows) if (row.text === null) row.cells.forEach((c, i) => { if (c && c.length > longest[i].length) longest[i] = c; });
+  const sizer = el("tr", { className: "sizer", ariaHidden: "true" }, ...longest.map((t, i) => cell("td", t, r.columns[i])));
+  let height = 31; const parts = []; for (let i = 0; i < r.rows.length; i += SIZE) { const b = el("tbody"); b.from = i; b.count = Math.min(SIZE, r.rows.length - i); parts.push(b); }
+  const empty = (b, h) => { b.filled = false; b.replaceChildren(el("tr", {}, el("td", { className: "gap", colSpan: r.columns.length, style: `height:${h}px` }))); };
+  const fill = b => { b.filled = true; b.replaceChildren(...r.rows.slice(b.from, b.from + b.count).map(rowOf)); };
+  const watch = new IntersectionObserver(list => { for (const { target: b, isIntersecting } of list) { if (isIntersecting && !b.filled) fill(b); else if (!isIntersecting && b.filled && b.offsetHeight) empty(b, b.offsetHeight); } }, { root: $("output"), rootMargin: "1200px 0px" });
+  for (const [i, b] of parts.entries()) { if (i) empty(b, b.count * height); else fill(b); watch.observe(b); }
+  return el("table", { className: "report", ariaRowCount: r.rows.length + 1 }, head, el("tbody", {}, sizer), ...parts);
 }
 /** ההערות שמעל תוצאה אחת */
 function notesOf(r) {
   const notes = [...r.warnings], outs = Object.entries(r.outputs), details = r.rows.filter(x => x.kind === "detail").length;
   if (r.shortened) notes.push("מוצגת רק תחילת הדוח. הסיכומים שמוצגים והייצוא כוללים את כל השורות שהתקבלו.");
-  else if (r.truncated) notes.push(`מוצגות ${details.toLocaleString("en")} השורות הראשונות, והסיכומים כוללים רק אותן. בייצוא ייכללו עד ${schema.exportRows.toLocaleString("en")} שורות.`);
+  else if (r.truncated) notes.push(`מוצגות ${details.toLocaleString("en")} השורות הראשונות, והסיכומים כוללים רק אותן. ${details < schema.screenRows ? "כדי לראות הכול מסמנים \"כל השורות\". " : ""}בייצוא ייכללו כל השורות, עד ${schema.exportRows.toLocaleString("en")}.`);
   if (outs.length) notes.push("ערכים שהפרוצדורה החזירה: " + outs.map(([k, v]) => `\u2066${k} = ${v ?? "NULL"}\u2069`).join(", "));
   return notes.map(textContent => el("p", { className: "notice", textContent }));
 }
-const resultBody = r => !r.columns.length ? hint("הפרוצדורה הסתיימה ולא החזירה טבלה.") : r.rows.some(x => x.kind === "detail") ? reportTable(r) : hint("לא נמצאו שורות שמתאימות לדוח.");
+const resultBody = r => !r.columns.length ? hint("הפרוצדורה הסתיימה ולא החזירה טבלה.") : r.rows.some(x => x.kind === "detail") ? reportTable(r, true) : hint("לא נמצאו שורות שמתאימות לדוח.");
 /** כפתור שמביא עוד שורות למסך, כשלא הכול מוצג */
-const moreButton = (r, rows, action) => (r.truncated || r.shortened) && (rows || schema.previewRows) < schema.printRows ? button(`הצגת עד ${schema.printRows.toLocaleString("en")} שורות`, guard(action)) : "";
+const hasMore = (r, rows) => (r.truncated || r.shortened) && (rows || schema.previewRows) < schema.screenRows, moreButton = (x, counted) => x.more ? button(counted?.exact && counted.rows <= schema.screenRows && !report.scripts.rows.trim() ? `הצגת כל ${counted.rows.toLocaleString("en")} השורות` : "הצגת כל השורות", guard(x.more), { className: "main" }) : "";
+/** הבחירה "כל השורות" נשארת גם להרצות הבאות של הדוח, עד שפותחים דוח אחר */
+const wantedRows = () => $("allRows").checked ? schema.screenRows : null;
+// הסרת הסימון חלה מההרצה הבאה. אין טעם להסתיר שורות שכבר הגיעו.
+$("allRows").onchange = guard(async () => { if (last && !running && $("allRows").checked) for (const x of last.parts || [last]) await x.more?.(); });
 /** הכותרות של הדוח, על המסך ובהדפסה */
 function headingOf(at, by) {
   const p = report.page, about = [p.date && at && `בתאריך ${at}`, p.user && by && `על ידי \u2068${by}\u2069`].filter(Boolean);
   return { title: p.title.trim() || report.name, subtitle: p.subtitle.trim(), produced: about.length ? "הופק " + about.join(" ") : "", footer: p.footer.trim(), pageNumbers: p.pageNumbers };
 }
 const headingBlock = (h, fallback = "") => el("div", { className: "heading" }, h.title || fallback ? el("h1", { textContent: h.title || fallback }) : null, h.subtitle ? el("p", { className: "subtitle", textContent: h.subtitle }) : null, h.produced ? el("p", { className: "produced", textContent: h.produced }) : null);
+let chartRuns = [];
+/** הגרפים של ההרצה האחרונה, במסך משלהם */
+function drawCharts() {
+  const runs = chartRuns.filter(x => x.r?.gauges?.length), none = !isSeparate() && !report.gauges.length;
+  $("charts").replaceChildren(...(runs.length && !none ? runs.flatMap(x => [x.name ? el("h2", { textContent: x.name }) : "", ...gaugesBlock(x.r)])
+    : none ? [hint("עדיין אין גרפים בדוח. אפשר להוסיף גרף מכל שדה שנמצא בו."), el("div", {}, button("הוספת גרף", () => openScreen("gauges"), { className: "main" }))]
+      : [hint(!last ? "אחרי ההרצה הגרפים יופיעו כאן." : isSeparate() ? "אין גרפים בשאילתות שהורצו. את הגרפים מגדירים בכל דוח בנפרד, לפני השילוב." : "אחרי הרצה מחדש הגרפים יופיעו כאן.")]));
+}
 function drawHeading() { if (last?.at) $("output").querySelector(".heading")?.replaceWith(headingBlock(headingOf(last.at, last.by))); }
 function drawResult(r, used, counted = last?.counted, rows = last?.rows) {
   last = { runId: r.runId, values: used, counted, rows, at: r.at, by: r.by };
   // הערכים שמוצגים הם אלה שהדוח רץ איתם. בהרצה חוזרת נשלחים הערכים שהוזנו, והסקריפט רץ עליהם שוב.
   drawUsed({ ...used, ...Object.fromEntries(Object.entries(r.values || {}).map(([k, v]) => [k, v ?? ""])) }, counted); $("views").hidden = true;
-  $("messages").replaceChildren(...notesOf(r), moreButton(r, rows, async () => {
-    const run = last, more = await work("מביא עוד שורות,", (signal, headers) => json("/api/run", { report: toServer(), values: run.values, runId: run.runId, cachedOnly: procedures().length > 0, rows: schema.printRows }, { signal, headers }), expected(counted, schema.printRows));
-    if (last === run) drawResult(more, run.values, counted, schema.printRows);
-  }));
-  $("output").replaceChildren(headingBlock(headingOf(r.at, r.by)), ...gaugesBlock(r), resultBody(r));
+  const run = last; run.more = !hasMore(r, rows) ? null : async () => {
+    const more = await work("מביא עוד שורות,", (signal, headers) => json("/api/run", { report: toServer(), values: run.values, runId: run.runId, cachedOnly: procedures().length > 0, rows: schema.screenRows }, { signal, headers }), expected(counted, schema.screenRows));
+    if (last === run) { $("allRows").checked = true; drawResult(more, run.values, counted, schema.screenRows); }
+  };
+  $("messages").replaceChildren(...notesOf(r), moreButton(run, counted));
+  $("output").replaceChildren(headingBlock(headingOf(r.at, r.by)), resultBody(r)); chartRuns = [{ name: "", r }]; drawCharts(); drawResultGroups();
   $("sql").textContent = r.sql || ""; $("sqlBox").hidden = !r.sql; applyView();
 }
 /** שורת הסיכום שמעל התוצאה: כמה רשומות, ועם אילו ערכים הדוח רץ */
@@ -1359,7 +1438,7 @@ function drawUsed(used, counted) {
   last.summary = report.parameters.filter(p => p.name in used).map(p => `${title2(p)}: \u2068${show(p, used[p.name])}\u2069`).join("  |  ");
   $("used").hidden = !last.summary && !total; $("usedText").textContent = [total, last.summary].filter(Boolean).join("  |  "); $("changeValues").hidden = !askedParameters().length;
 }
-function clearResult() { last = null; running?.abort(); $("export").disabled = $("printReport").disabled = $("letters").disabled = true; $("used").hidden = $("stale").hidden = $("sqlBox").hidden = $("views").hidden = true; $("messages").replaceChildren(); $("output").replaceChildren(hint("אחרי ההרצה הדוח יופיע כאן.")); applyView(); }
+function clearResult() { last = null; $("allRows").checked = false; running?.abort(); $("export").disabled = $("printReport").disabled = $("letters").disabled = true; $("used").hidden = $("stale").hidden = $("sqlBox").hidden = $("views").hidden = true; $("messages").replaceChildren(); $("output").replaceChildren(hint("אחרי ההרצה הדוח יופיע כאן.")); chartRuns = []; drawCharts(); drawResultGroups(); applyView(); }
 
 // ---- התוצאה כ-JSON או כ-XML ----
 let rawSeq = 0;
@@ -1370,7 +1449,7 @@ async function applyView() {
   const as = $("viewAs").value, seq = ++rawSeq, run = last; $("output").hidden = as !== "table" && !!last; $("rawOutput").hidden = as === "table" || !last;
   if (as === "table" || !last || last.parts?.some(p => !p.result && !p.error)) return;
   $("rawOutput").textContent = "טוען…";
-  try { const text = await (await call("/api/export", { report: toServer(), format: as, values: run.values, runId: run.runId, runIds: run.parts?.map(p => p.result?.runId || null), rows: run.rows, previewOnly: true })).text(); if (seq === rawSeq && last === run) $("rawOutput").replaceChildren(...isolated(text, as)); }
+  try { const text = await (await call("/api/export", { report: toServer(), format: as, values: run.values, runId: run.runId, runIds: run.parts?.map(p => p.result?.runId || null), rows: Math.min(run.rows || schema.previewRows, schema.printRows), previewOnly: true })).text(); if (seq === rawSeq && last === run) $("rawOutput").replaceChildren(...isolated(text, as)); }
   catch (e) { if (seq === rawSeq) $("rawOutput").textContent = e.message; }
 }
 $("viewAs").onchange = applyView;
@@ -1479,13 +1558,12 @@ function drawPart() { $("partBar").hidden = !outer; $("combine").disabled = !!ou
 
 /** כל השאילתות במקביל. כל תוצאה מוצגת ברגע שהיא מגיעה, ושגיאה באחת לא עוצרת את האחרות. */
 async function executeSeparate(used, counted, owner, output) {
-  goHome();
   const parts = report.combine.parts.map(p => ({ name: p.name, body: partReport(p), result: null, error: "" }));
-  const run = last = { values: used, counted, parts, view: -1, sent: JSON.stringify(report.combine) }; drawSeparate(); $("result").scrollIntoView({ behavior: "smooth", block: "start" });
+  const run = last = { values: used, counted, parts, view: -1, sent: JSON.stringify(report.combine) }; drawSeparate(); showResult();
   await work("השאילתות רצות,", async (signal, _, progress) => {
     let done = 0; progress({ stage: "parts", done, total: parts.length });
     await Promise.all(parts.map(async p => {
-      try { p.result = await json("/api/run", { report: p.body, values: used }, { signal }); } catch (e) { p.error = e.name === "AbortError" ? "ההרצה בוטלה." : e.message; }
+      try { p.rows = wantedRows(); p.result = await json("/api/run", { report: p.body, values: used, rows: p.rows }, { signal }); } catch (e) { p.error = e.name === "AbortError" ? "ההרצה בוטלה." : e.message; }
       if (owner !== report || last !== run) return;
       progress({ stage: "parts", done: ++done, total: parts.length }); drawSeparate();
     }));
@@ -1499,11 +1577,13 @@ function drawSeparate() {
   drawUsed(used, counted); $("export").disabled = $("printReport").disabled = stop;
   const state = p => p.error ? " !" : p.result ? ` (${p.result.rows.filter(x => x.kind === "detail").length.toLocaleString("en")}${p.result.truncated || p.result.shortened ? "+" : ""})` : " …";
   $("views").hidden = false; $("views").replaceChildren(...[["הכול", -1], ...parts.map((p, i) => [p.name + state(p), i])].map(([t, i]) => button(t, () => { last.view = i; drawSeparate(); }, { role: "tab", ariaSelected: String(last.view === i), className: parts[i]?.error ? "failed" : "" })));
+  for (const p of parts) p.more = !p.result || !hasMore(p.result, p.rows) ? null : async () => {
+    const run = last, r = await work("מביא עוד שורות,", (signal, headers) => json("/api/run", { report: p.body, values: run.values, runId: p.result.runId, cachedOnly: !!p.body.procedure, rows: schema.screenRows }, { signal, headers }));
+    if (last === run) { p.result = r; p.rows = schema.screenRows; drawSeparate(); }
+  };
   $("messages").replaceChildren(); const shownParts = last.view < 0 ? parts : [parts[last.view]];
-  $("output").replaceChildren(headingBlock(headingOf(last.at, last.by)), ...shownParts.flatMap(p => [el("h2", { textContent: p.name }), ...(p.error ? [el("p", { className: "notice error", textContent: p.error })] : !p.result ? [hint("עדיין רצה…")] : [...notesOf(p.result), moreButton(p.result, p.rows, async () => {
-    const run = last, r = await work("מביא עוד שורות,", (signal, headers) => json("/api/run", { report: p.body, values: run.values, runId: p.result.runId, cachedOnly: !!p.body.procedure, rows: schema.printRows }, { signal, headers }));
-    if (last === run) { p.result = r; p.rows = schema.printRows; drawSeparate(); }
-  }), resultBody(p.result)])]));
+  $("output").replaceChildren(headingBlock(headingOf(last.at, last.by)), ...shownParts.flatMap(p => [el("h2", { textContent: p.name }), ...(p.error ? [el("p", { className: "notice error", textContent: p.error })] : !p.result ? [hint("עדיין רצה…")] : [...notesOf(p.result), moreButton(p), resultBody(p.result)])]));
+  chartRuns = shownParts.map(p => ({ name: p.name, r: p.result })); drawCharts();
   const sql = shownParts.filter(p => p.result?.sql).map(p => `-- ${p.name}\n${p.result.sql}`).join("\n\n"); $("sql").textContent = sql; $("sqlBox").hidden = !sql; applyView();
 }
 
