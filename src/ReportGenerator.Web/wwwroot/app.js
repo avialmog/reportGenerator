@@ -281,6 +281,7 @@ function drawTabs() {
   const home = onHome(), at = history.state?.screen; if (home) homeTab = tab;
   if (!home && at !== tab) at ? history.replaceState({ screen: tab }, "") : history.pushState({ screen: tab }, "");
   else if (home && at && !leaving) { leaving = true; history.back(); }
+  $("combineBar").hidden = !report.combine || !!outer; $("combineLeave").textContent = beforeCombine ? "ביטול השילוב וחזרה לדוח" : "יציאה מהשילוב";
   $("tabs").hidden = $("screens").hidden = !home; $("screenHead").hidden = home; $("result").hidden = !home;
   // רשימת הטבלאות נשארת רק במסכים שאפשר לגרור אליהם ממנה שדות
   document.body.classList.toggle("noSource", !home && !(tab === "filters" || tab === "query" || tab === "groups" && !report.procedure && !report.combine));
@@ -1308,6 +1309,7 @@ function progressOf(s, total) {
 const databaseName = d => d === "Default" ? "ברירת מחדל" : d;
 const MODES = [["separate", "כל שאילתה לחוד"], ["unionAll", "UNION ALL: כל השורות מכולן"], ["union", "UNION: כל השורות, בלי כפילויות"], ["intersect", "INTERSECT: רק שורות שנמצאות בכולן"], ["except", "EXCEPT: שורות מהראשונה שלא נמצאות באחרות"]];
 const MODE_HELP = { separate: "כל השאילתות רצות במקביל, ולכל אחת טבלה משלה. הקבוצות והסיכומים נקבעים בתוך כל שאילתה.", unionAll: "השורות של כל השאילתות בטבלה אחת, זו אחרי זו.", union: "כמו UNION ALL, אבל שורה שחוזרת מופיעה פעם אחת.", intersect: "רק שורות שמופיעות, עם אותם ערכים בדיוק, בכל השאילתות.", except: "שורות מהשאילתה הראשונה שלא מופיעות באף אחת מהאחרות. הסדר ברשימה משנה את התוצאה." };
+let beforeCombine = null; // הדוח שהיה פתוח לפני שהתחילו שילוב, כדי שאפשר יהיה לחזור אליו
 let outer = null; // השילוב שממנו נכנסו לעריכה של אחת השאילתות
 const isSeparate = () => report?.combine?.mode === "separate";
 const procedures = () => (report.combine ? report.combine.parts.map(p => p.report.procedure) : [report.procedure]).filter(Boolean).map(p => p.id);
@@ -1340,9 +1342,18 @@ async function combineDialog() {
     if (has && !mine.checked && unsaved() && !confirm("בדוח הפתוח יש שינויים שלא נשמרו, והם יאבדו. להמשיך?")) throw new Error("אפשר לסמן שהדוח הפתוח ייכלל, או לשמור אותו קודם.");
     const next = { ...empty(), combine: { mode, source: false, parts: [] } }; report = next;
     try { if (body) addPart(current.name, body); await saved.add(); } catch (e) { report = current; throw e; }
+    beforeCombine = { report: current, name: $("name").value, built, savedState, database, made: JSON.stringify(toServer()) };
     built = null; $("name").value = ""; clearResult(); tab = "combine"; changed({ replan: true }); setTitle();
   });
 }
+/** יציאה מהשילוב: חזרה לדוח שהיה פתוח לפניו, או דוח ריק כשהשילוב נפתח מדוח שמור */
+function leaveCombine() {
+  const back = beforeCombine, touched = back ? JSON.stringify(toServer()) !== back.made || $("name").value.trim() !== "" : true;
+  if (touched && unsaved() && !confirm("בשילוב יש שינויים שלא נשמרו, והם יאבדו. לצאת?")) return;
+  if (!back) return load(empty());
+  load(back.report); $("name").value = back.name; built = back.built; savedState = back.savedState; if (report.database !== database) useDatabase(report.database); drawPanel();
+}
+$("combineLeave").onclick = leaveCombine;
 function combinePanel() {
   const c = report.combine, source = el("input", { type: "checkbox", checked: c.source }); source.onchange = () => { c.source = source.checked; changed(); };
   const about = d => d.procedure ? "פרוצדורה" : d.sql !== null && d.sql !== undefined ? "שאילתת SQL" : d.fields.length === 1 ? "שדה אחד" : `${d.fields.length} שדות`;
@@ -1796,7 +1807,7 @@ $("save").onclick = guard(async () => {
   report.id = saved.id; markSaved(); setTitle(); $("save").textContent = "נשמר"; setTimeout(() => $("save").textContent = "שמירה", 1800);
 });
 const setTitle = () => document.title = (report.name ? report.name + " - " : "") + "מחולל דוחות";
-const load = r => { built = null; outer = null; drawPart(); const other = r.database !== database; report = r; values = {}; $("name").value = r.name; clearResult(); tab = r.combine ? "combine" : "fields"; source = r.procedure ? "procedures" : "tables"; if (other) useDatabase(r.database); else changed({ replan: true }); setTitle(); markSaved(); };
+const load = r => { built = null; outer = null; beforeCombine = null; drawPart(); const other = r.database !== database; report = r; values = {}; $("name").value = r.name; clearResult(); tab = r.combine ? "combine" : "fields"; source = r.procedure ? "procedures" : "tables"; if (other) useDatabase(r.database); else changed({ replan: true }); setTitle(); markSaved(); };
 $("new").onclick = () => { if (!unsaved() || confirm("לפתוח דוח חדש? שינויים שלא נשמרו יאבדו.")) load(empty()); };
 $("open").onclick = guard(async () => {
   const list = await json("/api/reports"), body = el("div"), notes = el("div");
