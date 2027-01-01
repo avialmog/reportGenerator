@@ -90,20 +90,22 @@ public static class LayoutBuilder
             return $"{label}: {Display(value, item.Field)}";
         }
 
-        object? Summarize(BandItem item, int from, int to)
+        object? Summarize(BandItem item, int from, int to) => LayoutBuilder.Summarize(rows, item.Field, item.Function, from, to);
+    }
+
+    internal static object? Summarize(IReadOnlyList<object?[]> rows, int field, Summary function, int from, int to)
+    {
+        var values = new List<object>();
+        for (var i = from; i < to; i++) if (rows[i][field] is { } v) values.Add(v);
+        return function switch
         {
-            var values = new List<object>();
-            for (var i = from; i < to; i++) if (rows[i][item.Field] is { } v) values.Add(v);
-            return item.Function switch
-            {
-                Summary.Count => (long)values.Count,
-                Summary.Sum => Sum(values),
-                Summary.Average => values.Count == 0 ? null : Sum(values) switch { double d => d / values.Count, decimal m => m / values.Count, _ => null },
-                Summary.Min => values.Count == 0 ? null : values.Aggregate((a, b) => Compare(b, a) < 0 ? b : a),
-                Summary.Max => values.Count == 0 ? null : values.Aggregate((a, b) => Compare(b, a) > 0 ? b : a),
-                _ => null,
-            };
-        }
+            Summary.Count => (long)values.Count,
+            Summary.Sum => Sum(values),
+            Summary.Average => values.Count == 0 ? null : Sum(values) switch { double d => d / values.Count, decimal m => m / values.Count, _ => null },
+            Summary.Min => values.Count == 0 ? null : values.Aggregate((a, b) => Compare(b, a) < 0 ? b : a),
+            Summary.Max => values.Count == 0 ? null : values.Aggregate((a, b) => Compare(b, a) > 0 ? b : a),
+            _ => null,
+        };
     }
 
     public static string Name(Summary s) => s switch { Summary.Sum => "סה״כ", Summary.Average => "ממוצע", Summary.Count => "מספר", Summary.Min => "מינימום", Summary.Max => "מקסימום", _ => "" };

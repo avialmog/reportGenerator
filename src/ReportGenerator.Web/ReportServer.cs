@@ -390,7 +390,7 @@ public static class ReportServer
                 // בפרוצדורה כל התוצאה נשמרת, והתצוגה מקבלת רק את תחילתה
                 Shortened = rows.Count > limit * 2 ? rows.Count : 0,
                 SourceColumns = run.SourceColumns.Select(c => new { c.Header, c.Kind, c.Format }),
-                run.Values, Kinds = run.Raw.Columns.Select(c => c.Kind), // הסוג של שדה JavaScript ידוע רק אחרי ההרצה
+                run.Gauges, run.Values, Kinds = run.Raw.Columns.Select(c => c.Kind), // הסוג של שדה JavaScript ידוע רק אחרי ההרצה
                 Columns = run.Layout.Columns.Select(c => new { c.Header, c.Kind, c.Format.Align, c.Format.Width }),
                 Rows = rows.Take(limit * 2).Select(r => new { r.Kind, r.Level, r.Text, r.PageBreakAfter, r.Styles, Cells = r.Cells.Select((c, i) => ValueFormatter.Format(c, run.Layout.Columns[i])) }),
             };

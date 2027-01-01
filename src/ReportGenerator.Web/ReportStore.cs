@@ -144,7 +144,7 @@ public sealed class ReportStore
         && All(d.Links, l => l.Left is not null && l.Right is not null && All(l.Columns, p => p.Left is not null && p.Right is not null))
         && All(d.Filters, f => f.Table is not null && f.Column is not null) && All(d.FilterGroups, _ => true)
         && All(d.Parameters, p => p.Name is not null && All(p.Choice?.Options, o => o.Value is not null)) && All(d.Procedure?.Arguments, a => a.Name is not null)
-        && All(d.Sorts, _ => true) && All(d.Totals, _ => true)
+        && All(d.Sorts, _ => true) && All(d.Totals, _ => true) && All(d.Gauges, _ => true)
         && All(d.Groups, g => All(g.Header, _ => true) && All(g.Footer, _ => true));
 
     internal static bool IsComplete(CalcTable c) => c.Table is not null && All(c.Values, v => v.Column is not null) && All(c.Keys, k => k.Column is not null && k.Table is not null && k.Field is not null) && All(c.Conditions, f => f.Column is not null)

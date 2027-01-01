@@ -150,3 +150,6 @@ body.noSource .source{display:none}body.noSource .layout{grid-template-columns:m
 @media (max-width:800px){.bar .group{flex-wrap:wrap}.name{flex:1 1 100%}}
 .split{display:flex}.split button:first-child{border-start-end-radius:0;border-end-end-radius:0}.split button:last-child{border-start-start-radius:0;border-end-start-radius:0;border-inline-start-color:var(--on);padding:5px 9px}
 .codeName{padding-inline-start:22px;color:var(--muted)}
+.gauges{display:flex;flex-wrap:wrap;gap:12px;margin:10px 0}.gauge{margin:0;width:210px;border:1px solid var(--line);border-radius:8px;padding:10px;text-align:center;background:var(--card);break-inside:avoid}.gauge figcaption{font-size:13px;color:var(--muted);overflow-wrap:anywhere}.gauge figcaption strong{display:block;color:var(--ink);font-size:14px}
+.gauge svg{display:block;width:100%}.gauge path{fill:none;stroke-width:16}.gauge .back{stroke:var(--line)}.gauge .plain{stroke:var(--main)}.gauge .bad{stroke:#cf4a3c}.gauge .middle{stroke:#e0a526}.gauge .good{stroke:#3a9a5f}.gauge path.needle{stroke:var(--ink);stroke-width:4;stroke-linecap:round}.gauge .hub{fill:var(--ink)}
+.gauge .scale{display:flex;justify-content:space-between;font-size:11px;color:var(--muted)}.gauge .value{font-size:22px;font-weight:700}.printing .gauge{print-color-adjust:exact;-webkit-print-color-adjust:exact;width:160px}
