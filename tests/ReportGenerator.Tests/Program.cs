@@ -746,6 +746,20 @@ await Sync("תיאור של קוד מביא איתו את הטבלה של הקו
     var back = JsonSerializer.Deserialize<ReportDefinition>(JsonSerializer.Serialize(name, Json.Options), Json.Options)!; Equal("dbo.Orders", back.Fields[0].Via);
 });
 
+await Sync("מדים", () =>
+{
+    var columns = new OutputColumn[] { new("חברה", FieldKind.Text, new()), new("מכירות", FieldKind.Decimal, new(Thousands: true)), new("יעד", FieldKind.Integer, new()) };
+    var rows = new ReportResult(columns, [["א", 600m, 1000], ["ב", 90m, 100], ["א", 300m, 1000], ["ג", null, null]], false);
+    GaugeSet One(GaugeSettings g, ReportResult? r = null) => GaugeBuilder.Build(r ?? rows, new(null, [], Gauges: [g])).Single(); string Show(GaugeSet s) => string.Join(" / ", s.Gauges.Select(g => $"{g.Group}|{g.Text}|{g.MaxText}|{g.Percent?.ToString(System.Globalization.CultureInfo.InvariantCulture)}|{g.Level}"));
+    Equal("|990.00|1,000|99|Good", Show(One(new(1)))); Equal("א|900.00|2,000|45|Bad / ב|90.00|100|90|Good / ג|אין נתונים|אין יעד||None", Show(One(new(1, By: 0, MaxField: 2))));
+    Equal("|990.00|500|198|Bad", Show(One(new(1, Max: 500, LowIsGood: true)))); Equal(1.0, One(new(1, Max: 500)).Gauges[0].Position!.Value); Equal("|330.00|500|66|None", Show(One(new(1, Summary.Average, Low: null))));
+    Equal("|4|5|80|Good", Show(One(new(0, Summary.Count)))); Equal("מספר חברה", One(new(0, Summary.Count)).Gauges[0].Title); Equal("Good,Middle,Bad", string.Join(",", One(new(1, LowIsGood: true)).Gauges[0].Zones.Select(z => z.Level))); Equal(true, One(new(1), rows with { Truncated = true }).Partial);
+    Equal("|אין נתונים|1||None", Show(One(new(1), rows with { Rows = [] }))); Equal(2, One(new(1, By: 0), rows with { Rows = Enumerable.Range(0, 50).Select(i => new object?[] { "x" + i, 1m, 1 }).ToList() }).More);
+    Throws("מספרי", () => One(new(0))); Throws("לא נמצא בדוח", () => One(new(7))); Throws("0 ל-100", () => One(new(1, Low: 90, High: 80))); Throws("גדול מההתחלה", () => One(new(1, Max: 0)));
+    ReportDefinition r = new(null, [F("Orders", "OrderId") with { Disabled = true }, F("Customers", "Name"), F("Products", "Price")], Gauges: [new(2, By: 1), new(2, By: 0), new(0)]); var g = r.Active().Gauges!.Single(); Equal(1, g.Field); Equal(0, g.By!.Value);
+    Equal(3, JsonSerializer.Deserialize<ReportDefinition>(JsonSerializer.Serialize(r, Json.Options), Json.Options)!.Gauges!.Count);
+});
+
 // ---- שדות שמסכמים טבלה אחרת ----
 ReportField Summed(string name, CalcTable c) => new("", name, Calc: c);
 CalcTable lines = new("dbo.OrderLines", CalcFunction.Sum, [new("LineTotal")], [new("OrderId", "dbo.Orders", "OrderId")]);
@@ -1072,6 +1086,12 @@ if (Environment.GetEnvironmentVariable("REPORT_TEST_CONNECTION") is { Length: > 
         ReportDefinition r = new(null, [F("Customers", "Name") with { Via = "dbo.Orders" }]);
         var runner = new ReportRunner(database, config, new Microsoft.Extensions.Caching.Memory.MemoryCache(new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions { SizeLimit = 100000 }), engine);
         Equal(4, (await runner.RunAsync(UserAccess.Full, r, null, 50, null, false, default)).Raw.Rows.Count); // ארבע הזמנות, ולא רשימת הלקוחות
+    });
+    await Test("מד על SQL Server", async () =>
+    {
+        var runner = new ReportRunner(database, config, new Microsoft.Extensions.Caching.Memory.MemoryCache(new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions { SizeLimit = 100000 }), engine);
+        ReportDefinition r = new(null, [F("Customers", "Name"), F("OrderLines", "LineTotal", Aggregate.Sum)], Gauges: [new(1, Max: 22010, Low: 20, High: 50), new(1, By: 0)]); var o = await runner.RunAsync(UserAccess.Full, r, null, 100, null, false, default);
+        Equal(50.0, o.Gauges[0].Gauges[0].Percent!.Value); Equal(GaugeLevel.Good, o.Gauges[0].Gauges[0].Level); Equal(o.Raw.Rows.Count, o.Gauges[1].Gauges.Count);
     });
     await Test("סיכום של טבלה אחרת על SQL Server", async () =>
     {

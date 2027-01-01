@@ -17,7 +17,7 @@ let desktop = false, databases = [], database = ""; // המסד הנבחר
 let report, plan = null, planError = "", last = null, tab = "fields", source = "tables", values = {};
 const PAGE_DEFAULT = { title: "", subtitle: "", footer: "", date: true, user: true, pageNumbers: true };
 const NO_SCRIPTS = { parameters: "", rows: "", style: "" };
-const empty = () => ({ id: null, name: "", fields: [], links: [], filters: [], filterGroups: [], sorts: [], parameters: [], groups: [], totals: [], procedure: null, sql: null, letter: null, combine: null, page: { ...PAGE_DEFAULT }, scripts: { ...NO_SCRIPTS }, database });
+const empty = () => ({ id: null, name: "", fields: [], links: [], filters: [], filterGroups: [], sorts: [], parameters: [], groups: [], totals: [], gauges: [], procedure: null, sql: null, letter: null, combine: null, page: { ...PAGE_DEFAULT }, scripts: { ...NO_SCRIPTS }, database });
 
 // ---- תקשורת ----
 async function call(url, body, options = {}) {
@@ -72,6 +72,7 @@ function toServer() {
     parameters: report.parameters, procedure: proc, sql: report.sql,
     groups: report.groups.filter(g => at(g.uid) >= 0).map(g => ({ field: at(g.uid), descending: g.descending, pageBreak: g.pageBreak, header: items(g.header), footer: items(g.footer) })),
     totals: items(report.totals),
+    gauges: report.gauges.filter(g => at(g.uid) >= 0).map(g => ({ field: at(g.uid), function: g.fn, title: g.title || null, by: at(g.by) >= 0 ? at(g.by) : null, min: Number(g.min) || 0, max: g.scale === "fixed" && g.max !== "" ? Number(g.max) : null, maxField: g.scale === "field" && at(g.maxUid) >= 0 ? at(g.maxUid) : null, low: g.zones ? Number(g.low) : null, high: g.zones ? Number(g.high) : null, lowIsGood: g.lowIsGood })),
     combine: report.combine, page: Object.keys(PAGE_DEFAULT).every(k => report.page[k] === PAGE_DEFAULT[k]) ? null : report.page,
     scripts: Object.values(report.scripts).some(x => x.trim()) ? Object.fromEntries(Object.entries(report.scripts).map(([k, v]) => [k, v.trim() ? v : null])) : null,
     letter: report.letter ? { ...report.letter, uid: undefined, by: report.letter.by === "field" ? (at(report.letter.uid) >= 0 ? at(report.letter.uid) : null) : report.letter.by === "row" ? -1 : null } : null,
@@ -85,6 +86,7 @@ function fromServer(id, d) {
   return { ...empty(), id, name: d.name || "", database: d.database || databases[0] || "", fields, links: d.links || [], filters: (d.filters || []).map(f => ({ ...f, value: f.value || "", group: f.group || 0 })), filterGroups: (d.filterGroups || []).map(g => ({ id: g.id, parent: g.parent || 0, mode: g.mode || "all" })), parameters: d.parameters || [], procedure: d.procedure || null, sql: d.sql ?? null, combine: d.combine || null, scripts: Object.fromEntries(Object.keys(NO_SCRIPTS).map(k => [k, d.scripts?.[k] || ""])), page: { ...PAGE_DEFAULT, ...Object.fromEntries(Object.entries(d.page || {}).filter(([, v]) => v !== null)) },
     sorts: (d.sorts || []).map(s => ({ uid: fields[s.field]?.uid, descending: s.descending })),
     groups: (d.groups || []).map(g => ({ uid: fields[g.field]?.uid, descending: g.descending, pageBreak: g.pageBreak, header: items(g.header), footer: items(g.footer) })), totals: items(d.totals),
+    gauges: (d.gauges || []).map(g => ({ uid: fields[g.field]?.uid, fn: g.function || "sum", title: g.title || "", by: fields[g.by]?.uid || "", min: g.min || 0, scale: g.maxField != null ? "field" : g.max != null ? "fixed" : "auto", max: g.max ?? "", maxUid: fields[g.maxField]?.uid || "", zones: g.low != null && g.high != null, low: g.low ?? 50, high: g.high ?? 80, lowIsGood: !!g.lowIsGood })),
     letter: d.letter ? { ...d.letter, by: d.letter.by === null || d.letter.by === undefined ? "all" : d.letter.by < 0 ? "row" : "field", uid: fields[d.letter.by]?.uid } : null };
 }
 
@@ -248,7 +250,7 @@ function removeField(f) { if (f) { dropField(f); changed({ replan: true }); } }
 function dropField(f) {
   report.fields = report.fields.filter(x => x !== f);
   const keep = list => list.filter(i => i.uid !== f.uid);
-  report.sorts = keep(report.sorts); report.totals = keep(report.totals);
+  report.sorts = keep(report.sorts); report.totals = keep(report.totals); report.gauges = keep(report.gauges).filter(g => g.by !== f.uid && !(g.scale === "field" && g.maxUid === f.uid));
   report.groups = keep(report.groups).map(g => ({ ...g, header: keep(g.header), footer: keep(g.footer) }));
 }
 function pickProcedure(p) {
@@ -272,7 +274,7 @@ function drawTabs() {
   else if (report.sql === null && !report.combine) screens.push(["links", "קישורים", plan?.steps.length, plan?.unlinked.length || planError], ["filters", "סינון", activeCount(report.filters)]);
   if (!report.procedure && !report.combine) screens.push(["query", "שאילתה", report.sql === null ? 0 : "ערוכה"]);
   screens.push(["parameters", "פרמטרים", report.parameters.length]);
-  if (!isSeparate()) screens.push(["groups", "קבוצות וסיכומים", report.groups.length + report.totals.length]);
+  if (!isSeparate()) screens.push(["groups", "קבוצות וסיכומים", report.groups.length + report.totals.length], ["gauges", "מדים", report.gauges.length]);
   if (me.allowScripts || Object.values(report.scripts).some(x => x)) screens.push(["scripts", "סקריפטים", Object.values(report.scripts).filter(x => x.trim()).length]);
   if (!outer) screens.push(["page", "כותרות"]);
   if (![...tabs, ...screens].some(t => t[0] === tab)) tab = tabs.some(t => t[0] === homeTab) ? homeTab : tabs[0][0];
@@ -295,7 +297,7 @@ addEventListener("popstate", e => {
   if ($("dialog").open) $("dlgCancel").click();
   if (to) openScreen(to); else goHome();
 });
-const drawPanel = () => $("panel").replaceChildren(...{ fields: fieldsPanel, links: linksPanel, filters: filtersPanel, parameters: parametersPanel, groups: groupsPanel, query: queryPanel, procedure: procedurePanel, combine: combinePanel, page: pagePanel, scripts: scriptsPanel }[tab]().filter(Boolean));
+const drawPanel = () => $("panel").replaceChildren(...{ fields: fieldsPanel, links: linksPanel, filters: filtersPanel, parameters: parametersPanel, groups: groupsPanel, gauges: gaugesPanel, query: queryPanel, procedure: procedurePanel, combine: combinePanel, page: pagePanel, scripts: scriptsPanel }[tab]().filter(Boolean));
 const hint = textContent => el("p", { className: "hint", textContent });
 const move = (list, i, by) => { const j = i + by; if (j < 0 || j >= list.length) return; [list[i], list[j]] = [list[j], list[i]]; changed(); };
 const arrows = (list, i) => [button("↑", () => move(list, i, -1), { disabled: i === 0, ariaLabel: "הזזה למעלה" }), button("↓", () => move(list, i, 1), { disabled: i === list.length - 1, ariaLabel: "הזזה למטה" })];
@@ -996,6 +998,41 @@ function groupsPanel() {
   return out;
 }
 
+// ---- מדים ----
+const MAX_GAUGES = 12;
+function gaugesPanel() {
+  const able = report.fields.filter(f => numeric(shown(f)) || f.script || f.kind === "other"), number = (value, set, label, options = {}) => { const i = el("input", { type: "number", step: "any", value, ariaLabel: label, ...options }); i.onchange = () => { set(i.value); changed(); }; return i; };
+  if (!report.fields.length) return [hint("קודם בוחרים שדות לדוח.")];
+  const out = [hint("מד מציג ערך אחד מהדוח על סקלה עם צבעים. המדים מופיעים מעל הטבלה, וגם בהדפסה.")];
+  report.gauges.forEach((g, i) => {
+    const heading = el("input", { value: g.title, maxLength: 100, placeholder: title(report.fields.find(f => f.uid === g.uid)) }); heading.onchange = () => { g.title = heading.value.trim(); changed(); };
+    const check = (key, text) => { const b = el("input", { type: "checkbox", checked: g[key] }); b.onchange = () => { g[key] = b.checked; changed(); }; return el("label", { className: "check" }, b, ` ${text}`); };
+    out.push(el("fieldset", { className: "conditions" }, el("legend", { textContent: `מד ${i + 1}` }),
+      el("div", { className: "row" }, select(SUMMARIES.filter(([k]) => k !== "value"), g.fn, v => { g.fn = v; changed(); }, "איך לחשב"), "של", select(fieldOptions(g.fn === "count" ? report.fields : able.some(f => f.uid === g.uid) ? able : [...able, ...report.fields.filter(f => f.uid === g.uid)]), g.uid, v => { g.uid = v; changed(); }, "השדה שהמד מציג"),
+        el("span", { className: "icons" }, ...arrows(report.gauges, i), button("✕", () => { report.gauges.splice(i, 1); changed(); }, { ariaLabel: `הסרת מד ${i + 1}` }))),
+      el("div", { className: "row" }, labeled("כותרת", heading), labeled("כמה מדים", select([["", "מד אחד לכל הדוח"], ...fieldOptions(report.fields.filter(f => f.uid !== g.uid)).map(([k, t]) => [k, `מד לכל ${t}`])], g.by, v => { g.by = v; changed(); }))),
+      el("div", { className: "row" }, labeled("תחילת הסקלה", number(g.min, v => g.min = v || 0, "תחילת הסקלה")), labeled("סוף הסקלה", select([["auto", "אוטומטי"], ["fixed", "מספר קבוע"], ["field", "מתוך שדה, למשל יעד"]], g.scale, v => { g.scale = v; if (v === "field" && !g.maxUid) g.maxUid = (able.find(f => f.uid !== g.uid) || able[0])?.uid || ""; changed(); })),
+        g.scale === "fixed" ? labeled("המספר", number(g.max, v => g.max = v, "סוף הסקלה")) : g.scale === "field" ? labeled("השדה", select(fieldOptions(able), g.maxUid, v => { g.maxUid = v; changed(); })) : null),
+      check("zones", "להציג אזורי צבע"), g.zones ? el("div", { className: "row" }, labeled("אזור ראשון עד (% מהסקלה)", number(g.low, v => g.low = v || 0, "סוף האזור הראשון", { min: 0, max: 100, step: 1 })), labeled("אזור אחרון החל מ (% מהסקלה)", number(g.high, v => g.high = v || 0, "תחילת האזור האחרון", { min: 0, max: 100, step: 1 })), check("lowIsGood", "ערך נמוך הוא הטוב")) : null));
+  });
+  out.push(el("div", { className: "row" }, button("הוספת מד", () => {
+    const f = able.find(x => !column(x)?.isKey && !report.gauges.some(g => g.uid === x.uid) && !schema.foreignKeys.some(k => k.child === x.table && k.columns.some(c => c.left === x.column))) || able[0];
+    report.gauges.push({ uid: (f || report.fields[0]).uid, fn: f ? "sum" : "count", title: "", by: "", min: 0, scale: "auto", max: "", maxUid: "", zones: true, low: 50, high: 80, lowIsGood: false }); changed();
+  }, { disabled: report.gauges.length >= MAX_GAUGES })));
+  return out;
+}
+const LEVELS = { none: "", bad: "חלש", middle: "בינוני", good: "טוב" };
+/** חצי עיגול, מ-0 בצד שמאל עד סוף הסקלה בצד ימין, כמו בשעון של מכונית */
+function gaugeView(g) {
+  const svg = (tag, attributes, ...children) => { const e = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const [k, v] of Object.entries(attributes)) e.setAttribute(k, v); e.append(...children); return e; };
+  const point = (t, r) => { const a = Math.PI * (1 - t); return `${(100 + r * Math.cos(a)).toFixed(2)} ${(96 - r * Math.sin(a)).toFixed(2)}`; }, arc = (from, to, level) => svg("path", { d: `M ${point(from, 76)} A 76 76 0 0 1 ${point(to, 76)}`, class: `zone ${level}` });
+  const shape = svg("svg", { viewBox: "0 0 200 108", "aria-hidden": "true" }, arc(0, 1, "back"), ...g.zones.map(z => arc(z.from, z.to, z.level)), ...(!g.zones.length && g.position ? [arc(0, g.position, "plain")] : []));
+  if (g.position !== null) shape.append(svg("path", { d: `M ${point(g.position, 62)} L 100 96`, class: "needle" }), svg("circle", { cx: 100, cy: 96, r: 6, class: "hub" }));
+  return el("figure", { className: `gauge ${g.level}` }, el("figcaption", {}, g.title, g.group !== null ? el("strong", { textContent: g.group }) : ""), shape, el("div", { className: "scale", dir: "ltr" }, el("bdi", { textContent: g.minText }), el("bdi", { textContent: g.maxText })),
+    el("div", { className: "value" }, el("bdi", { textContent: g.text })), el("div", { className: "type" }, g.percent === null ? "" : el("bdi", { textContent: `${g.percent.toLocaleString("en")}%` }), LEVELS[g.level] ? ` ${LEVELS[g.level]}` : ""));
+}
+const gaugesBlock = r => (r.gauges || []).map(s => el("div", { className: "gaugeSet" }, el("div", { className: "gauges" }, ...s.gauges.map(gaugeView)), s.more ? hint(`יש עוד ${s.more.toLocaleString("he")} ערכים שלא מוצגים. כדאי לסנן את הדוח.`) : "", s.partial ? hint("המד חלקי: הוא מחושב רק מהשורות שהובאו. סינון או סיכום של השדות יקטינו את הדוח.") : ""));
+
 // ---- דיאלוגים ----
 function dialog(heading, ok, body, onOk, cancelText = "ביטול") {
   $("dlgTitle").textContent = heading; $("dlgHelp").hidden = !helpFor(heading); $("dlgOk").textContent = ok || ""; $("dlgOk").hidden = !ok; $("dlgCancel").textContent = cancelText;
@@ -1224,7 +1261,7 @@ function drawResult(r, used, counted = last?.counted, rows = last?.rows) {
     const run = last, more = await work("מביא עוד שורות,", (signal, headers) => json("/api/run", { report: toServer(), values: run.values, runId: run.runId, cachedOnly: procedures().length > 0, rows: schema.printRows }, { signal, headers }), expected(counted, schema.printRows));
     if (last === run) drawResult(more, run.values, counted, schema.printRows);
   }));
-  $("output").replaceChildren(headingBlock(headingOf(r.at, r.by)), resultBody(r));
+  $("output").replaceChildren(headingBlock(headingOf(r.at, r.by)), ...gaugesBlock(r), resultBody(r));
   $("sql").textContent = r.sql || ""; $("sqlBox").hidden = !r.sql; applyView();
 }
 /** שורת הסיכום שמעל התוצאה: כמה רשומות, ועם אילו ערכים הדוח רץ */
@@ -1480,7 +1517,7 @@ function printReport(results, heading, orientation) {
   const margins = (h.pageNumbers ? `@bottom-center{content:"עמוד " counter(page) " מתוך " counter(pages);${font}}` : "") + (h.footer ? `@bottom-right{content:${cssText(h.footer)};${font};direction:rtl}` : "");
   const note = r => r.truncated || r.shortened ? el("p", { textContent: "הדוח ארוך מהמותר בהדפסה ומוצגת רק תחילתו. לכל הנתונים יש לייצא ל-Excel." }) : null;
   $("print").replaceChildren(el("style", { textContent: `@page{size:A4 ${orientation};margin:12mm 12mm ${margins ? 16 : 12}mm;${margins}}` }), headingBlock(h, heading), ...(last?.summary ? [el("p", { textContent: last.summary })] : []),
-    ...results.flatMap(({ name, r }) => [name ? el("h2", { textContent: name }) : null, note(r), r.columns.length ? reportTable(r) : null].filter(Boolean)));
+    ...results.flatMap(({ name, r }) => [name ? el("h2", { textContent: name }) : null, note(r), ...gaugesBlock(r), r.columns.length ? reportTable(r) : null].filter(Boolean)));
   const old = document.title; document.title = heading; document.body.classList.add("printing");
   addEventListener("afterprint", () => { document.title = old; document.body.classList.remove("printing"); $("print").replaceChildren(); }, { once: true });
   window.print();

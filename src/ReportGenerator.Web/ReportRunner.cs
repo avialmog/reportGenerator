@@ -9,6 +9,7 @@ public sealed record RunOutcome(string RunId, ReportLayout Layout, string? Sql, 
 {
     /// <summary>הערכים שאיתם הדוח רץ, כשסקריפט הפרמטרים יכול לשנות אותם.</summary>
     public IReadOnlyDictionary<string, string?>? Values { get; init; }
+    public IReadOnlyList<GaugeSet> Gauges { get; init; } = [];
 }
 
 public sealed class StaleResultException() : Exception("הדוח השתנה או שהתוצאה כבר לא שמורה. יש להריץ אותו שוב.");
@@ -38,7 +39,7 @@ public sealed partial class ReportRunner(SqlServerDatabase database, IConfigurat
         if (report.Fields.Any(f => ReportScripts.Text(f.Script) is not null) || ReportScripts.Text(report.Scripts?.Rows) is not null || ReportScripts.Text(report.Scripts?.Style) is not null)
             (raw, notes) = Scripts.Apply(report, raw, sort, ParameterResolver.Resolve(report with { Parameters = Combiner.Parameters(report) }, values), ct);
         else if (sort) raw = LayoutBuilder.Sort(raw, report);
-        return run with { Raw = raw, Layout = LayoutBuilder.Build(raw, report, sortRows: false), Warnings = [.. run.Warnings, .. notes], Values = ReportScripts.Text(report.Scripts?.Parameters) is null ? null : values };
+        return run with { Raw = raw, Layout = LayoutBuilder.Build(raw, report, sortRows: false), Gauges = GaugeBuilder.Build(raw, report), Warnings = [.. run.Warnings, .. notes], Values = ReportScripts.Text(report.Scripts?.Parameters) is null ? null : values };
     }
 
     public int PreviewRows => config.GetValue("Reports:PreviewRows", 500);
