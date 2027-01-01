@@ -44,7 +44,7 @@ internal static class SelfTest
         var core = form.View.CoreWebView2;
         for (var i = 0; ; i++)
         {
-            if (await core.ExecuteScriptAsync("document.querySelectorAll('#tabs button').length > 3 && document.getElementById('api').hidden") == "true") break;
+            if (await core.ExecuteScriptAsync("document.querySelectorAll('#screens button').length > 3 && document.getElementById('api').hidden") == "true") break;
             if (i == 50) throw new TimeoutException("The interface did not load: " + await core.ExecuteScriptAsync("document.body.innerText"));
             await Task.Delay(200);
         }
