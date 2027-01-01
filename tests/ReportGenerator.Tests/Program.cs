@@ -771,6 +771,27 @@ await Sync("גרפים", () =>
     Equal(ChartKind.Gauge, JsonSerializer.Deserialize<ReportDefinition>("""{"fields":[],"gauges":[{"field":1,"function":"sum"}]}""", Json.Options)!.Gauges![0].Kind);
 });
 
+await Sync("גרפים ב-Excel", () =>
+{
+    OutputColumn[] columns = [new("חברה", FieldKind.Text, new()), new("שנה", FieldKind.Integer, new()), new("סכום", FieldKind.Decimal, new()), new("יעד", FieldKind.Decimal, new())];
+    var rows = new ReportResult(columns, [["ב & ג", 2026, 1000.5m, 500m], ["א", 2025, 3000m, 2000m], ["ב & ג", 2025, -50m, 5m], [null, 2025, null, 1m]], true);
+    var b = new GaugeSettings(2, Summary.Sum, null, 0, Kind: ChartKind.Column);
+    ReportDefinition d = new(null, [], Gauges: [b with { SeriesBy = 1 }, b with { Kind = ChartKind.Bar, Second = 3 }, b with { Kind = ChartKind.Line, By = 1 }, b with { Kind = ChartKind.Pie }, b with { Kind = ChartKind.Gauge, MaxField = 3 }]);
+    var (layout, sets) = (LayoutBuilder.Build(rows, d, false), GaugeBuilder.Build(rows, d)); IReadOnlyList<GaugeSet> empty = GaugeBuilder.Build(rows with { Rows = [] }, d with { Gauges = [b] });
+    Dictionary<string, string> File(ExportOptions o, params IReadOnlyList<GaugeSet>[] charts)
+    {
+        var m = new MemoryStream(); XlsxExporter.Write(m, charts.Select((_, i) => ((string?)$"דוח {i}", layout)).ToList(), o, null, charts);
+        if (Environment.GetEnvironmentVariable("CHARTS_FILE") is { } path && charts.Length == 1 && o.Charts) System.IO.File.WriteAllBytes(path, m.ToArray());
+        using var zip = new ZipArchive(m); return zip.Entries.ToDictionary(e => e.FullName, e => { using var r = new StreamReader(e.Open()); var t = r.ReadToEnd(); XDocument.Parse(t); return t; });
+    }
+    var f = File(new(), sets); Equal(7, f.Keys.Count(k => k.StartsWith("xl/charts/"))); Contains("name=\"גרפים\"", f["xl/workbook.xml"]); Contains("drawing2.xml", f["[Content_Types].xml"]);
+    // הגרף מפנה לתאים של הגיליון, והערכים הם מספרים
+    Contains("!$O$3:$O$5", f["xl/charts/chart2_1.xml"]); Contains("ב &amp; ג", f["xl/charts/chart2_1.xml"]); Contains("<c r=\"O3\" s=", f["xl/worksheets/sheet2.xml"]); Contains("<v>1000.5</v>", f["xl/worksheets/sheet2.xml"]); Contains("הגרף חלקי", f["xl/worksheets/sheet2.xml"]);
+    foreach (var (i, kind) in new[] { "barChart", "barChart", "lineChart", "pieChart", "doughnutChart" }.Index()) Contains($"<c:{kind}>", f[$"xl/charts/chart2_{i + 1}.xml"]);
+    Equal(false, File(new(Charts: false), sets).Keys.Any(k => k.Contains("chart"))); Equal(false, File(new(), [])["xl/workbook.xml"].Contains("גרפים"));
+    f = File(new(), sets, [], empty); Contains("גרפים - דוח 0", f["xl/workbook.xml"]); Equal(false, f["xl/workbook.xml"].Contains("גרפים - דוח 1")); Equal(true, f["xl/worksheets/sheet5.xml"].Contains("אין נתונים") && !f["xl/worksheets/sheet5.xml"].Contains("drawing"));
+});
+
 await Sync("מדים", () =>
 {
     var columns = new OutputColumn[] { new("חברה", FieldKind.Text, new()), new("מכירות", FieldKind.Decimal, new(Thousands: true)), new("יעד", FieldKind.Integer, new()) };
@@ -1117,6 +1138,9 @@ if (Environment.GetEnvironmentVariable("REPORT_TEST_CONNECTION") is { Length: > 
         var runner = new ReportRunner(database, config, new Microsoft.Extensions.Caching.Memory.MemoryCache(new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions { SizeLimit = 100000 }), engine);
         ReportDefinition r = new(null, [F("Customers", "Name"), F("OrderLines", "LineTotal", Aggregate.Sum)], Gauges: [new(1, Max: 22010, Low: 20, High: 50), new(1, By: 0)]); var o = await runner.RunAsync(UserAccess.Full, r, null, 100, null, false, default);
         Equal(50.0, o.Gauges[0].Gauges[0].Percent!.Value); Equal(GaugeLevel.Good, o.Gauges[0].Gauges[0].Level); Equal(o.Raw.Rows.Count, o.Gauges[1].Gauges.Count);
+        // הקובץ שהמשתמש מוריד כולל את הגרפים
+        o = await runner.RunAsync(UserAccess.Full, r with { Gauges = [new(1, By: 0, Kind: ChartKind.Bar)] }, null, 100, null, false, default); var file = ExportFiles.Create([("מכירות", o)], "xlsx", "מכירות", new(), null);
+        using var zip = new ZipArchive(new MemoryStream(file.Content)); Equal(1, zip.Entries.Count(e => e.FullName.StartsWith("xl/charts/")));
     });
     await Test("סיכום של טבלה אחרת על SQL Server", async () =>
     {

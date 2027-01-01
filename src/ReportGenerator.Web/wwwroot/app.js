@@ -1575,19 +1575,19 @@ function pagePanel() {
 
 // ---- ייצוא ----
 function exportDialog() {
-  const x = { file: el("input", { value: report.name || "דוח", required: true, maxLength: 100 }), headers: el("input", { type: "checkbox", checked: true }), totals: el("input", { type: "checkbox", checked: true }), heading: el("input", { type: "checkbox", checked: true }) };
+  const x = { file: el("input", { value: report.name || "דוח", required: true, maxLength: 100 }), headers: el("input", { type: "checkbox", checked: true }), totals: el("input", { type: "checkbox", checked: true }), heading: el("input", { type: "checkbox", checked: true }), charts: el("input", { type: "checkbox", checked: true }) };
   let format = "xlsx", scope = "all", separator = ",", orientation = "portrait";
   const extra = el("div", { className: "form" }), limit = el("p", { className: "hint" });
   const draw = () => {
     if (format === "json" || format === "xml") extra.replaceChildren(hint("כל שורות הנתונים, בלי קבוצות, סיכומים ועיצוב." + (isSeparate() ? " כל השאילתות בקובץ אחד." : "")));
     else extra.replaceChildren(...(format === "csv" ? [labeled("מפריד בין השדות", select([[",", "פסיק"], [";", "נקודה-פסיק"], ["tab", "טאב"]], separator, v => separator = v))] : []),
-      ...(format === "pdf" ? [labeled("כיוון הדף", select([["portrait", "לאורך"], ["landscape", "לרוחב"]], orientation, v => orientation = v)), hint("ייפתח חלון ההדפסה של הדפדפן. בוחרים בו \"שמירה כ-PDF\".")] : [check("שורת כותרות", x.headers), check("קבוצות, סיכומי ביניים וסיכום כללי", x.totals), format === "xlsx" ? check("כותרת הדוח, תאריך ההפקה ושם המשתמש, ומספרי דפים בהדפסה", x.heading) : null, isSeparate() ? hint(format === "xlsx" ? "כל שאילתה בגיליון נפרד." : "כל שאילתה בקובץ נפרד, בתוך קובץ ZIP אחד.") : null].filter(Boolean)));
+      ...(format === "pdf" ? [labeled("כיוון הדף", select([["portrait", "לאורך"], ["landscape", "לרוחב"]], orientation, v => orientation = v)), hint("ייפתח חלון ההדפסה של הדפדפן. בוחרים בו \"שמירה כ-PDF\".")] : [check("שורת כותרות", x.headers), check("קבוצות, סיכומי ביניים וסיכום כללי", x.totals), format === "xlsx" ? check("כותרת הדוח, תאריך ההפקה ושם המשתמש, ומספרי דפים בהדפסה", x.heading) : null, format === "xlsx" && (report.gauges.length || isSeparate()) ? check("גרפים, בגיליון נפרד", x.charts) : null, isSeparate() ? hint(format === "xlsx" ? "כל שאילתה בגיליון נפרד." : "כל שאילתה בקובץ נפרד, בתוך קובץ ZIP אחד.") : null].filter(Boolean)));
     limit.textContent = `עד ${(format === "pdf" ? schema.printRows : schema.exportRows).toLocaleString("en")} שורות.`;
   };
   draw();
   dialog("ייצוא הדוח", "ייצוא", [labeled("סוג הקובץ", select([["xlsx", "Excel (xlsx)"], ["csv", "CSV"], ["json", "JSON"], ["xml", "XML"], ["pdf", "PDF"]], format, v => { format = v; draw(); })), labeled("שם הקובץ", x.file),
     labeled("אילו שורות", select([["all", "כל הדוח"], ["preview", "רק מה שמוצג על המסך"]], scope, v => scope = v)), limit, extra], () => {
-    guard(exportFile)({ format, scope, separator, orientation, file: x.file.value.trim(), titles: x.headers.checked, totals: x.totals.checked, heading: x.heading.checked });
+    guard(exportFile)({ format, scope, separator, orientation, file: x.file.value.trim(), titles: x.headers.checked, totals: x.totals.checked, heading: x.heading.checked, charts: x.charts.checked });
   });
 }
 function printDialog() {
@@ -1596,14 +1596,14 @@ function printDialog() {
     hint(`עד ${schema.printRows.toLocaleString("en")} שורות. את המדפסת ואת מספר העותקים בוחרים בחלון הבא.`)], () => { guard(exportFile)({ format: "print", scope, orientation }); });
 }
 /** שומר את ההרצה האחרונה לקובץ, או פותח את חלון ההדפסה שלה */
-async function exportFile({ format, file = report.name || "דוח", scope = "all", separator = ",", orientation = "portrait", titles = true, totals = true, heading = true }) {
+async function exportFile({ format, file = report.name || "דוח", scope = "all", separator = ",", orientation = "portrait", titles = true, totals = true, heading = true, charts = true }) {
   const body = { report: toServer(), values: last.values, runId: last.runId, runIds: last.parts?.map(p => p.result?.runId || null), rows: last.rows };
   if (format === "pdf" || format === "print") {
     const get = (b, name, options) => json("/api/run", { ...b, forPrint: scope === "all", cachedOnly: scope !== "all" || !!b.report.procedure || procedures().length > 0 && !isSeparate() }, options).then(r => ({ name, r }));
     const all = await work("מכין להדפסה,", (signal, headers) => isSeparate() ? Promise.all(last.parts.filter(p => p.result).map(p => get({ report: p.body, values: last.values, runId: p.result?.runId, rows: p.rows }, p.name, { signal }))) : get(body, "", { signal, headers }).then(r => [r]), isSeparate() ? 0 : expected(last.counted, schema.printRows));
     return printReport(all, file, orientation);
   }
-  const r = await work("מייצא,", async (signal, headers) => (await call("/api/export", { ...body, format, fileName: file, headers: titles, totals, separator, previewOnly: scope !== "all", heading }, { signal, headers })).blob(), expected(last.counted, schema.exportRows));
+  const r = await work("מייצא,", async (signal, headers) => (await call("/api/export", { ...body, format, fileName: file, headers: titles, totals, separator, previewOnly: scope !== "all", heading, charts }, { signal, headers })).blob(), expected(last.counted, schema.exportRows));
   const a = el("a", { href: URL.createObjectURL(r), download: `${file.replace(/[\\/:*?"<>|]/g, "")}.${r.type === "application/zip" ? "zip" : format}` }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
 }
 const cssText = s => `"${s.replace(/["\\]/g, "\\$&").replace(/\s+/g, " ")}"`;

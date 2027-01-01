@@ -5,7 +5,7 @@ using System.Xml;
 
 namespace ReportGenerator.Core;
 
-public sealed record ExportOptions(bool Headers = true, bool Totals = true, char Separator = ',', string? SheetName = null);
+public sealed record ExportOptions(bool Headers = true, bool Totals = true, char Separator = ',', string? SheetName = null, bool Charts = true);
 
 /// <summary>כותב את הערכים עצמם, בלי עיצוב, כדי שתוכנות אחרות יוכלו לקרוא אותם.</summary>
 public static class CsvExporter
@@ -62,22 +62,68 @@ public static class XlsxExporter
 
     public static void Write(Stream output, ReportLayout r, ExportOptions options, ReportHeading? heading = null) => Write(output, [(options.SheetName, r)], options, heading);
 
-    public static void Write(Stream output, IReadOnlyList<(string? Name, ReportLayout Layout)> sheets, ExportOptions options, ReportHeading? heading = null)
+    public static void Write(Stream output, IReadOnlyList<(string? Name, ReportLayout Layout)> sheets, ExportOptions options, ReportHeading? heading = null,
+        IReadOnlyList<IReadOnlyList<GaugeSet>>? charts = null)
     {
         // Excel לא פותח קובץ עם שני גיליונות באותו שם, גם אם ההבדל הוא רק באותיות גדולות
         var names = new List<string>();
-        foreach (var (name, _) in sheets) { var clean = SheetName(name); var unique = clean; for (var n = 2; names.Contains(unique, StringComparer.OrdinalIgnoreCase); n++) { var end = $" ({n})"; unique = clean[..Math.Min(clean.Length, 31 - end.Length)] + end; } names.Add(unique); }
-        var numbers = Enumerable.Range(1, sheets.Count).ToList();
+        var drawn = options.Charts && charts is not null ? charts.Index().Where(x => x.Item.Count > 0).ToList() : []; // גיליון גרפים אחרי הנתונים, לכל שאילתה שיש בה גרפים
+        foreach (var name in sheets.Select(s => s.Name).Concat(drawn.Select(x => sheets.Count > 1 ? $"גרפים - {sheets[x.Index].Name}" : "גרפים"))) { var clean = SheetName(name); var unique = clean; for (var n = 2; names.Contains(unique, StringComparer.OrdinalIgnoreCase); n++) { var end = $" ({n})"; unique = clean[..Math.Min(clean.Length, 31 - end.Length)] + end; } names.Add(unique); }
+        var numbers = Enumerable.Range(1, names.Count).ToList();
+        var pages = drawn.Select((x, i) => (Sheet: sheets.Count + 1 + i, Page: new XlsxCharts(names[sheets.Count + i], x.Item))).ToList();
         using var zip = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true);
-        Part(zip, "[Content_Types].xml", """<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>""" + string.Concat(numbers.Select(n => $"""<Override PartName="/xl/worksheets/sheet{n}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>""")) + "</Types>");
+        Part(zip, "[Content_Types].xml", """<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>""" + string.Concat(numbers.Select(n => $"""<Override PartName="/xl/worksheets/sheet{n}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>"""))
+            + string.Concat(pages.Where(p => p.Page.Charts.Count > 0).Select(p => $"""<Override PartName="/xl/drawings/drawing{p.Sheet}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>""" + string.Concat(Enumerable.Range(1, p.Page.Charts.Count).Select(n => $"""<Override PartName="/xl/charts/chart{p.Sheet}_{n}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>""")))) + "</Types>");
         Part(zip, "_rels/.rels", $"""<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{Rel}/officeDocument" Target="xl/workbook.xml"/></Relationships>""");
         Part(zip, "xl/_rels/workbook.xml.rels", $"""<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="styles" Type="{Rel}/styles" Target="styles.xml"/>{string.Concat(numbers.Select(n => $"<Relationship Id=\"rId{n}\" Type=\"{Rel}/worksheet\" Target=\"worksheets/sheet{n}.xml\"/>"))}</Relationships>""");
-        Part(zip, "xl/workbook.xml", $"""<workbook xmlns="{Main}" xmlns:r="{Rel}"><sheets>{string.Concat(numbers.Select(n => $"<sheet name=\"{Xml(names[n - 1])}\" sheetId=\"{n}\" r:id=\"rId{n}\"/>"))}</sheets></workbook>""");
+        Part(zip, "xl/workbook.xml", $"""<workbook xmlns="{Main}" xmlns:r="{Rel}"><sheets>{string.Concat(numbers.Select(n => $"<sheet name=\"{Xml(names[n - 1])}\" sheetId=\"{n}\" r:id=\"rId{n}\"/>"))}</sheets>{Areas()}</workbook>""");
+        // מדפיסים את הגרפים בלי הטבלאות שלצידם
+        string Areas() => pages.Count == 0 ? "" : $"<definedNames>{string.Concat(pages.Select(p => $"<definedName name=\"_xlnm.Print_Area\" localSheetId=\"{p.Sheet - 1}\">{Xml($"'{names[p.Sheet - 1]}'!$A$1:${XlsxCharts.Letter(XlsxCharts.Width - 1)}${Math.Max(1, p.Page.Rows)}")}</definedName>"))}</definedNames>";
         var styles = new Styles();
-        foreach (var n in numbers)
+        foreach (var n in numbers.Take(sheets.Count))
             using (var x = XmlWriter.Create(zip.CreateEntry($"xl/worksheets/sheet{n}.xml").Open(), new XmlWriterSettings { CloseOutput = true }))
                 Sheet(x, sheets[n - 1].Layout, options, styles, sheets.Count > 1 ? heading is null ? null : heading with { Subtitle = heading.Subtitle is null ? sheets[n - 1].Name : $"{heading.Subtitle} - {sheets[n - 1].Name}" } : heading);
+        foreach (var (n, page) in pages)
+        {
+            using (var x = XmlWriter.Create(zip.CreateEntry($"xl/worksheets/sheet{n}.xml").Open(), new XmlWriterSettings { CloseOutput = true })) ChartSheet(x, page, styles);
+            if (page.Charts.Count == 0) continue;
+            const string Relations = "http://schemas.openxmlformats.org/package/2006/relationships";
+            Part(zip, $"xl/worksheets/_rels/sheet{n}.xml.rels", $"""<Relationships xmlns="{Relations}"><Relationship Id="rId1" Type="{Rel}/drawing" Target="../drawings/drawing{n}.xml"/></Relationships>""");
+            Part(zip, $"xl/drawings/drawing{n}.xml", page.Drawing);
+            Part(zip, $"xl/drawings/_rels/drawing{n}.xml.rels", $"""<Relationships xmlns="{Relations}">{string.Concat(page.Charts.Select((_, i) => $"<Relationship Id=\"rId{i + 1}\" Type=\"{Rel}/chart\" Target=\"../charts/chart{n}_{i + 1}.xml\"/>"))}</Relationships>""");
+            foreach (var (i, chart) in page.Charts.Index()) Part(zip, $"xl/charts/chart{n}_{i + 1}.xml", chart);
+        }
         Part(zip, "xl/styles.xml", StylesXml(styles));
+    }
+
+    private static void ChartSheet(XmlWriter x, XlsxCharts page, Styles styles)
+    {
+        void Element(string name, params (string Name, string Value)[] attributes) { x.WriteStartElement(name, Main); foreach (var (n, v) in attributes) x.WriteAttributeString(n, v); }
+        void Empty(string name, params (string Name, string Value)[] attributes) { Element(name, attributes); x.WriteEndElement(); }
+        x.WriteStartElement("worksheet", Main);
+        Element("sheetViews"); Empty("sheetView", ("showGridLines", "0"), ("rightToLeft", "1"), ("workbookViewId", "0")); x.WriteEndElement();
+        Empty("sheetFormatPr", ("defaultRowHeight", "15"));
+        Element("cols"); Empty("col", ("min", "1"), ("max", $"{XlsxCharts.Width}"), ("width", "9"), ("customWidth", "1"));
+        if (page.Columns > XlsxCharts.Width) Empty("col", ("min", $"{XlsxCharts.FirstData + 1}"), ("max", $"{page.Columns}"), ("width", "16"), ("customWidth", "1"));
+        x.WriteEndElement();
+        Element("sheetData");
+        foreach (var row in page.Cells.GroupBy(c => c.Key.Row))
+        {
+            Element("row", ("r", $"{row.Key + 1}"));
+            foreach (var ((r, c), v) in row)
+            {
+                var number = v.Content is double or decimal; var style = styles.Id(v.Format, Alignment.Auto, v.Bold);
+                Cell(x, Convert.ToString(v.Content, CultureInfo.InvariantCulture) is { Length: > 0 } text ? text : null, number ? null : "inlineStr", style, $"{XlsxCharts.Letter(c)}{r + 1}");
+            }
+            x.WriteEndElement();
+        }
+        x.WriteEndElement();
+        // הגודל מתאים את רוחב הגרפים לדף A4. התאמה אוטומטית לדף הייתה מבטלת את מעברי הדפים.
+        Empty("pageMargins", ("left", "0.4"), ("right", "0.4"), ("top", "0.6"), ("bottom", "0.6"), ("header", "0.3"), ("footer", "0.3"));
+        Empty("pageSetup", ("paperSize", "9"), ("scale", "80"), ("orientation", "portrait"));
+        if (page.Breaks.Count > 0) { Element("rowBreaks", ("count", $"{page.Breaks.Count}"), ("manualBreakCount", $"{page.Breaks.Count}")); foreach (var b in page.Breaks) Empty("brk", ("id", $"{b}"), ("max", "16383"), ("man", "1")); x.WriteEndElement(); }
+        if (page.Charts.Count > 0) { Element("drawing"); x.WriteAttributeString("r", "id", Rel, "rId1"); x.WriteEndElement(); }
+        x.WriteEndElement();
     }
 
     private static void Sheet(XmlWriter x, ReportLayout r, ExportOptions options, Styles styles, ReportHeading? heading)
@@ -172,7 +218,7 @@ public static class XlsxExporter
         x.WriteEndElement();
     }
 
-    private static string? NumberFormat(OutputColumn c, object v)
+    internal static string? NumberFormat(OutputColumn c, object v)
     {
         // ממוצע של שדה שלם הוא מספר עשרוני, וספירה של כל שדה היא מספר שלם
         var isDecimal = ValueFormatter.IsDecimal(c.Kind, v);
@@ -181,10 +227,11 @@ public static class XlsxExporter
         return (c.Format.Thousands ?? isDecimal ? "#,##0" : "0") + (decimals > 0 ? "." + new string('0', decimals) : "");
     }
 
-    private static void Cell(XmlWriter x, string? value, string? type, int style)
+    private static void Cell(XmlWriter x, string? value, string? type, int style, string? at = null)
     {
         x.WriteStartElement("c", Main);
-        if (type is not null) x.WriteAttributeString("t", type);
+        if (at is not null) x.WriteAttributeString("r", at);
+        if (type is not null && value is not null) x.WriteAttributeString("t", type);
         if (style != 0) x.WriteAttributeString("s", $"{style}");
         if (value is not null && type is null) x.WriteElementString("v", Main, value);
         else if (value is not null)
