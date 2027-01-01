@@ -231,7 +231,7 @@ public static class ReportServer
         {
             await store.DemandScriptsAsync(r.Report, Me(c), ct);
             var limit = r.PreviewOnly ? Math.Clamp(r.Rows ?? runner.PreviewRows, 1, Math.Max(runner.PreviewRows, runner.PrintRows)) : runner.ExportRows;
-            var options = new ExportOptions(r.Headers, r.Totals, Separator(r.Separator), r.Report.Name);
+            var options = new ExportOptions(r.Headers, r.Totals, Separator(r.Separator), r.Report.Name, r.Charts);
             // ייצוא לא מריץ פרוצדורה פעם שנייה
             var runs = r.Report.Combine?.Mode == CombineMode.Separate
                 ? await runner.RunSeparateAsync(Me(c), r.Report, r.Values, limit, r.RunIds, cachedOnly: true, ct)
@@ -424,7 +424,7 @@ public sealed record FormulaRequest(string? Database, string? Formula);
 public sealed record ChoicesRequest(ReportDefinition Report, string Parameter);
 public sealed record RunRequest(ReportDefinition Report, Dictionary<string, string?>? Values = null, string? RunId = null, bool CachedOnly = false, bool ForPrint = false, int? Rows = null);
 public sealed record ExportRequest(ReportDefinition Report, string Format, Dictionary<string, string?>? Values = null, string? RunId = null,
-    string? FileName = null, bool Headers = true, bool Totals = true, bool PreviewOnly = false, string? Separator = null, int? Rows = null, IReadOnlyList<string?>? RunIds = null, bool Heading = true);
+    string? FileName = null, bool Headers = true, bool Totals = true, bool PreviewOnly = false, string? Separator = null, int? Rows = null, IReadOnlyList<string?>? RunIds = null, bool Heading = true, bool Charts = true);
 public sealed record BuildTemplateRequest(string? Name, LetterDraft Draft);
 public sealed record LettersRequest(ReportDefinition Report, Dictionary<string, string?>? Values = null, string? RunId = null, bool FirstOnly = false);
 

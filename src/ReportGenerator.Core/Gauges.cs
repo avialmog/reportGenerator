@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace ReportGenerator.Core;
 
 /// <summary>
@@ -17,7 +19,11 @@ public sealed record GaugeSettings(int Field, Summary Function = Summary.Sum, st
 
 /// <summary>Gauge הוא ברירת המחדל, כי דוחות שנשמרו לפני שהיו גרפים מכילים רק מדים.</summary>
 public enum ChartKind { Gauge, Column, Bar, Line, Pie }
-public sealed record ChartSeries(string Name, IReadOnlyList<double?> Values, IReadOnlyList<string> Texts);
+public sealed record ChartSeries(string Name, IReadOnlyList<double?> Values, IReadOnlyList<string> Texts)
+{
+    /// <summary>תבנית המספר ב-Excel</summary>
+    [JsonIgnore] public string? Format { get; init; }
+}
 /// <param name="Notes">מה לא מוצג, ולמה.</param>
 public sealed record Chart(ChartKind Kind, string Title, IReadOnlyList<string> Categories, IReadOnlyList<ChartSeries> Series, IReadOnlyList<string> Notes);
 
@@ -26,7 +32,14 @@ public sealed record GaugeZone(double From, double To, GaugeLevel Level);
 
 /// <param name="Position">המקום על הסקלה, מ-0 עד 1. null: אין ערך, או שאין סקלה.</param>
 /// <param name="Percent">האחוז האמיתי, גם מעל 100.</param>
-public sealed record Gauge(string Title, string? Group, string Text, string MinText, string MaxText, double? Position, double? Percent, GaugeLevel Level, IReadOnlyList<GaugeZone> Zones);
+public sealed record Gauge(string Title, string? Group, string Text, string MinText, string MaxText, double? Position, double? Percent, GaugeLevel Level, IReadOnlyList<GaugeZone> Zones)
+{
+    // המספרים עצמם, לקובץ Excel
+    [JsonIgnore] public decimal? Value { get; init; }
+    [JsonIgnore] public decimal Min { get; init; }
+    [JsonIgnore] public decimal? Max { get; init; }
+    [JsonIgnore] public string? Format { get; init; }
+}
 
 /// <param name="More">כמה ערכים של By לא מוצגים.</param>
 public sealed record GaugeSet(IReadOnlyList<Gauge> Gauges, int More, bool Partial, Chart? Chart = null);
@@ -85,7 +98,8 @@ public static partial class GaugeBuilder
             var max = g.MaxField is { } f ? Number(v.Rows, f, limitBy) : g.Max ?? auto;
             if (g.MaxField is null && g.Max is { } fixedMax && fixedMax <= g.Min) throw new ReportException($"במד {name} סוף הסקלה צריך להיות גדול מההתחלה.");
             double? percent = v.Value is { } value && max is { } top && top > g.Min ? (double)((value - g.Min) / (top - g.Min)) * 100 : null; // בלי יעד אין סקלה
-            return new Gauge(name, v.Name, v.Value is { } shown ? Text(shown) : "אין נתונים", End(g.Min), max is { } end && end > g.Min ? End(end) : "אין יעד", percent is { } p ? Math.Clamp(p / 100, 0, 1) : null, percent is { } x ? Math.Round(x, 1) : null, LevelOf(percent, g), Zones(g));
+            return new Gauge(name, v.Name, v.Value is { } shown ? Text(shown) : "אין נתונים", End(g.Min), max is { } end && end > g.Min ? End(end) : "אין יעד", percent is { } p ? Math.Clamp(p / 100, 0, 1) : null, percent is { } x ? Math.Round(x, 1) : null, LevelOf(percent, g), Zones(g))
+                { Value = v.Value, Min = g.Min, Max = max is { } last && last > g.Min ? last : null, Format = XlsxExporter.NumberFormat(format, v.Value ?? 0m) };
         }).ToList(), more, result.Truncated);
     }
 

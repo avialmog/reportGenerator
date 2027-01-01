@@ -55,7 +55,7 @@ public static partial class GaugeBuilder
             var c = result.Columns[field]; var format = function == Summary.Count ? new OutputColumn(c.Header, FieldKind.Integer, new FieldFormat(Thousands: true)) : c;
             var values = groups.Select(x => Number(only is null ? x.Rows : x.Rows.Where(only).ToList(), field, function)).ToList();
             if (only is not null && function == Summary.Count) values = values.Select(v => v == 0 ? null : v).ToList();
-            return new(name, values.Select(v => (double?)v).ToList(), values.Select(v => v is { } n ? ValueFormatter.Format(format.Format.Decimals is null ? Math.Round(n, 2) : n, format) : "").ToList());
+            return new(name, values.Select(v => (double?)v).ToList(), values.Select(v => v is { } n ? ValueFormatter.Format(format.Format.Decimals is null ? Math.Round(n, 2) : n, format) : "").ToList()) { Format = XlsxExporter.NumberFormat(format, function == Summary.Count ? 0 : 0m) };
         }
         List<ChartSeries> series;
         if (g.Kind == ChartKind.Pie || g.SeriesBy is null && g.Second is null) series = [Series(value, g.Field, g.Function, null)];
