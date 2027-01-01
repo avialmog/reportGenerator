@@ -148,3 +148,4 @@ td.toned{color:var(--tone)}@media screen{[data-theme=dark] td.toned{color:color-
 .screenHead{display:flex;flex-wrap:wrap;gap:14px;align-items:center;border-bottom:1px solid var(--line);padding-bottom:10px}.screenHead h1{margin:0;font-size:20px}.screenHead h1:focus{outline:none}
 body.noSource .source{display:none}body.noSource .layout{grid-template-columns:minmax(0,1fr)}
 @media (max-width:800px){.bar .group{flex-wrap:wrap}.name{flex:1 1 100%}}
+.split{display:flex}.split button:first-child{border-start-end-radius:0;border-end-end-radius:0}.split button:last-child{border-start-start-radius:0;border-end-start-radius:0;border-inline-start-color:var(--on);padding:5px 9px}
