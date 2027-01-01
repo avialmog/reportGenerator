@@ -204,6 +204,7 @@ const HELP = [
 - Ctrl+S: שמירה
 - Ctrl+O: פתיחה
 - Ctrl+E: ייצוא
+- Ctrl+P: הדפסה
 - Ctrl+Alt+N: דוח חדש
 - Ctrl+Enter: הרצה, מתוך תיבת השאילתה
 - F5: הרצה, בתוכנת Windows בלבד

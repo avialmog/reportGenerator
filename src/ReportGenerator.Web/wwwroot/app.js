@@ -879,7 +879,7 @@ function queryPanel() {
   });
   const used = undefinedParameters();
   return [hint("אפשר לכתוב פקודת SELECT אחת. לחיצה על שדה ברשימת הטבלאות, או גרירה שלו לכאן, מצרפת אותו לשאילתה, יחד עם הקישור לטבלה שלו. פרמטרים של הדוח כותבים עם @ לפני השם, ופרמטר עם כמה ערכים כך: IN (SELECT value FROM OPENJSON(@שם)). השאילתה נבדקת מול המסד גם לפני כל הרצה."), area,
-    el("div", { className: "row" }, check, button("הרצה", startRun, { className: "main", title: "Ctrl+Enter" }),
+    el("div", { className: "row" }, check, button("הרצה", () => startRun(), { className: "main", title: "Ctrl+Enter" }),
       built && built.sql === null ? button("חזרה לבנייה האוטומטית", () => { if (!confirm("השינויים בשאילתה יאבדו. לחזור?")) return; report = { ...built, id: report.id, name: report.name, database: report.database }; built = null; clearResult(); changed({ replan: true }); }) : null,
       ...used.map(n => button(`הגדרת הפרמטר ${n}`, () => parameterDialog(null, n)))), message];
 }
