@@ -43,7 +43,7 @@ const fromDatabase = f => !!f.table || !!f.formula || !!f.calc; // שדה מטב
 // ---- תיאורים מהמילון: של השדה בטבלה, אחר כך של שם השדה בכל מקום, ואחר כך התיאור ששמור ב-SQL Server ----
 let words = { tables: new Map(), fields: new Map(), topics: new Map() };
 let savedLinks = [], savedCatalog = { onlyTopics: false, hiddenTables: [], hiddenFields: [] }, savedDates = {};
-const setWords = d => { savedLinks = d.links || []; if (d.catalog) savedCatalog = d.catalog; savedDates = d.dates || {}; savedFormulas = d.formulas || []; savedCalcs = d.calcs || []; words = Object.fromEntries(["tables", "fields", "topics"].map(k => [k, new Map(Object.entries(d[k] || {}).map(([n, v]) => [n.toLowerCase(), v]))])); };
+const setWords = d => { codesOf = null; savedLinks = d.links || []; if (d.catalog) savedCatalog = d.catalog; savedDates = d.dates || {}; savedFormulas = d.formulas || []; savedCalcs = d.calcs || []; words = Object.fromEntries(["tables", "fields", "topics"].map(k => [k, new Map(Object.entries(d[k] || {}).map(([n, v]) => [n.toLowerCase(), v]))])); };
 const plainWords = () => ({ ...Object.fromEntries(["tables", "fields", "topics"].map(k => [k, Object.fromEntries(words[k])])), links: savedLinks.map(l => ({ ...l })), catalog: savedCatalog, dates: savedDates, formulas: savedFormulas, calcs: savedCalcs });
 async function saveWords(d, relink = false) { setWords(await json("/api/dictionary", d, { method: "PUT" })); if (relink) schema = await json(`/api/schema?database=${encodeURIComponent(database)}`); changed({ replan: true }); }
 const topicOf = t => words.topics.get(t.id.toLowerCase()) || "";
@@ -64,7 +64,7 @@ function toServer() {
   const proc = report.procedure;
   return {
     name: report.name || null, database: report.database || null,
-    fields: report.fields.map(f => ({ table: f.table, column: f.column, header: f.header || describe(f.table, f.column) || null, aggregate: f.aggregate, format: f.format, functions: f.functions, formula: f.formula || null, script: f.script || null, calc: f.calc || null, disabled: !!f.disabled })),
+    fields: report.fields.map(f => ({ table: f.table, column: f.column, header: f.header || describe(f.table, f.column) || null, aggregate: f.aggregate, format: f.format, functions: f.functions, formula: f.formula || null, script: f.script || null, calc: f.calc || null, disabled: !!f.disabled, via: f.via || null })),
     links: proc || report.sql !== null ? [] : report.links.filter(l => l.type === "cross" || !l.columns || (l.columns.length && l.columns.every(p => p.left && p.right))),
     filters: proc || report.sql !== null ? [] : report.filters.map(f => ({ table: f.table, column: f.column, operator: f.operator, value: f.parameter ? null : f.value, parameter: f.parameter || null, valueKind: !f.parameter && column(f)?.kind !== "date" && numberDate(f) !== "none" && !["isEmpty", "isNotEmpty"].includes(f.operator) ? inputKind(f) : null, group: f.group || 0, disabled: !!f.disabled })),
     filterGroups: proc || report.sql !== null || !report.filterGroups.length ? null : report.filterGroups,
@@ -78,7 +78,7 @@ function toServer() {
   };
 }
 function fromServer(id, d) {
-  const fields = (d.fields || []).map(f => ({ uid: uid(), table: f.table || "", column: f.column, header: f.header || "", aggregate: f.aggregate || "none", format: f.format || {}, functions: f.functions || [], formula: f.formula || null, script: f.script || null, calc: f.calc || null, disabled: !!f.disabled }));
+  const fields = (d.fields || []).map(f => ({ uid: uid(), table: f.table || "", column: f.column, header: f.header || "", aggregate: f.aggregate || "none", format: f.format || {}, functions: f.functions || [], formula: f.formula || null, script: f.script || null, calc: f.calc || null, disabled: !!f.disabled, via: f.via || null }));
   // כותרת שהגיעה מהמילון לא נחשבת כותרת שנכתבה ביד, וכך היא מתעדכנת יחד איתו
   for (const f of fields) if (f.header && f.header === describe(f.table, f.column)) f.header = "";
   const items = list => (list || []).map(i => ({ uid: fields[i.field]?.uid, fn: i.function, label: i.label || "" }));
@@ -134,7 +134,7 @@ function drawTree() {
   for (const t of schema.tables) {
     if (show === "linked" && used.size && !used.has(t.id) && !near.has(t.id)) continue;
     if (show === "none" && linked.has(t.id)) continue;
-    const about = describeTable(t), hit = `${t.id} ${about} ${topicOf(t)}`.toLowerCase().includes(q), cols = t.columns.filter(c => hit || `${c.name} ${describe(t.id, c.name)}`.toLowerCase().includes(q));
+    const about = describeTable(t), hit = `${t.id} ${about} ${topicOf(t)}`.toLowerCase().includes(q), cols = t.columns.filter(c => hit || `${c.name} ${describe(t.id, c.name)} ${q && codeName(t, c) ? codeTitle(codeName(t, c)) : ""}`.toLowerCase().includes(q));
     if (cols.length) rows.push({ topic: topicOf(t), draw: () => tableItem(t, about, cols, opened.has(t.id) || (q !== "" && (!hit || rows.length <= 3)), used.has(t.id) ? "בדוח" : near.has(t.id) ? "מקושרת" : t.schema === "קובץ" ? "קובץ" : t.isView ? "תצוגה" : ""), used: used.has(t.id) });
   }
   // בלי נושאים הרשימה שטוחה. עם נושאים, טבלאות שלא שויכו מופיעות בסוף.
@@ -166,25 +166,50 @@ function tableItem(t, about, cols, open, tag) {
   return lazyDetails("table", [(about || short(t.id)) + " ", el("span", { className: "tag", textContent: tag })], open,
     () => columnList(t, cols), v => v ? opened.add(t.id) : opened.delete(t.id), short(t.id));
 }
-// שדות מזהים ומפתחות נדרשים בעיקר לקישור, ולכן הם מקופלים בסוף. בחיפוש, או כשאין שדות אחרים, הכול מוצג.
+// שדות מזהים ומפתחות נדרשים בעיקר לקישור, ולכן הם מקופלים בסוף. קוד שיש לו תיאור מוצג עם התיאור שלו. בחיפוש, או כשאין שדות אחרים, הכול מוצג.
 const SYMBOLS = { text: "א", integer: "#", decimal: "#", date: "◷", boolean: "✓", other: "•" }, keysOpen = new Set();
 function columnList(t, cols) {
-  const keys = new Set(schema.foreignKeys.flatMap(k => k.child === t.id ? k.columns.map(p => p.left) : [])), technical = cols.filter(c => c.isKey || keys.has(c.name)), plain = cols.filter(c => !technical.includes(c));
-  const list = own => el("div", { className: "columns" }, ...own.map(c => columnItem(t, c)));
+  const keys = new Set(schema.foreignKeys.flatMap(k => k.child === t.id ? k.columns.map(p => p.left) : [])), technical = cols.filter(c => (c.isKey || keys.has(c.name)) && !codeName(t, c)), plain = cols.filter(c => !technical.includes(c));
+  const list = own => el("div", { className: "columns" }, ...own.flatMap(c => { const n = codeName(t, c); return n ? [columnItem(t, c), columnItem(n.table, n.column, t.id)] : [columnItem(t, c)]; }));
   if ($("search").value.trim() || !plain.length || technical.length < 2) return [list(cols)];
   return [list(plain), lazyDetails("keys", [`מזהים ומפתחות (${technical.length})`], keysOpen.has(t.id) || technical.some(c => report.fields.some(f => f.table === t.id && f.column === c.name)), () => [list(technical)], v => v ? keysOpen.add(t.id) : keysOpen.delete(t.id))];
 }
-function columnItem(t, c) {
-  const d = describe(t.id, c.name), text = [el("span", { className: "kind", textContent: SYMBOLS[c.kind], ariaHidden: "true" }), d || c.name];
+/**
+ * התיאור של קוד: שדה השם בטבלה שהקוד מצביע עליה. כשאותה טבלה מקושרת דרך שני קודים, כמו "נוצר על ידי" ו"אושר על ידי", אי אפשר לדעת לאיזה מהם השם שייך, ולכן אין תיאור.
+ * החישוב נשמר לכל מבנה, כי הרשימה נבנית מחדש אחרי כל שינוי.
+ */
+let codesOf = null, codes = new Map();
+function codeName(t, c) {
+  if (codesOf !== schema) {
+    codesOf = schema; codes = new Map();
+    const byId = new Map(schema.tables.map(x => [x.id, x])), pairs = new Map(), links = new Map(), keys = schema.foreignKeys.filter(k => k.child !== k.parent), pairOf = k => JSON.stringify([k.child, k.parent]);
+    for (const k of keys) {
+      pairs.set(pairOf(k), (pairs.get(pairOf(k)) || new Set()).add(JSON.stringify(k.columns.map(p => p.left))));
+      if (!links.has(k.child)) links.set(k.child, new Set()); for (const p of k.columns) links.get(k.child).add(p.left);
+    }
+    for (const k of keys) {
+      const code = JSON.stringify([k.child, k.columns[0]?.left]), parent = byId.get(k.parent);
+      if (k.columns.length !== 1 || !parent || codes.has(code) || pairs.get(pairOf(k)).size > 1) continue;
+      const texts = parent.columns.filter(x => x.kind === "text" && !x.isKey && x.name !== k.columns[0].right && !links.get(parent.id)?.has(x.name) && (x.numberDate || "none") === "none");
+      // טבלה קטנה היא טבלת שמות גם כשהשדה לא נקרא "שם". בטבלה גדולה שדה טקסט כלשהו הוא לא בהכרח התיאור.
+      const name = texts.find(x => /name|title|desc|shem|teur|שם|תיאור|תאור/i.test(`${x.name} ${describe(parent.id, x.name)}`)) || (parent.columns.length <= 3 ? texts[0] : null); if (name) codes.set(code, { table: parent, column: name });
+    }
+  }
+  return codes.get(JSON.stringify([t.id, c.name]));
+}
+const codeTitle = n => describe(n.table.id, n.column.name) || `${n.column.name} (${describeTable(n.table) || short(n.table.id)})`;
+/** via: הטבלה שהשדה מוצג בה כתיאור של קוד */
+function columnItem(t, c, via = null) {
+  const d = via ? codeTitle({ table: t, column: c }) : describe(t.id, c.name), text = [el("span", { className: "kind", textContent: SYMBOLS[c.kind], ariaHidden: "true" }), d || c.name];
   let item;
   if (report.sql !== null) item = el("button", { type: "button", className: "add", title: "לחיצה או גרירה מצרפות את השדה לשאילתה", onclick: () => addToQuery(t, c) }, "+ ", ...text);
   else {
     const box = el("input", { type: "checkbox", checked: report.fields.some(f => f.table === t.id && f.column === c.name) });
-    box.onchange = () => { if (box.checked) return addField(t.id, c.name); report.fields.filter(f => f.table === t.id && f.column === c.name).forEach(dropField); changed({ replan: true }); };
+    box.onchange = () => { if (box.checked) return addField(t.id, c.name, undefined, via); report.fields.filter(f => f.table === t.id && f.column === c.name).forEach(dropField); changed({ replan: true }); };
     item = el("label", {}, box, el("span", {}, ...text));
   }
-  item.title = `${c.name}: ${KINDS[c.kind]}${c.isKey ? ", מפתח" : ""}`; item.draggable = true;
-  item.ondragstart = e => { incoming = { table: t, column: c }; e.dataTransfer.effectAllowed = "copy"; e.dataTransfer.setData("text/plain", `${quote(t.schema)}.${quote(t.name)}.${quote(c.name)}`); document.body.classList.add("dragging"); };
+  item.title = `${c.name}: ${KINDS[c.kind]}${c.isKey ? ", מפתח" : ""}${via ? `, מהטבלה ${short(t.id)}` : ""}`; item.draggable = true; if (via) item.classList.add("codeName");
+  item.ondragstart = e => { incoming = { table: t, column: c, via }; e.dataTransfer.effectAllowed = "copy"; e.dataTransfer.setData("text/plain", `${quote(t.schema)}.${quote(t.name)}.${quote(c.name)}`); document.body.classList.add("dragging"); };
   item.ondragend = () => { incoming = null; document.body.classList.remove("dragging"); clearDrop(); };
   return item;
 }
@@ -201,22 +226,22 @@ $("design").addEventListener("dragleave", e => { if (incoming && !$("design").co
 $("design").addEventListener("drop", e => {
   if (!incoming) return;
   e.preventDefault();
-  const { table: t, column: c } = incoming, row = tab === "fields" && e.target.closest("#panel .item"); incoming = null; document.body.classList.remove("dragging"); clearDrop();
+  const { table: t, column: c, via } = incoming, row = tab === "fields" && e.target.closest("#panel .item"); incoming = null; document.body.classList.remove("dragging"); clearDrop();
   if (report.sql !== null) return addToQuery(t, c);
   if (tab === "filters" && !report.procedure) { report.filters.push({ table: t.id, column: c.name, operator: "equal", value: "", parameter: null }); return changed({ replan: true }); }
   const at = row ? [...$("panel").querySelectorAll(".item")].indexOf(row) : undefined;
   if (tab === "groups" && !report.procedure) {
-    if (!report.fields.some(f => f.table === t.id && f.column === c.name)) addField(t.id, c.name);
+    if (!report.fields.some(f => f.table === t.id && f.column === c.name)) addField(t.id, c.name, undefined, via);
     const f = report.fields.find(f => f.table === t.id && f.column === c.name);
     if (!report.groups.some(g => g.uid === f.uid)) report.groups.push({ uid: f.uid, descending: false, pageBreak: false, header: [], footer: [] });
     return changed({ replan: true });
   }
-  addField(t.id, c.name, at);
+  addField(t.id, c.name, at, via);
   if (tab !== "fields") { tab = "fields"; drawTabs(); drawPanel(); }
 });
-function addField(tableId, columnName, at = report.fields.length) {
+function addField(tableId, columnName, at = report.fields.length, via = null) {
   if (report.procedure) { if (!confirm("בחירת שדות מהטבלאות תחליף את הדוח שמבוסס על הפרוצדורה. להמשיך?")) return drawTree(); report = { ...empty(), id: null, name: report.name }; clearResult(); }
-  report.fields.splice(Math.min(at, report.fields.length), 0, { uid: uid(), table: tableId, column: columnName, header: "", aggregate: "none", format: {}, functions: [] });
+  report.fields.splice(Math.min(at, report.fields.length), 0, { uid: uid(), table: tableId, column: columnName, header: "", aggregate: "none", format: {}, functions: [], via });
   changed({ replan: true });
 }
 function removeField(f) { if (f) { dropField(f); changed({ replan: true }); } }
@@ -660,13 +685,15 @@ function fieldsDialog() {
   // שדה מחושב, או שדה שמופיע פעמיים, נשמר לפי המזהה שלו
   const items = new Map(); let picked = report.fields.map(f => { const k = f.table && ![...items.values()].some(x => x.table === f.table && x.column === f.column) ? key(f.table, f.column) : f.uid; items.set(k, f); return k; });
   let current = own[0] || tables[0]?.id || ""; const holder = el("div");
-  const draw = () => { const t = table(current); holder.replaceChildren(dualList([...(t?.columns || []).map(c => ({ value: key(t.id, c.name), label: fieldName(t.id, c.name) })), ...picked.filter(k => !t || !k.startsWith(`["${t.id}"`)).map(k => { const f = items.get(k); const [a, b] = f ? [f.table, f.column] : JSON.parse(k); return { value: k, label: f ? title(f) + (f.table ? ` (${short(f.table)})` : "") : `${fieldName(a, b)}, ${short(a)}` }; })], picked, v => {
+  const via = new Map(); // התיאור של קוד, והטבלה שהוא נבחר ממנה
+  const draw = () => { const t = table(current), own = (t?.columns || []).flatMap(c => { const x = { value: key(t.id, c.name), label: fieldName(t.id, c.name) }, n = codeName(t, c); if (!n) return [x]; const k = key(n.table.id, n.column.name); if (!via.has(k)) via.set(k, t.id); return [x, { value: k, label: codeTitle(n) }]; });
+    holder.replaceChildren(dualList([...own, ...picked.filter(k => !own.some(o => o.value === k)).map(k => { const f = items.get(k); const [a, b] = f ? [f.table, f.column] : JSON.parse(k); return { value: k, label: f ? title(f) + (f.table ? ` (${short(f.table)})` : "") : `${fieldName(a, b)}, ${short(a)}` }; })], picked, v => {
     // מה שהוסר ושייך לטבלה אחרת לא צריך לחזור לרשימה של הטבלה הזו
-    const gone = picked.filter(k => !v.includes(k) && (!t || !k.startsWith(`["${t.id}"`))); picked = v; if (gone.length) draw();
+    const gone = picked.filter(k => !v.includes(k) && (!t || !k.startsWith(`["${t.id}"`))); for (const k of v) if (!picked.includes(k) && via.has(k) && own.some(o => o.value === k)) via.set(k, t.id === JSON.parse(k)[0] ? null : t.id); picked = v; if (gone.length) draw();
   }, { ordered: true, names: ["שדות בטבלה", "שדות בדוח"], label: "שדות" })); };
   draw();
   dialog("בחירת שדות", "אישור", [labeled("טבלה", select(tables.map(t => [t.id, tableName(t.id) + (order(t) === 1 ? " - מקושרת" : "")]), current, v => { current = v; draw(); })), holder], () => {
-    const next = picked.map(k => { if (items.has(k)) return items.get(k); const [t, c] = JSON.parse(k); return { uid: uid(), table: t, column: c, header: "", aggregate: "none", format: {}, functions: [] }; });
+    const next = picked.map(k => { if (items.has(k)) return items.get(k); const [t, c] = JSON.parse(k); return { uid: uid(), table: t, column: c, header: "", aggregate: "none", format: {}, functions: [], via: via.get(k) || null }; });
     for (const f of report.fields.filter(f => !next.includes(f))) dropField(f);
     report.fields = next; changed({ replan: true });
   });

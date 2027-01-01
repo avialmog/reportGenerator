@@ -14,7 +14,7 @@ public static class JoinPlanner
     public static JoinPlan Plan(DatabaseSchema schema, ReportDefinition report)
     {
         // גם טבלה שמופיעה רק בסינון חייבת להיות מחוברת
-        var wanted = report.Fields.Where(f => f.Script is null).SelectMany(f => f.Calc is not null ? f.Calc.OuterTables() : f.Formula is null ? [f.Table] : Formula.Tables(schema, f.Formula)).Concat((report.Filters ?? []).Select(f => f.Table)).Distinct().ToList();
+        var wanted = report.Fields.Where(f => f.Script is null).SelectMany(f => f.Calc is not null ? f.Calc.OuterTables() : f.Formula is null ? (string.IsNullOrEmpty(f.Via) ? new[] { f.Table } : [f.Via, f.Table]) : Formula.Tables(schema, f.Formula)).Concat((report.Filters ?? []).Select(f => f.Table)).Distinct().ToList();
         if (wanted.Count == 0) throw new ReportException("יש לבחור לפחות שדה אחד מטבלה.");
         foreach (var t in wanted) schema.GetTable(t);
 
