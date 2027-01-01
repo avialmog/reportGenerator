@@ -1090,8 +1090,8 @@ if (Environment.GetEnvironmentVariable("REPORT_TEST_CONNECTION") is { Length: > 
     await Test("מד על SQL Server", async () =>
     {
         var runner = new ReportRunner(database, config, new Microsoft.Extensions.Caching.Memory.MemoryCache(new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions { SizeLimit = 100000 }), engine);
-        ReportDefinition r = new(null, [F("Customers", "Name"), F("OrderLines", "LineTotal", Aggregate.Sum)], Gauges: [new(1, Max: 10000), new(1, By: 0)]); var o = await runner.RunAsync(UserAccess.Full, r, null, 100, null, false, default);
-        Equal(110.1, o.Gauges[0].Gauges[0].Percent!.Value); Equal(GaugeLevel.Good, o.Gauges[0].Gauges[0].Level); Equal(o.Raw.Rows.Count, o.Gauges[1].Gauges.Count);
+        ReportDefinition r = new(null, [F("Customers", "Name"), F("OrderLines", "LineTotal", Aggregate.Sum)], Gauges: [new(1, Max: 22010, Low: 20, High: 50), new(1, By: 0)]); var o = await runner.RunAsync(UserAccess.Full, r, null, 100, null, false, default);
+        Equal(50.0, o.Gauges[0].Gauges[0].Percent!.Value); Equal(GaugeLevel.Good, o.Gauges[0].Gauges[0].Level); Equal(o.Raw.Rows.Count, o.Gauges[1].Gauges.Count);
     });
     await Test("סיכום של טבלה אחרת על SQL Server", async () =>
     {
