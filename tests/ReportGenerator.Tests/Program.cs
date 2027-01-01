@@ -625,7 +625,7 @@ await Test("המרה ל-PDF עם LibreOffice", async () =>
 await Sync("המדריך למשתמש תואם לממשק", () =>
 {
     static string Read(string name) { using var r = new StreamReader(typeof(ReportServer).Assembly.GetManifestResourceStream("ReportGenerator.Web.wwwroot." + name)!); return r.ReadToEnd(); }
-    var (help, ui) = (Read("help.js"), Read("app.js") + Read("index.html")); help = help[help.IndexOf("const HELP = ")..help.IndexOf("// ---- החלון ----")];
+    var (help, ui) = (Read("help.js"), Read("app.js") + Read("report.html") + Read("index.html")); help = help[help.IndexOf("const HELP = ")..help.IndexOf("// ---- החלון ----")];
     var ids = Regex.Matches(help, "\\{ id: \"(\\w+)\"").Select(m => m.Groups[1].Value).ToList(); Equal(ids.Count, ids.Distinct().Count());
     Equal("", string.Join(", ", Regex.Matches(help, @"\*\*([^*]+)\*\*").Select(m => m.Groups[1].Value).Distinct().Where(x => !ui.Contains($"\"{x}\"") && !ui.Contains($">{x}<"))));
     Equal("", string.Join(", ", Regex.Matches(help, @"\[\[(\w+)\|").Select(m => m.Groups[1].Value).Distinct().Except(ids)));
@@ -744,6 +744,31 @@ await Sync("תיאור של קוד מביא איתו את הטבלה של הקו
     ReportDefinition name = new(null, [F("Customers", "Name") with { Via = "dbo.Orders" }]); var plan = JoinPlanner.Plan(schema, name);
     Equal("dbo.Orders", plan.Root); Equal("dbo.Customers", plan.Steps.Single().Right); Equal("dbo.Customers", JoinPlanner.Plan(schema, new(null, [F("Customers", "Name")])).Root);
     var back = JsonSerializer.Deserialize<ReportDefinition>(JsonSerializer.Serialize(name, Json.Options), Json.Options)!; Equal("dbo.Orders", back.Fields[0].Via);
+});
+
+await Sync("גרפים", () =>
+{
+    OutputColumn[] columns = [new("חברה", FieldKind.Text, new()), new("שנה", FieldKind.Integer, new()), new("סכום", FieldKind.Decimal, new()), new("יעד", FieldKind.Decimal, new())];
+    Chart Build(GaugeSettings g, params object?[][] rows) => GaugeBuilder.Build(new(columns, rows, false), new(null, [], Gauges: [g]))[0].Chart!;
+    object?[][] rows = [["ב", 2026, 10m, 5m], ["א", 2025, 30m, 20m], ["ב", 2025, 5m, 5m], [null, 2025, null, 1m]];
+    var basic = new GaugeSettings(2, Summary.Sum, null, 0, Kind: ChartKind.Column);
+    var c = Build(basic, rows);
+    Equal("סכום לפי חברה", c.Title); Equal("ב,א,(ריק)", string.Join(",", c.Categories)); Equal("15,30,", string.Join(",", c.Series[0].Values));
+    Equal("א,ב,(ריק)", string.Join(",", Build(basic with { ByValue = true }, rows).Categories));
+    // סדרה לכל ערך: אין נתון זה לא אפס
+    c = Build(basic with { SeriesBy = 1 }, rows); Equal("2026,2025", string.Join(",", c.Series.Select(s => s.Name))); Equal(null, c.Series[0].Values[1]); Equal(30.0, c.Series[1].Values[1]);
+    c = Build(basic with { Second = 3 }, rows); Equal("סכום,יעד", string.Join(",", c.Series.Select(s => s.Name))); Equal(20.0, c.Series[1].Values[1]);
+    Equal("2,1,0", string.Join(",", Build(basic with { Function = Summary.Count }, rows).Series[0].Values));
+    // קו מסודר לפי השנה, גם כשהדוח לא
+    Equal("2025,2026", string.Join(",", Build(basic with { Kind = ChartKind.Line, By = 1 }, rows).Categories));
+    // עוגה: החלקים הקטנים מצורפים, והסכום נשמר
+    var many = Enumerable.Range(1, 9).Select(i => new object?[] { "ח" + i, i, (decimal)i, 0m }).Append(["ח0", 0, -4m, 0m]).ToArray();
+    c = Build(basic with { Kind = ChartKind.Pie }, many); Equal(6, c.Categories.Count); Equal("אחר", c.Categories[5]); Equal(45.0, c.Series[0].Values.Sum()); Equal(1, c.Notes.Count);
+    c = Build(basic with { SeriesBy = 1 }, many); Equal(8, c.Series.Count); Equal(1, c.Notes.Count);
+    c = Build(basic, Enumerable.Range(0, 55).Select(i => new object?[] { $"{i}", i, 1m, 1m }).ToArray()); Equal(40, c.Categories.Count); Equal(1, c.Notes.Count);
+    Throws("לפי איזה שדה", () => Build(basic with { By = null }, rows)); Throws("עוגה", () => Build(basic with { Kind = ChartKind.Pie, Function = Summary.Average }, rows));
+    // דוח שנשמר לפני שהיו גרפים נשאר עם מדים
+    Equal(ChartKind.Gauge, JsonSerializer.Deserialize<ReportDefinition>("""{"fields":[],"gauges":[{"field":1,"function":"sum"}]}""", Json.Options)!.Gauges![0].Kind);
 });
 
 await Sync("מדים", () =>

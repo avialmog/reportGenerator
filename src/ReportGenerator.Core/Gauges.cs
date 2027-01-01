@@ -8,8 +8,18 @@ namespace ReportGenerator.Core;
 /// <param name="MaxField">סוף הסקלה נלקח משדה, למשל יעד. הוא מסוכם כמו הערך.</param>
 /// <param name="Low">עד האחוז הזה מהסקלה הוא האזור הראשון, ומ-High האחרון. כשאחד מהם חסר אין אזורי צבע.</param>
 /// <param name="LowIsGood">ערך נמוך הוא הטוב, למשל ימי מחלה.</param>
+/// <param name="SeriesBy">בגרף: סדרה נפרדת לכל ערך של השדה הזה.</param>
+/// <param name="Second">בגרף: שדה נוסף שמוצג לצד הערך, למשל יעד ליד ביצוע.</param>
+/// <param name="ByValue">בגרף: מהגדול לקטן, ולא לפי הסדר בדוח.</param>
 public sealed record GaugeSettings(int Field, Summary Function = Summary.Sum, string? Title = null, int? By = null, decimal Min = 0, decimal? Max = null, int? MaxField = null,
-    int? Low = 50, int? High = 80, bool LowIsGood = false);
+    int? Low = 50, int? High = 80, bool LowIsGood = false,
+    ChartKind Kind = ChartKind.Gauge, int? SeriesBy = null, int? Second = null, bool ByValue = false);
+
+/// <summary>Gauge הוא ברירת המחדל, כי דוחות שנשמרו לפני שהיו גרפים מכילים רק מדים.</summary>
+public enum ChartKind { Gauge, Column, Bar, Line, Pie }
+public sealed record ChartSeries(string Name, IReadOnlyList<double?> Values, IReadOnlyList<string> Texts);
+/// <param name="Notes">מה לא מוצג, ולמה.</param>
+public sealed record Chart(ChartKind Kind, string Title, IReadOnlyList<string> Categories, IReadOnlyList<ChartSeries> Series, IReadOnlyList<string> Notes);
 
 public enum GaugeLevel { None, Bad, Middle, Good }
 public sealed record GaugeZone(double From, double To, GaugeLevel Level);
@@ -19,17 +29,17 @@ public sealed record GaugeZone(double From, double To, GaugeLevel Level);
 public sealed record Gauge(string Title, string? Group, string Text, string MinText, string MaxText, double? Position, double? Percent, GaugeLevel Level, IReadOnlyList<GaugeZone> Zones);
 
 /// <param name="More">כמה ערכים של By לא מוצגים.</param>
-public sealed record GaugeSet(IReadOnlyList<Gauge> Gauges, int More, bool Partial);
+public sealed record GaugeSet(IReadOnlyList<Gauge> Gauges, int More, bool Partial, Chart? Chart = null);
 
-public static class GaugeBuilder
+public static partial class GaugeBuilder
 {
     public const int MaxGauges = 12, MaxGroups = 48;
 
     public static IReadOnlyList<GaugeSet> Build(ReportResult result, ReportDefinition report)
     {
         var all = report.Gauges ?? [];
-        if (all.Count > MaxGauges) throw new ReportException($"אפשר להגדיר עד {MaxGauges} מדים בדוח.");
-        return all.Select(g => Build(result, g)).ToList();
+        if (all.Count > MaxGauges) throw new ReportException($"אפשר להגדיר עד {MaxGauges} גרפים בדוח.");
+        return all.Select(g => g.Kind == ChartKind.Gauge ? Build(result, g) : new GaugeSet([], 0, result.Truncated, Chart(result, g))).ToList();
     }
 
     private static GaugeSet Build(ReportResult result, GaugeSettings g)

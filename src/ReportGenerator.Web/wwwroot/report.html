@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>מחולל דוחות</title>
+<link rel="icon" href="icon.svg">
+<script src="theme.js"></script>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="bar">
+  <strong class="brand">מחולל דוחות</strong>
+  <input id="name" class="name" placeholder="שם הדוח" aria-label="שם הדוח" maxlength="100">
+  <label class="group db">מסד נתונים <select id="database"></select></label>
+  <span class="group"><button id="new">חדש</button><button id="open">פתיחה</button><button id="save">שמירה</button><button id="combine" title="הרצה של כמה דוחות או שאילתות יחד, לחוד או עם UNION">שילוב שאילתות…</button><button id="schedules" title="הרצה אוטומטית של דוחות שמורים">תזמון…</button><button id="api">API</button><button id="users" hidden>משתמשים</button></span>
+  <span class="group end"><button id="letters" disabled>מכתבים…</button><button id="printReport" title="Ctrl+P" disabled>הדפסה…</button><button id="export" disabled>ייצוא…</button><span class="split"><button id="run" class="main">הרצה</button><button id="runTo" class="main" title="הרצה עם בחירת פלט: מסך, Excel, PDF או מדפסת" aria-label="הרצה עם בחירת פלט">▾</button></span><button id="helpButton" title="עזרה על המסך הנוכחי (F1)">עזרה</button><select id="theme" aria-label="מראה" title="מראה"><option value="system">מראה: לפי המערכת</option><option value="light">מראה: בהיר</option><option value="dark">מראה: כהה</option></select></span>
+  <span id="account" class="group" hidden><span id="userName"></span><button id="logout" class="small">יציאה</button></span>
+</header>
+<form id="login" class="card" hidden><h1>מחולל דוחות</h1><label>שם משתמש<input id="loginName" autocomplete="username" required></label><label>סיסמה<input id="loginPassword" type="password" autocomplete="current-password" required></label><p id="loginError" class="notice error" role="alert" hidden></p><button class="main">כניסה</button></form>
+<div id="status" class="status" role="status" hidden><span class="spin" aria-hidden="true"></span><progress id="bar" max="100" aria-label="התקדמות" hidden></progress><span id="statusText"></span><button id="cancel">ביטול</button></div>
+<div id="error" class="notice error" role="alert" hidden></div>
+<div id="partBar" class="notice part" hidden><span id="partText" class="grow"></span><button id="partDone" class="main">סיום וחזרה לשילוב</button><button id="partCancel">ביטול השינויים</button></div>
+<div id="combineBar" class="notice part" hidden><span class="grow">פתוח שילוב של כמה שאילתות.</span><button id="combineLeave"></button></div>
+<div class="layout">
+  <aside class="source">
+    <div class="tabs" role="tablist"><button id="srcTables" role="tab">טבלאות</button><button id="srcProcs" role="tab">פרוצדורות</button><button id="files" class="small" title="טעינת Excel, טקסט, XML או JSON כטבלה">קבצים…</button><button id="refresh" class="small" title="קריאה מחדש של מבנה המסד">רענון</button><button id="dictionary" class="small" title="אילו טבלאות ושדות נכללים, תיאורים בעברית ונושאים">ניהול</button></div>
+    <input id="search" type="search" placeholder="חיפוש טבלה, שדה או תיאור" aria-label="חיפוש">
+    <select id="show" aria-label="אילו טבלאות להציג"><option value="">כל הטבלאות</option><option value="linked">מקושרות לדוח</option><option value="none">ללא קישורים</option></select>
+    <div id="tree"></div>
+  </aside>
+  <main>
+    <nav id="screens" class="screens" aria-label="הגדרות הדוח"></nav>
+    <section class="card" id="design">
+      <div id="screenHead" class="screenHead" hidden><button id="screenBack">חזרה לדוח</button><h1 id="screenTitle" tabindex="-1"></h1></div>
+      <div class="tabs" id="tabs" role="tablist"></div>
+      <div id="panel"></div>
+    </section>
+    <section class="card result" id="result">
+      <div class="row resultBar"><strong class="grow">תוצאות</strong><label class="group db">תצוגה <select id="viewAs"><option value="table">טבלה</option><option value="json">JSON</option><option value="xml">XML</option></select></label><button id="wide" class="small" aria-pressed="false" title="Esc ליציאה">מסך מלא</button></div>
+      <div id="stale" class="notice" hidden>הדוח השתנה מאז ההרצה האחרונה. <button id="rerun">הרצה מחדש</button></div>
+      <div id="used" class="row" hidden><span id="usedText"></span><button id="changeValues" class="small">שינוי ערכים והרצה</button></div>
+      <div id="views" class="tabs" role="tablist" hidden></div>
+      <div id="messages"></div>
+      <div id="output"><p class="hint">בוחרים שדות מהרשימה שבצד ולוחצים על הרצה.</p></div>
+      <pre id="rawOutput" dir="ltr" tabindex="0" aria-label="התוצאה כטקסט" hidden></pre>
+      <details id="sqlBox" hidden><summary>השאילתה שרצה</summary><pre id="sql" dir="ltr"></pre></details>
+    </section>
+  </main>
+</div>
+<dialog id="dialog"><form method="dialog"><div class="dlgHead"><h2 id="dlgTitle"></h2><button type="button" id="dlgHelp" class="small" aria-label="עזרה על החלון הזה" title="עזרה (F1)">?</button></div><div id="dlgBody"></div><p id="dlgError" class="notice error" role="alert" hidden></p><div class="actions"><button type="submit" id="dlgOk" class="main"></button><button type="button" id="dlgCancel">ביטול</button></div></form></dialog>
+<dialog id="help" aria-labelledby="helpTitle"><div class="dlgHead"><h2 id="helpTitle">עזרה</h2><button type="button" id="helpClose">סגירה</button></div>
+  <input id="helpSearch" type="search" placeholder="חיפוש בעזרה" aria-label="חיפוש בעזרה"><div class="helpLayout"><nav id="helpTopics" aria-label="נושאים"></nav><article id="helpText" tabindex="-1"></article></div></dialog>
+<div id="print"></div>
+<script src="app.js"></script>
+<script src="help.js"></script>
+</body>
+</html>

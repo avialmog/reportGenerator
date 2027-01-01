@@ -134,7 +134,7 @@ public static class LayoutBuilder
     }
 
     /// <summary>כמו ברירת המחדל של SQL Server: בלי הבדל בין אותיות גדולות לקטנות ובלי רווחים בסוף.</summary>
-    private static int Compare(object? a, object? b) => (a, b) switch
+    internal static int Compare(object? a, object? b) => (a, b) switch
     {
         (null, null) => 0,
         (null, _) => -1,

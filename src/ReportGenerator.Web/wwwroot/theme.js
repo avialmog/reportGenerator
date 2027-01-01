@@ -4,7 +4,8 @@
 const systemDark = matchMedia("(prefers-color-scheme: dark)");
 const themeChoice = () => /(?:^|; )theme=(light|dark)(?:;|$)/.exec(document.cookie)?.[1] || "system";
 const applyTheme = () => { const choice = themeChoice(); document.documentElement.dataset.theme = choice === "system" ? systemDark.matches ? "dark" : "light" : choice; const s = document.getElementById("theme"); if (s) s.value = choice; };
-function setTheme(choice) { document.cookie = `theme=${choice}; path=/; max-age=31536000; samesite=lax`; applyTheme(); }
+function setTheme(choice) { document.cookie = `theme=${choice}; path=/; max-age=31536000; samesite=lax`; applyTheme(); try { parent.reportTabs?.theme(); } catch { } }
+window.applyTheme = applyTheme; // הבחירה חלה על כל הלשוניות
 systemDark.addEventListener("change", applyTheme);
 applyTheme();
-addEventListener("DOMContentLoaded", () => { applyTheme(); document.getElementById("theme").onchange = e => setTheme(e.target.value); });
+addEventListener("DOMContentLoaded", () => { applyTheme(); const s = document.getElementById("theme"); if (s) s.onchange = e => setTheme(e.target.value); });
