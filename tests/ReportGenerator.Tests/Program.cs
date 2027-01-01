@@ -887,6 +887,23 @@ if (Environment.GetEnvironmentVariable("REPORT_TEST_CONNECTION") is { Length: > 
         var large = new SqlServerDatabase(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["ConnectionStrings:Default"] = connection + ";Initial Catalog=ReportDemoLarge" }).Build());
         var s = await large.GetSchemaAsync(null, false, UserAccess.Full, default); Equal(10, s.Tables.Count); Equal(9, s.ForeignKeys.Count); Equal(6, s.ForeignKeys.Count(k => k.Columns.Count == 4));
         foreach (var t in s.Tables) Equal(1000L, Convert.ToInt64((await large.QueryTextAsync(null, $"SELECT COUNT_BIG(*) FROM {t.Id}", [], 1, default)).Rows[0][0]));
+        // שמות בעברית מטבלאות במסד
+        await using (DbConnection db = new SqlConnection(connection + ";Initial Catalog=ReportDemoLarge"))
+        {
+            await db.OpenAsync(); await using var cmd = db.CreateCommand();
+            cmd.CommandText = """
+                CREATE TABLE dbo.Table_dt (tablename sysname NOT NULL, tablealias nvarchar(100) NULL, keycount int NOT NULL);
+                CREATE TABLE dbo.Table_columns (tablename sysname NOT NULL, columnname sysname NOT NULL, [index] int NOT NULL, columnalias nvarchar(100) NULL);
+                INSERT INTO dbo.Table_dt VALUES (N'employees', N' עובדים ', 4), (N'dbo.Loans', N'הלוואות', 1), (N'Branches', NULL, 2), (N'missing', N'חסרה', 1);
+                INSERT INTO dbo.Table_columns VALUES (N'Employees', N'lastname', 6, N'שם משפחה'), (N'dbo.Loans', N'Amount', 7, N'סכום'), (N'Employees', N'City', 9, N'');
+                EXEC sys.sp_addextendedproperty N'MS_Description', N'ישן', N'SCHEMA', N'dbo', N'TABLE', N'Employees';
+                EXEC sys.sp_addextendedproperty N'MS_Description', N'סניף מהתיאור', N'SCHEMA', N'dbo', N'TABLE', N'Branches';
+                """;
+            await cmd.ExecuteNonQueryAsync();
+        }
+        Equal(null, s.GetTable("dbo.Employees").Description); var named = await large.GetSchemaAsync(null, true, UserAccess.Full, default);
+        Equal("עובדים,הלוואות,סניף מהתיאור", string.Join(",", new[] { "Employees", "Loans", "Branches" }.Select(t => named.GetTable("dbo." + t).Description)));
+        Equal("שם משפחה", named.GetColumn("dbo.Employees", "LastName").Description); Equal("סכום", named.GetColumn("dbo.Loans", "Amount").Description); Equal(null, named.GetColumn("dbo.Salaries", "Net").Description);
         ReportDefinition r = new(null, [new("dbo.Salaries", "SalaryId"), new("dbo.Employees", "LastName"), new("dbo.Companies", "CompanyName")]);
         Equal(1000, (await large.QueryAsync(null, SqlBuilder.Build(s, r, JoinPlanner.Plan(s, r), 5000), 5000, default)).Rows.Count);
     });

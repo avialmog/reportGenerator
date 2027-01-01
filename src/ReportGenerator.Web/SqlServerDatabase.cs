@@ -117,13 +117,46 @@ public sealed class SqlServerDatabase(IConfiguration config, DictionaryStore? di
         {
             if (!refresh && entry.Schema is { } other) return other;
             await using var db = await OpenAsync(name, ct);
-            var tables = await ReadTablesAsync(db, ct);
+            var tables = await AliasesAsync(db, await ReadTablesAsync(db, ct), ct);
             var ids = tables.Select(t => t.Id).ToHashSet();
             var keys = (await ReadKeysAsync(db, ct)).Where(k => ids.Contains(k.Child) && ids.Contains(k.Parent)).ToList();
             var procedures = config.GetValue("Reports:AllowProcedures", true) ? await ReadProceduresAsync(db, ct) : [];
             return entry.Schema = new DatabaseSchema(tables, keys, procedures);
         }
         finally { entry.Lock.Release(); }
+    }
+
+    public const string AliasTables = "Table_dt", AliasColumns = "Table_columns";
+
+    /// <summary>
+    /// מסד יכול להחזיק את השמות בעברית בשתי טבלאות: Table_dt (tablename, tablealias, keycount) ו-Table_columns (tablename, columnname, index, columnalias).
+    /// הם גוברים על MS_Description, והמילון של התוכנה גובר עליהם. tablename הוא שם הטבלה, עם סכמה או בלעדיה.
+    /// </summary>
+    private async Task<IReadOnlyList<Table>> AliasesAsync(DbConnection db, IReadOnlyList<Table> tables, CancellationToken ct)
+    {
+        async Task<Dictionary<string, string>> Read(string name, params string[] columns)
+        {
+            var found = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            bool Has(Table t) => columns.All(c => t.Columns.Any(x => x.Name.Equals(c, StringComparison.OrdinalIgnoreCase)));
+            var source = tables.Where(t => t.Name.Equals(name, StringComparison.OrdinalIgnoreCase) && Has(t)).OrderByDescending(t => t.Schema == "dbo").FirstOrDefault();
+            if (source is null) return found;
+            try
+            {
+                await using var cmd = Command(db, $"SELECT {string.Join(", ", columns.Select(c => $"CONVERT(nvarchar(300), {SqlBuilder.Quote(source.Columns.First(x => x.Name.Equals(c, StringComparison.OrdinalIgnoreCase)).Name)})"))} FROM {SqlBuilder.Quote(source.Schema)}.{SqlBuilder.Quote(source.Name)}");
+                await using var reader = await cmd.ExecuteReaderAsync(ct);
+                while (await reader.ReadAsync(ct))
+                {
+                    var values = Enumerable.Range(0, columns.Length).Select(i => reader.IsDBNull(i) ? "" : new string(reader.GetString(i).Select(c => char.IsControl(c) ? ' ' : c).ToArray()).Trim()).ToList();
+                    if (values.All(v => v.Length > 0)) found[string.Join("\n", values.SkipLast(1))] = values[^1].Length > 100 ? values[^1][..100] : values[^1];
+                }
+            }
+            catch (SqlException) when (!ct.IsCancellationRequested) { found.Clear(); } // בלי הרשאה לקרוא אותן המסד עדיין נפתח, עם השמות המקוריים
+            return found;
+        }
+        var names = await Read(AliasTables, "tablename", "tablealias"); var fields = await Read(AliasColumns, "tablename", "columnname", "columnalias");
+        if (names.Count == 0 && fields.Count == 0) return tables;
+        string? Of(Dictionary<string, string> from, Table t, string rest) => from.GetValueOrDefault(t.Id + rest) ?? from.GetValueOrDefault(t.Name + rest);
+        return tables.Select(t => t with { Description = Of(names, t, "") ?? t.Description, Columns = t.Columns.Select(c => Of(fields, t, "\n" + c.Name) is { } alias ? c with { Description = alias } : c).ToList() }).ToList();
     }
 
     public async Task<ReportResult> QueryAsync(string? database, ReportQuery query, int limit, CancellationToken ct)
