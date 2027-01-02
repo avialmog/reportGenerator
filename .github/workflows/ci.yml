@@ -48,6 +48,7 @@ jobs:
         dotnet-version: 10.0.x
     - run: dotnet publish src/ReportGenerator.Desktop -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:DebugType=none -o out
     - run: dotnet build src/ReportGenerator.Runner -c Release -o out-runner
+    - run: dotnet publish src/ReportGenerator.Server -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:DebugType=none -o out-server
     - name: Install WebView2 if it is missing
       shell: pwsh
       run: |
@@ -76,6 +77,9 @@ jobs:
         if ($app.ExitCode -ne 0) { throw "Exit code $($app.ExitCode)" }
         Start-Sleep 2
         if (Get-Process ReportGenerator -ErrorAction SilentlyContinue) { throw 'The engine was left running' }
+    - name: Run the site in a window, then as a service
+      shell: pwsh
+      run: tests/server.ps1 out-server/ReportServer.exe
     - uses: actions/upload-artifact@v4
       if: always()
       with:
@@ -87,6 +91,7 @@ jobs:
         path: |
           out/ReportGenerator.exe
           out-runner/ReportRunner.exe
+          out-server/ReportServer.exe
 
   # מפרסם את התוכנה להורדה בלי התחברות, רק מ-main ורק אחרי שכל הבדיקות עברו
   release:
@@ -101,6 +106,6 @@ jobs:
       with:
         name: ReportGenerator-Windows
         path: out
-    - run: gh release create "build-${{ github.run_number }}" out/out/ReportGenerator.exe out/out-runner/ReportRunner.exe --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest --title "ReportGenerator ${{ github.run_number }}" --notes "Windows build of $GITHUB_SHA"
+    - run: gh release create "build-${{ github.run_number }}" out/out/ReportGenerator.exe out/out-runner/ReportRunner.exe out/out-server/ReportServer.exe --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest --title "ReportGenerator ${{ github.run_number }}" --notes "Windows build of $GITHUB_SHA"
       env:
         GH_TOKEN: ${{ github.token }}

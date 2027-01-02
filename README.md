@@ -57,11 +57,27 @@
    dotnet run
    ```
 
+### האתר כקובץ מוכן, וכ-Windows Service
+
+`ReportServer.exe` הוא האתר וה-API בקובץ אחד, בלי להתקין ‎.NET: [הורדה](https://github.com/avialmog/reportGenerator/releases/latest/download/ReportServer.exe). שמים אותו בתיקייה משלו, למשל `C:\ReportServer`.
+
+| פקודה | |
+| --- | --- |
+| `ReportServer.exe` | האתר רץ בחלון ונפתח בדפדפן. בפעם הראשונה הוא שואל על השרת והמסד |
+| `ReportServer.exe setup` | שינוי השרת והמסד |
+| `ReportServer.exe install` | התקנה והפעלה כ-Windows Service, שעולה עם המחשב |
+| `ReportServer.exe uninstall` | הסרה. הדוחות וההגדרות נשארים |
+
+- ההגדרות (`appsettings.Local.json`, עם מפתח API אקראי) והדוחות (`App_Data`) נמצאים ליד הקובץ. אחרי `install` רק מנהלי המחשב וה-Service יכולים לקרוא אותם.
+- ה-Service נקרא `ReportGeneratorServer` ורץ בחשבון `NT SERVICE\ReportGeneratorServer`. עם חיבור של Windows צריך לתת לחשבון הזה הרשאת קריאה במסד. כשהמסד במחשב אחר, ההרשאה היא לחשבון המחשב, `DOMAIN\COMPUTER$`. הפקודה `install` מציגה את השורה המתאימה.
+- עדכון גרסה: `uninstall`, החלפת הקובץ, `install`.
+- כל מי שנכנס למחשב עצמו, גם ב-RDP, יכול לפתוח את האתר, עד שמגדירים בו משתמשים.
+
 ### תוכנת Windows
 
 הקובץ `ReportGenerator.exe` נבנה ב-GitHub ולא דורש התקנה של ‎.NET: [הורדת הגרסה האחרונה](https://github.com/avialmog/reportGenerator/releases/latest/download/ReportGenerator.exe). גרסאות קודמות נמצאות בדף [Releases](https://github.com/avialmog/reportGenerator/releases). הקובץ לא חתום, ולכן Windows עשוי להציג אזהרה בהפעלה הראשונה. התוכנה משתמשת ב-[WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2), שמותקן מראש ב-Windows 11 ובדרך כלל גם ב-Windows 10.
 
-בהפעלה הראשונה נפתח מסך החיבורים (ואחר כך: תפריט **חיבורים**, **מסדי נתונים**). הסיסמאות נשמרות מוצפנות, ורק אותו משתמש באותו מחשב יכול לפענח אותן. הדוחות, המילון והחיבורים נמצאים ב-`%APPDATA%\ReportGenerator`. ה-API זמין רק בגרסת האתר.
+בהפעלה הראשונה נפתח מסך החיבורים (ואחר כך: תפריט **חיבורים**, **מסדי נתונים**). הסיסמאות נשמרות מוצפנות, ורק אותו משתמש באותו מחשב יכול לפענח אותן. הדוחות, המילון והחיבורים נמצאים ב-`%APPDATA%\ReportGenerator`. ה-API זמין רק בגרסת האתר (`ReportServer.exe`).
 
 מפתחים: `dotnet run --project src/ReportGenerator.Desktop` (ב-Windows בלבד).
 
@@ -274,6 +290,7 @@ SELECT EmployeeId FROM dbo.UserEmployees WHERE UserName = @user
 ## מבנה ובדיקות
 
 - `src/ReportGenerator.Core`: קישורים, בניית SQL, פרמטרים, סקריפטים, קבוצות וייצוא. בלי תלויות חיצוניות.
+- `src/ReportGenerator.Server`: ‏`ReportServer.exe`, האתר כקובץ אחד וכ-Windows Service.
 - `src/ReportGenerator.Web`: החיבור ל-SQL Server, הרצת JavaScript‏ (V8), ה-API והממשק.
 - `src/ReportGenerator.Desktop`: תוכנת Windows (WinForms), שמציגה את אותו ממשק.
 - `tests/ReportGenerator.Tests`: ‏`dotnet run --project tests/ReportGenerator.Tests`. ב-GitHub Actions רצות גם בדיקות מול SQL Server 2022.
