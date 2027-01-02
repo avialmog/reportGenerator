@@ -1350,10 +1350,11 @@ function parameterDialog(p, suggested = "") {
 
 // ---- הרצה ברקע: המסך נשאר פעיל, ואפשר לבטל ----
 let running = null;
+const newId = () => crypto.randomUUID?.() || "10000000-1000-4000-8000-100000000000".replace(/[018]/g, c => (c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16));
 /** total: כמה שורות צפויות, אם ידוע. action מקבל את האות לביטול ואת הכותרת שלפיה השרת מדווח על ההתקדמות. */
 async function work(text, action, total = 0) {
   running?.abort();
-  const control = running = new AbortController(), start = Date.now(), id = crypto.randomUUID?.() || "10000000-1000-4000-8000-100000000000".replace(/[018]/g, c => (c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16));
+  const control = running = new AbortController(), start = Date.now(), id = newId();
   let state = null, asking = false;
   const tick = () => { if (running === control) { const [percent, about] = progressOf(state, total); $("bar").hidden = false; if (percent === null) $("bar").removeAttribute("value"); else $("bar").value = percent; $("statusText").textContent = [`${text} ${Math.floor((Date.now() - start) / 1000)} שניות`, about, percent !== null && `${percent}%`].filter(Boolean).join("  |  "); } };
   const poll = async () => { if (asking || control.parts) return tick(); asking = true; try { const r = await fetch(`/api/progress/${id}`, { signal: control.signal }); if (r.status === 200) state = await r.json(); } catch { } finally { asking = false; } tick(); };
@@ -1544,10 +1545,13 @@ $("viewAs").onchange = applyView;
 // ---- התקדמות ----
 /** כמה שורות צפויות: לא יותר ממה שמותר להביא */
 const expected = (counted, limit) => counted?.rows != null && counted.exact ? Math.min(counted.rows, limit) : 0;
+const SCHEMA_STAGES = { "schema-connect": "מתחבר לשרת", "schema-tables": "קורא טבלאות ושדות", "schema-links": "קורא קישורים בין הטבלאות", "schema-procedures": "קורא פרוצדורות" };
 /** מחזיר [אחוז או null אם אי אפשר לדעת, תיאור] */
 function progressOf(s, total) {
   if (!s) return [null, ""];
   const n = x => x.toLocaleString("en"), percent = (a, b) => Math.min(100, Math.floor(a * 100 / b));
+  const reading = SCHEMA_STAGES[s.stage];
+  if (reading) return [s.total ? percent(s.done, s.total) : null, `${reading}${s.done ? `: ${n(s.done)}${s.total ? ` מתוך ${n(s.total)}` : ""}` : ""}`];
   if (s.stage === "parts") return [percent(s.done, s.total), `הסתיימו ${s.done} מתוך ${s.total} שאילתות`];
   if (s.stage === "file") return [null, `נקראו ${n(s.rows)} שורות, כותב את הקובץ`];
   if (s.stage === "letters") return [percent(s.done, s.total), `נוצרו ${n(s.done)} מתוך ${n(s.total)} מכתבים`];
@@ -2259,8 +2263,17 @@ $("dictionary").onclick = guard(dictionaryDialog);
 $("srcTables").onclick = () => { source = "tables"; drawTree(); };
 $("files").onclick = guard(() => filesDialog());
 $("srcProcs").onclick = () => { source = "procedures"; drawTree(); };
-const loadSchema = guard(async refresh => { $("tree").replaceChildren(hint("קורא את מבנה המסד…")); try { const wanted = database, s = await json(`/api/schema?database=${encodeURIComponent(wanted)}&refresh=${!!refresh}`); if (wanted !== database) return; schema = s; setWords(await json(`/api/dictionary?database=${encodeURIComponent(wanted)}`)); }
-  catch (e) { schema = { ...schema, tables: [], foreignKeys: [], procedures: [] }; throw e; } finally { drawTree(); } changed({ replan: true }); });
+/** ההתקדמות של קריאת המבנה, במקום שבו תופיע רשימת הטבלאות. מחזיר פונקציה שעוצרת את המעקב. */
+function schemaProgress(id) {
+  const bar = el("progress", { max: 100 }), text = el("p", { className: "hint" }), start = Date.now(); let asking = false, stopped = false;
+  bar.setAttribute("aria-label", "התקדמות קריאת המבנה"); $("tree").replaceChildren(el("div", { className: "reading" }, el("b", { textContent: "קורא את מבנה המסד" }), bar, text));
+  const draw = s => { const [percent, about] = s && SCHEMA_STAGES[s.stage] ? progressOf(s, 0) : [null, "מחכה לשרת"]; if (percent === null) bar.removeAttribute("value"); else bar.value = percent; text.textContent = [about, `${Math.floor((Date.now() - start) / 1000)} שניות`].join("  |  "); };
+  draw(null);
+  const timer = setInterval(async () => { if (asking) return; asking = true; try { const r = await fetch(`/api/progress/${id}`); if (!stopped && r.status === 200) draw(await r.json()); } catch { } finally { asking = false; } }, 300);
+  return () => { stopped = true; clearInterval(timer); };
+}
+const loadSchema = guard(async refresh => { const id = newId(), stop = schemaProgress(id), wanted = database; try { const s = await json(`/api/schema?database=${encodeURIComponent(wanted)}&refresh=${!!refresh}`, undefined, { headers: { "X-Progress-Id": id } }); if (wanted !== database) return; schema = s; setWords(await json(`/api/dictionary?database=${encodeURIComponent(wanted)}`)); }
+  catch (e) { schema = { ...schema, tables: [], foreignKeys: [], procedures: [] }; throw e; } finally { stop(); if (wanted === database) drawTree(); } changed({ replan: true }); });
 // גם רשימת המסדים נקראת מחדש, אחרי שינוי בקובץ ההגדרות
 $("refresh").onclick = guard(async () => { const before = databases.join("\n"); await loadDatabases(); if (databases.join("\n") !== before) useDatabase(databases.includes(database) ? database : databases[0] || ""); else await loadSchema(true); });
 // החלפת מסד משאירה את הדוח כמו שהוא, כדי שאפשר יהיה להריץ אותו על מסדים שונים

@@ -172,3 +172,4 @@ main:has(#stale:not([hidden])) #tabs :is([data-tab=result],[data-tab=charts])::a
 .chip{display:inline-flex;gap:6px;align-items:center;border:1px solid var(--line);border-radius:16px;padding:4px 10px;background:var(--card)}.chip.over{border-color:var(--main);box-shadow:3px 0 0 var(--main)}.chip .quiet{padding:0 4px}
 .report th.over{box-shadow:inset -3px 0 0 var(--main)}body.charts #resultGroups{display:none}#resultGroups .groupZone{margin:8px 0}@media (hover:none){#resultGroups .groupZone:not(:has(.chip)){display:none}}
 .copy{display:flex;gap:8px;align-items:start}.copy pre{flex:1;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere;margin:0}
+.reading{display:grid;gap:6px;padding:10px 4px}.reading progress{width:100%}

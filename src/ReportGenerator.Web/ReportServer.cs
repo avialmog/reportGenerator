@@ -21,9 +21,9 @@ public static class ReportServer
     private const string WindowCookie = "report-window";
 
     /// <param name="windowKey">מפתח חד-פעמי של חלון הדסקטופ. null באתר.</param>
-    public static WebApplication Build(WebApplicationOptions options, string? windowKey = null)
+    public static WebApplication Build(WebApplicationOptions options, string? windowKey = null, Action<WebApplicationBuilder>? configure = null)
     {
-        var builder = WebApplication.CreateBuilder(options);
+        var builder = WebApplication.CreateBuilder(options); configure?.Invoke(builder);
         var settingsFile = Path.Combine(builder.Environment.ContentRootPath, SettingsName);
         builder.Configuration.AddJsonFile(SettingsName, optional: true, reloadOnChange: true); // הגדרות מקומיות, לא נכנס ל-git
         builder.Configuration.AddEnvironmentVariables().AddCommandLine(options.Args ?? []);

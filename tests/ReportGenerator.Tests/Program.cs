@@ -1018,6 +1018,16 @@ if (Environment.GetEnvironmentVariable("REPORT_TEST_CONNECTION") is { Length: > 
     var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["ConnectionStrings:Default"] = connection + ";Initial Catalog=ReportDemo" }).Build();
     var database = new SqlServerDatabase(config);
     var real = await database.GetSchemaAsync(null, false, UserAccess.Full, default);
+    await Test("קריאת המבנה מדווחת על התקדמות", async () =>
+    {
+        var c = new Microsoft.AspNetCore.Http.DefaultHttpContext(); var id = Guid.NewGuid().ToString(); c.Request.Headers["X-Progress-Id"] = id;
+        await RunProgress.Track(c, async () =>
+        {
+            var seen = new HashSet<string>(); var reading = Task.Run(() => database.GetSchemaAsync(null, true, UserAccess.Full, default));
+            while (!reading.IsCompleted) { seen.Add(RunProgress.Find(id)!.View.ToString()!); await Task.Yield(); }
+            await reading; Equal(true, seen.Any(v => v.Contains("schema-tables") && !v.Contains("Total = 0"))); Contains("Stage = query", RunProgress.Find(id)!.View.ToString()!);
+        });
+    });
     await Test("מסד הבדיקות הגדול: 10 טבלאות, 1,000 רשומות בכל אחת, ומפתח של ארבעה שדות", async () =>
     {
         await using (DbConnection db = new SqlConnection(connection))
