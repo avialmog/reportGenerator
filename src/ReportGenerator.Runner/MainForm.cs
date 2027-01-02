@@ -163,15 +163,14 @@ namespace ReportGenerator.Runner
             ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.AutoSize;
             foreach (var c in columns)
             {
-                var number = Json.Text(c, "kind") is "integer" or "decimal"; var index = Columns.Add(new DataGridViewTextBoxColumn { HeaderText = Json.Text(c, "header"), SortMode = DataGridViewColumnSortMode.NotSortable });
-                // בטבלה מימין לשמאל, "שמאל" של הרכיב הוא תחילת השורה
-                Columns[index].DefaultCellStyle.Alignment = number ? DataGridViewContentAlignment.MiddleRight : DataGridViewContentAlignment.MiddleLeft;
+                Columns.Add(new DataGridViewTextBoxColumn { HeaderText = Json.Text(c, "header"), SortMode = DataGridViewColumnSortMode.NotSortable });
             }
+            DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft; // בטבלה מימין לשמאל זה צד ימין, כמו בתוכנה הראשית
             RowCount = rows.Count; var bold = new Font("Segoe UI", 10f, FontStyle.Bold);
             CellValueNeeded += (_, e) => { var r = rows[e.RowIndex]; e.Value = e.ColumnIndex < r.Cells.Length ? r.Cells[e.ColumnIndex] : ""; };
-            CellFormatting += (_, e) => { var r = rows[e.RowIndex]; if (r.Detail) return; e.CellStyle.Font = bold; e.CellStyle.BackColor = r.Header ? Color.FromArgb(226, 238, 238) : Color.FromArgb(240, 245, 245); e.CellStyle.Alignment = e.ColumnIndex == 0 ? DataGridViewContentAlignment.MiddleLeft : e.CellStyle.Alignment; };
+            CellFormatting += (_, e) => { var r = rows[e.RowIndex]; if (r.Detail) return; e.CellStyle.Font = bold; e.CellStyle.BackColor = r.Header ? Color.FromArgb(226, 238, 238) : Color.FromArgb(240, 245, 245); };
             // הרוחב נקבע לפי תחילת הדוח. מדידה של כל השורות הייתה איטית.
-            using (var g = CreateGraphics()) for (var i = 0; i < Columns.Count; i++) { var widest = rows.Where(r => r.Detail).Take(200).Select(r => i < r.Cells.Length ? r.Cells[i] : "").Concat(new[] { Columns[i].HeaderText }).OrderByDescending(t => t.Length).First(); Columns[i].Width = Math.Min(420, Math.Max(70, (int)g.MeasureString(widest, bold).Width + 24)); }
+            using (var g = CreateGraphics()) for (var i = 0; i < Columns.Count; i++) { var widest = rows.Where(r => r.Detail || i == 0).Take(200).Select(r => i < r.Cells.Length ? r.Cells[i] : "").Concat(new[] { Columns[i].HeaderText }).OrderByDescending(t => t.Length).First(); Columns[i].Width = Math.Min(420, Math.Max(70, (int)g.MeasureString(widest, bold).Width + 24)); }
         }
     }
 }

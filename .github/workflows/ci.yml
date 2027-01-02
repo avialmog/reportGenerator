@@ -73,7 +73,6 @@ jobs:
         $app = Start-Process out-runner/ReportRunner.exe -ArgumentList '--self-test','out/ReportGenerator.exe','screens' -PassThru
         if (-not $app.WaitForExit(120000)) { $app.Kill(); throw 'The small program did not close' }
         Get-Content screens/runner.txt
-        $b = [Convert]::ToBase64String([IO.File]::ReadAllBytes("$pwd/screens/runner.png")); for ($i = 0; $i -lt $b.Length; $i += 4000) { "PIC:" + $b.Substring($i, [Math]::Min(4000, $b.Length - $i)) }
         if ($app.ExitCode -ne 0) { throw "Exit code $($app.ExitCode)" }
         Start-Sleep 2
         if (Get-Process ReportGenerator -ErrorAction SilentlyContinue) { throw 'The engine was left running' }
