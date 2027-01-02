@@ -1120,7 +1120,7 @@ if (Environment.GetEnvironmentVariable("REPORT_TEST_CONNECTION") is { Length: > 
 
         // הרצה מלאה משורת הפקודה, עם שרת שלא הופעל
         var folder = Directory.CreateTempSubdirectory().FullName; var output = Path.Combine(folder, "out", "דוח.csv"); var log = Path.Combine(folder, "log.txt");
-        Microsoft.AspNetCore.Builder.WebApplication Server() => ReportServer.Build(new Microsoft.AspNetCore.Builder.WebApplicationOptions { ContentRootPath = folder, ApplicationName = typeof(ReportServer).Assembly.GetName().Name, Args = [$"--ConnectionStrings:Default={connection}"] });
+        Microsoft.AspNetCore.Builder.WebApplication Server() => ReportServer.Build(new Microsoft.AspNetCore.Builder.WebApplicationOptions { ContentRootPath = folder, ApplicationName = typeof(ReportServer).Assembly.GetName().Name, Args = [$"--ConnectionStrings:Default={connection};Initial Catalog=ReportDemo"] });
         SavedReport saved; await using (var app = Server()) saved = await ((ReportStore)app.Services.GetService(typeof(ReportStore))!).SaveAsync(null, new("הזמנות", [F("Orders", "OrderId")], Filters: [new("dbo.Orders", "OrderId", FilterOperator.LessOrEqual, Parameter: "עד")], Sorts: [new(0)], Parameters: [new("עד", null, FieldKind.Integer, "102")]), default);
         int Go(params string[] args) { var code = ExternalRun.SaveToFile([.. args, "--output", output, "--log", log], Server, TextWriter.Null); if (code != 0) Console.WriteLine($"   ({code}) {File.ReadAllText(log).Trim()}"); return code; }
         string Lines() => string.Join(",", File.ReadAllText(output).Split('\n').Skip(1).Select(l => l.Trim()).Where(l => l.Length > 0));
@@ -1130,7 +1130,7 @@ if (Environment.GetEnvironmentVariable("REPORT_TEST_CONNECTION") is { Length: > 
         Equal("101,102", Lines()); Equal(false, File.Exists(output + ".tmp")); // כישלון לא דורס את הקובץ הקודם
 
         // המנוע של תוכנת ההרצה: אותו API, עם מפתח חד-פעמי ובלי ממשק
-        var key = new string('k', 40); await using var engine = await EngineHost.StartAsync(() => ReportServer.Build(new Microsoft.AspNetCore.Builder.WebApplicationOptions { ContentRootPath = folder, ApplicationName = typeof(ReportServer).Assembly.GetName().Name, Args = [$"--ConnectionStrings:Default={connection}"] }, new string('w', 40)), key);
+        var key = new string('k', 40); await using var engine = await EngineHost.StartAsync(() => ReportServer.Build(new Microsoft.AspNetCore.Builder.WebApplicationOptions { ContentRootPath = folder, ApplicationName = typeof(ReportServer).Assembly.GetName().Name, Args = [$"--ConnectionStrings:Default={connection};Initial Catalog=ReportDemo"] }, new string('w', 40)), key);
         using var http = new HttpClient { BaseAddress = new Uri(engine.Urls.First()) }; Equal(401, (int)(await http.GetAsync("/api/v1/reports")).StatusCode); Equal(403, (int)(await http.GetAsync("/api/reports")).StatusCode); http.DefaultRequestHeaders.Add("X-Api-Key", key);
         async Task<JsonElement> Call(HttpMethod m, string path, object? body = null) { var a = await http.SendAsync(new(m, "/api/v1/reports" + path) { Content = body is null ? null : new StringContent(JsonSerializer.Serialize(body), System.Text.Encoding.UTF8, "application/json") }); return JsonDocument.Parse(await a.Content.ReadAsStringAsync()).RootElement; }
         var described = (await Call(HttpMethod.Get, ""))[0].GetProperty("parameters")[0]; Equal("102", described.GetProperty("value").GetString()); Equal(false, described.GetProperty("hasChoices").GetBoolean());
