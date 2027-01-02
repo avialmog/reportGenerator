@@ -45,6 +45,7 @@ public static partial class SqlScript
         sql = WithoutGo(sql);
         var tokens = SqlGuard.Scan(sql).ToList();
         if (tokens.All(t => t.Text == ";")) throw new ReportException("הסקריפט ריק.");
+        if (tokens.FirstOrDefault(t => t.Text.Equals("USE", StringComparison.OrdinalIgnoreCase)) is { Text: not null } use) throw new ReportException($"שורה {use.Line}: יש להסיר את USE. את המסד בוחרים בראש המסך.");
         // הבדיקה של הפרוצדורות מחפשת את הגוף אחרי ה-AS הראשון
         var scan = ProcedureGuard.Read("CREATE PROCEDURE x AS\n" + sql);
         if (scan.Reason is { } reason) throw new ReportException("השאילתה לא יכולה לרוץ, כי מהדוח אפשר רק לקרוא נתונים. הסיבה: " + reason + "." + (reason.Contains("טרנזקציה") ? " הסקריפט ממילא רץ כולו בטרנזקציה אחת, ולכן אפשר להסיר את הפקודות האלה." : ""));
