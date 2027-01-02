@@ -184,6 +184,22 @@ public sealed class SqlServerDatabase(IConfiguration config, DictionaryStore? di
         return await reader.ReadAsync(ct) ? reader.IsDBNull(0) ? "השאילתה לא תקינה." : reader.GetString(0) : null;
     }
 
+    /// <summary>השמות והסוגים של העמודות, או הודעת השגיאה של השרת.</summary>
+    public async Task<(IReadOnlyList<CteColumn> Columns, string? Error)> DescribeColumnsAsync(string? database, string sql, IReadOnlyList<QueryParameter> parameters, CancellationToken ct)
+    {
+        await using var db = await OpenAsync(database, ct);
+        await using var cmd = Command(db, "SELECT name, system_type_name, error_number, error_message FROM sys.dm_exec_describe_first_result_set(@tsql, @params, 0) WHERE is_hidden = 0 OR error_number IS NOT NULL ORDER BY column_ordinal");
+        AddParameter(cmd, "@tsql", sql, "nvarchar");
+        AddParameter(cmd, "@params", parameters.Count == 0 ? null : string.Join(", ", parameters.Select(p => $"@{p.Name} {p.Declaration}")), "nvarchar");
+        await using var reader = await cmd.ExecuteReaderAsync(ct); var columns = new List<CteColumn>();
+        while (await reader.ReadAsync(ct))
+        {
+            if (!reader.IsDBNull(2)) return ([], reader.IsDBNull(3) ? "השאילתה לא תקינה." : reader.GetString(3));
+            if (!reader.IsDBNull(0)) columns.Add(new(reader.GetString(0), reader.IsDBNull(1) ? "" : reader.GetString(1).Split('(')[0]));
+        }
+        return (columns, null);
+    }
+
     /// <summary>מריץ שאילתה שנערכה ביד. הטרנזקציה לא מאושרת לעולם ומתבטלת בסגירה, כך שגם אם משהו חמק מהבדיקה, דבר לא נשמר.</summary>
     public async Task<ReportResult> QueryTextAsync(string? database, string sql, IReadOnlyList<QueryParameter> parameters, int limit, CancellationToken ct)
     {
@@ -201,6 +217,55 @@ public sealed class SqlServerDatabase(IConfiguration config, DictionaryStore? di
             if (rows.Count > limit) cmd.Cancel(); // בלי זה הסגירה הייתה קוראת את כל שאר השורות
         }
         return Limited(columns, rows, limit);
+    }
+
+    public const int MaxResultSets = 50;
+
+    /// <summary>
+    /// מריץ סקריפט שלם בחיבור אחד ובטרנזקציה אחת, שתמיד מתבטלת בסוף. מוחזרות כל הטבלאות שהוא הציג.
+    /// גם פרוצדורות שהוא מפעיל נבדקות, שהן רק קוראות.
+    /// </summary>
+    public async Task<IReadOnlyList<ReportResult>> BatchAsync(string? database, string sql, IReadOnlyList<(string? Schema, string Name)> calls, IReadOnlyList<QueryParameter> parameters, int limit, CancellationToken ct)
+    {
+        await using var db = await OpenAsync(database, ct);
+        await DemandReadOnlyAsync(db, calls, ct);
+        await using var transaction = await db.BeginTransactionAsync(ct);
+        await using var cmd = Command(db, sql);
+        cmd.Transaction = transaction;
+        foreach (var p in parameters) AddParameter(cmd, "@" + p.Name, p.Value, p.SqlType);
+        var results = new List<ReportResult>();
+        await using (var reader = await cmd.ExecuteReaderAsync(ct))
+            do
+            {
+                if (reader.FieldCount == 0) continue;
+                if (results.Count == MaxResultSets) throw new ReportException($"הסקריפט מחזיר יותר מ-{MaxResultSets} תוצאות.");
+                var (columns, rows) = (ResultColumns(reader), new List<object?[]>());
+                while (await reader.ReadAsync(ct)) { RunProgress.Row(); if (rows.Count <= limit) rows.Add(ReadRow(reader)); }
+                results.Add(Limited(columns, rows, limit));
+            }
+            while (await reader.NextResultAsync(ct));
+        return results;
+    }
+
+    /// <summary>בודק את התחביר של סקריפט בלי להריץ אותו. אי אפשר לבדוק מראש שמות של טבלאות, כי ייתכן שהוא יוצר אותן בעצמו.</summary>
+    public async Task ParseAsync(string? database, string sql, IReadOnlyList<(string? Schema, string Name)> calls, IReadOnlyList<QueryParameter> parameters, CancellationToken ct)
+    {
+        await using var db = await OpenAsync(database, ct);
+        await DemandReadOnlyAsync(db, calls, ct);
+        try
+        {
+            await using (var on = Command(db, "SET PARSEONLY ON")) await on.ExecuteNonQueryAsync(ct);
+            // הפרמטרים מוגדרים באותה שורה, כדי שמספרי השורות בשגיאה יתאימו למה שכתוב על המסך
+            await using var cmd = Command(db, string.Concat(parameters.Select(p => $"DECLARE @{p.Name} {p.Declaration}; ")) + sql);
+            await cmd.ExecuteNonQueryAsync(ct);
+        }
+        finally { await using var off = Command(db, "SET PARSEONLY OFF"); await off.ExecuteNonQueryAsync(CancellationToken.None); }
+    }
+
+    private async Task DemandReadOnlyAsync(DbConnection db, IReadOnlyList<(string? Schema, string Name)> calls, CancellationToken ct)
+    {
+        foreach (var (s, n) in calls)
+            if (await ProcedureGuard.CheckAsync(s ?? "dbo", n, async (x, y) => await DefinitionAsync(db, x, y, ct)) is { } reason) throw new ReportException($"הסקריפט מפעיל את {s ?? "dbo"}.{n}, ומהדוח אפשר להריץ רק פרוצדורות שקוראות נתונים. הסיבה: {reason}.");
     }
 
     /// <summary>העמודות ששאילתה ערוכה מחזירה, בלי להריץ אותה.</summary>

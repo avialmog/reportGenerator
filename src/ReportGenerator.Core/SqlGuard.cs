@@ -61,7 +61,11 @@ public static class SqlGuard
     }
 
     /// <summary>מפרק למילים וסימנים, ומדלג על הערות. מחרוזות, ושמות בסוגריים מרובעים או במירכאות, מסומנים ב-\0 בתחילתם.</summary>
-    internal static IEnumerable<(string Token, int Line)> Tokens(string s)
+    internal static IEnumerable<(string Token, int Line)> Tokens(string s) => Scan(s).Select(p => (p.Text, p.Line));
+
+    internal readonly record struct Piece(string Text, int Line, int Start, int End);
+    /// <summary>אותם חלקים, עם המקום שלהם בטקסט.</summary>
+    internal static IEnumerable<Piece> Scan(string s)
     {
         var line = 1;
         for (var i = 0; i < s.Length;)
@@ -94,15 +98,15 @@ public static class SqlGuard
                     if (i + 1 < s.Length && s[i + 1] == close) { i++; continue; } // סימן כפול הוא חלק מהטקסט
                     i++; break;
                 }
-                yield return ("\0" + s[opened..i], start);
+                yield return new("\0" + s[opened..i], start, opened, i);
             }
             else if (IsWord(c))
             {
-                var word = new StringBuilder();
+                var word = new StringBuilder(); var begun = i;
                 while (i < s.Length && IsWord(s[i])) word.Append(s[i++]);
-                yield return (word.ToString(), start);
+                yield return new(word.ToString(), start, begun, i);
             }
-            else { i++; if (!char.IsWhiteSpace(c)) yield return (c.ToString(), start); }
+            else { i++; if (!char.IsWhiteSpace(c)) yield return new(c.ToString(), start, i - 1, i); }
         }
     }
 

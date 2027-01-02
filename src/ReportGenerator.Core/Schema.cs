@@ -13,6 +13,8 @@ public sealed record Table(string Schema, string Name, bool IsView, IReadOnlyLis
     [System.Text.Json.Serialization.JsonIgnore] public string? RowFilter { get; init; }
     /// <summary>טבלה שהגיעה מקובץ שנטען, ולא מהמסד.</summary>
     [System.Text.Json.Serialization.JsonIgnore] public FileRows? File { get; init; }
+    /// <summary>הטקסט של שאילתת WITH, כשה"טבלה" היא CTE של הדוח.</summary>
+    [System.Text.Json.Serialization.JsonIgnore] public string? Cte { get; init; }
 }
 
 public sealed record ColumnPair(string Left, string Right);
@@ -41,6 +43,8 @@ public sealed class DatabaseSchema(IReadOnlyList<Table> tables, IReadOnlyList<Fo
 
     /// <summary>מספרי העובדים שמותרים למשתמש, כמערך JSON.</summary>
     public string? RowValues { get; private init; }
+
+    internal DatabaseSchema With(IReadOnlyList<Table> more) => new([.. Tables, .. more], ForeignKeys, Procedures) { RowValues = RowValues };
 
     /// <summary>המבנה עם הרשאות הרוחב. זה תמיד השלב האחרון, כי עותק נוסף של המבנה היה מאבד את הערכים.</summary>
     public DatabaseSchema WithRows(RowFilters filters, string values) =>

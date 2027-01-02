@@ -12,8 +12,8 @@ public sealed partial class ReportRunner
     /// <summary>כל השאילתות במקביל, תוצאה לכל אחת. runIds הם ההרצות הקודמות לפי אותו סדר, ו-cachedOnly נוגע רק לפרוצדורות.</summary>
     public async Task<IReadOnlyList<(string? Name, RunOutcome Run)>> RunSeparateAsync(UserAccess access, ReportDefinition report, IReadOnlyDictionary<string, string?>? values, int limit, IReadOnlyList<string?>? runIds, bool cachedOnly, CancellationToken ct)
     {
-        values = Inputs(report, values, ct);
-        return await Task.WhenAll(Combiner.Parts(report).Select(async (p, i) => ((string?)p.Name, await Named(p.Name, () => RunAsync(access, p.Report, values, limit, runIds?.ElementAtOrDefault(i), cachedOnly && p.Report.Procedure is not null, ct)))));
+        values = Inputs(report, values, ct); var batchId = runIds is null ? Guid.NewGuid().ToString("N") : null; // סקריפט שמופיע בכמה חלקים רץ פעם אחת
+        return await Task.WhenAll(Combiner.Parts(report).Select(async (p, i) => ((string?)p.Name, await Named(p.Name, () => RunAsync(access, p.Report, values, limit, runIds?.ElementAtOrDefault(i), cachedOnly && p.Report.Procedure is not null, ct, batchId)))));
     }
 
     private async Task<RunOutcome> RunCombinedAsync(UserAccess access, ReportDefinition report, IReadOnlyDictionary<string, string?>? values, int limit, string? runId, bool cachedOnly, CancellationToken ct)
@@ -45,11 +45,12 @@ public sealed partial class ReportRunner
             // התוצאה המאוחדת תקפה רק להרשאות שאיתן היא נוצרה
             var rows = await Task.WhenAll(parts.Select(async p => await database.GetSchemaAsync(p.Report.Database, false, access, ct) is var s ? s.RowValues + string.Concat(s.Tables.Select(t => t.File?.Version)) : null));
             var signature = "memory\n" + JsonSerializer.Serialize(new { access, rows }) + string.Concat(parts.Select(p => database.Identity(database.Resolve(p.Report.Database)) + "\n")) + settings.Mode + settings.ShowSource
-                + JsonSerializer.Serialize(parts.Select(p => new { p.Name, p.Report.Database, p.Report.Fields, p.Report.Links, p.Report.Filters, p.Report.FilterGroups, p.Report.Procedure, p.Report.Sql, p.Report.Scripts, Values = ParameterResolver.Resolve(p.Report, Inputs(p.Report, values, ct)) }));
+                + JsonSerializer.Serialize(parts.Select(p => new { p.Name, p.Report.Database, p.Report.Fields, p.Report.Links, p.Report.Filters, p.Report.FilterGroups, p.Report.Procedure, p.Report.Sql, p.Report.Ctes, p.Report.Batch, p.Report.Scripts, Values = ParameterResolver.Resolve(p.Report, Inputs(p.Report, values, ct)) }));
             if (cached?.Signature != signature)
             {
                 if (cachedOnly) throw new StaleResultException();
-                var runs = await Task.WhenAll(parts.Select(p => Named(p.Name, () => RunAsync(access, p.Report with { Groups = null, Totals = null, Sorts = null }, values, ExportRows, null, false, ct))));
+                var batchId = Guid.NewGuid().ToString("N");
+                var runs = await Task.WhenAll(parts.Select(p => Named(p.Name, () => RunAsync(access, p.Report with { Groups = null, Totals = null, Sorts = null }, values, ExportRows, null, false, ct, batchId))));
                 foreach (var r in runs) cache.Remove(r.RunId); // רק התוצאה המאוחדת נשמרת
                 cached = new CachedRun(signature, Combiner.InMemory(settings, parts.Select((p, i) => (p.Name, runs[i].Raw)).ToList()), new Dictionary<string, object?>(),
                     ["השאילתות אוחדו אחרי ההרצה ולא בתוך SQL Server, כי הן ממסדים שונים, או שיש ביניהן פרוצדורה, סקריפט, או שאילתה עם ORDER BY או WITH.", .. runs.SelectMany(r => r.Warnings).Distinct()]);
@@ -75,7 +76,7 @@ public sealed partial class ReportRunner
     private async Task<Nested?> NestAsync(UserAccess access, CombineSettings settings, IReadOnlyList<CombinePart> parts, IReadOnlyDictionary<string, string?>? values, CancellationToken ct)
     {
         var databases = parts.Select(p => database.Resolve(p.Report.Database)).Distinct().ToList();
-        if (databases.Count > 1 || parts.Any(p => p.Report.Procedure is not null || ReportScripts.Of(p.Report).Any() || p.Report.Sql is { } s && !SqlGuard.CanNest(s))) return null;
+        if (databases.Count > 1 || parts.Any(p => p.Report.Procedure is not null || p.Report.Batch is not null || ReportScripts.Of(p.Report).Any() || p.Report.Sql is null && p.Report.Ctes is { Count: > 0 } || p.Report.Sql is { } s && !SqlGuard.CanNest(s))) return null;
         var name = databases[0]; var schema = await database.GetSchemaAsync(name, false, access, ct);
         var queries = new List<PartQuery>(); var built = new Dictionary<string, object>(); var written = new List<QueryParameter>();
         foreach (var (title, report) in parts)
