@@ -47,6 +47,7 @@ jobs:
       with:
         dotnet-version: 10.0.x
     - run: dotnet publish src/ReportGenerator.Desktop -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:DebugType=none -o out
+    - run: dotnet build src/ReportGenerator.Runner -c Release -o out-runner
     - name: Install WebView2 if it is missing
       shell: pwsh
       run: |
@@ -63,6 +64,18 @@ jobs:
         if (-not $app.WaitForExit(120000)) { $app.Kill(); throw 'The program did not close' }
         if (Test-Path screens/result.txt) { Get-Content screens/result.txt }
         if ($app.ExitCode -ne 0) { throw "Exit code $($app.ExitCode)" }
+    - name: Run a saved report with the small program
+      shell: pwsh
+      run: |
+        $env:REPORT_GENERATOR_DATA = "$env:RUNNER_TEMP\runner"
+        New-Item -ItemType Directory -Force "$env:REPORT_GENERATOR_DATA\App_Data\reports" | Out-Null
+        Copy-Item tests/runner-report.json "$env:REPORT_GENERATOR_DATA\App_Data\reports\test_0123456789abcdef0123456789abcdef.json"
+        $app = Start-Process out-runner/ReportRunner.exe -ArgumentList '--self-test','out/ReportGenerator.exe','screens' -PassThru
+        if (-not $app.WaitForExit(120000)) { $app.Kill(); throw 'The small program did not close' }
+        Get-Content screens/runner.txt
+        if ($app.ExitCode -ne 0) { throw "Exit code $($app.ExitCode)" }
+        Start-Sleep 2
+        if (Get-Process ReportGenerator -ErrorAction SilentlyContinue) { throw 'The engine was left running' }
     - uses: actions/upload-artifact@v4
       if: always()
       with:
@@ -71,7 +84,9 @@ jobs:
     - uses: actions/upload-artifact@v4
       with:
         name: ReportGenerator-Windows
-        path: out/ReportGenerator.exe
+        path: |
+          out/ReportGenerator.exe
+          out-runner/ReportRunner.exe
 
   # מפרסם את התוכנה להורדה בלי התחברות, רק מ-main ורק אחרי שכל הבדיקות עברו
   release:
@@ -86,6 +101,6 @@ jobs:
       with:
         name: ReportGenerator-Windows
         path: out
-    - run: gh release create "build-${{ github.run_number }}" out/ReportGenerator.exe --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest --title "ReportGenerator ${{ github.run_number }}" --notes "Windows build of $GITHUB_SHA"
+    - run: gh release create "build-${{ github.run_number }}" out/out/ReportGenerator.exe out/out-runner/ReportRunner.exe --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest --title "ReportGenerator ${{ github.run_number }}" --notes "Windows build of $GITHUB_SHA"
       env:
         GH_TOKEN: ${{ github.token }}

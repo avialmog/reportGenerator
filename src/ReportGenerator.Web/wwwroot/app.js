@@ -857,6 +857,33 @@ function defaultValue(p) {
   return p.kind === "month" ? `${r.getFullYear()}-${String(r.getMonth() + 1).padStart(2, "0")}` : `${r.getFullYear()}-${String(r.getMonth() + 1).padStart(2, "0")}-${String(r.getDate()).padStart(2, "0")}`;
 }
 const valueOf = p => values[p.name] ?? defaultValue(p);
+// ---- הערכים מההרצה האחרונה, שנשמרים במסד לכל משתמש ----
+/** keep: האם הטבלה קיימת במסד. null: עוד לא ידוע. "failed": השמירה נכשלה, ולא מנסים שוב עד שהדוח נפתח מחדש */
+let recalling = null, keep = null, recalledAt = null;
+const valuesUrl = r => `/api/values/${r.id}?database=${encodeURIComponent(r.database || "")}`;
+function recall(r) {
+  keep = recalledAt = null; if (!r.id) return;
+  const mine = recalling = json(valuesUrl(r)).then(v => {
+    if (report !== r) return; keep = v.enabled; recalledAt = v.at;
+    for (const [k, x] of Object.entries(v.values)) { const p = r.parameters.find(p => p.name.toLowerCase() === k.toLowerCase()); if (p && values[p.name] === undefined) values[p.name] = x ?? ""; }
+  }, () => {}).finally(() => { if (recalling === mine) recalling = null; }); // בלי מסד אין מה להציע, והשגיאה תופיע בהרצה
+}
+/** רק מה ששונה מברירת המחדל, כדי ש"החודש" ימשיך להיות החודש הנוכחי גם בהרצה הבאה */
+const chosenValues = () => Object.fromEntries(report.parameters.filter(p => values[p.name] !== undefined && values[p.name] !== defaultValue(p)).map(p => [p.name, values[p.name]]));
+async function remember() {
+  if (!report.id || outer || keep === false || keep === "failed" || !report.parameters.length) return;
+  try { keep = (await json(valuesUrl(report), chosenValues(), { method: "PUT" })).saved; } catch (e) { keep = "failed"; showError(e.message); }
+}
+/** השורה שמתחת לפרמטרים בחלון ההרצה */
+function rememberRow(wanted) {
+  if (!wanted.length || outer) return null; const parts = [];
+  if (Object.keys(chosenValues()).length) parts.push(button("חזרה לערכי ברירת המחדל", () => { for (const p of wanted) delete values[p.name]; $("dialog").close(); startRun(true); }, { className: "small" }));
+  if (report.id && keep === false && me.isAdmin) parts.push(button("לזכור ערכים אחרונים במסד…", async () => {
+    if (!confirm(`תיווצר במסד ${databaseName(database)} הטבלה dbo.Report_params, ובה יישמרו הערכים האחרונים של כל משתמש בכל דוח. זו הטבלה היחידה שהתוכנה כותבת אליה. ליצור?`)) return;
+    try { await call("/api/values", { database }); keep = true; $("dialog").close(); startRun(true); } catch (e) { $("dlgError").textContent = e.message; $("dlgError").hidden = false; }
+  }, { className: "small" }));
+  return el("div", {}, recalledAt ? hint(`הערכים הם מההרצה האחרונה שלך, ${new Date(recalledAt).toLocaleString("he-IL", { dateStyle: "short", timeStyle: "short" })}.`) : "", el("div", { className: "row" }, ...parts));
+}
 /** השמות שמופיעים בשאילתה הערוכה אחרי @, בלי אלה שבתוך מחרוזות והערות */
 function sqlParameters(sql) {
   const names = [...sql.matchAll(/--[^\n]*|\/\*[\s\S]*?\*\/|'(?:[^']|'')*'|"(?:[^"]|"")*"|\[(?:[^\]]|\]\])*\]|(?<![@\p{L}\p{N}_])@([\p{L}_][\p{L}\p{N}_]*)/gu)].map(m => m[1]).filter(Boolean);
@@ -1349,6 +1376,7 @@ const askedParameters = () => report.parameters.filter(p => !idleParameter(p));
 const OUTPUTS = [["screen", "הצגה על המסך"], ["xlsx", "Excel (xlsx)"], ["pdf", "PDF"], ["print", "הדפסה"]];
 /** choose: לפתוח את הדיאלוג גם כשאין ערכים להזין, כדי לבחור פלט */
 function startRun(choose = false) {
+  if (recalling) return void recalling.then(() => startRun(choose));
   showError("");
   if (report.combine) { const n = report.combine.parts.length; if (n < (isSeparate() ? 1 : 2)) return showError(n ? "כדי לאחד צריך לפחות שתי שאילתות." : "עוד לא נוספו שאילתות לשילוב."); }
   else if (!report.procedure && report.sql === null && !activeFields().length) return showError(report.fields.length ? "כל השדות מסומנים כלא פעילים. יש להפעיל לפחות שדה אחד." : "יש לבחור לפחות שדה אחד.");
@@ -1366,7 +1394,7 @@ function startRun(choose = false) {
     return el("div", { className: "f" }, el("span", { textContent: `${p.label || p.name}${p.required || end.required ? " *" : ""}` }), el("div", { className: "row range" }, "מ", parameterInput({ ...p, label: `${p.label || p.name} מ` }, valueOf(p), v => values[p.name] = v), "עד", parameterInput(end, valueOf(end), v => values[end.name] = v)), p.hint ? el("span", { className: "type", textContent: p.hint }) : null);
   }, single = p => el("div", { className: "f" }, el("span", { textContent: `${p.label || p.name}${p.required ? " *" : ""}${found.includes(p.name) ? ` (פרמטר חדש, ${KINDS[p.kind]})` : ""}` }), parameterInput(p, valueOf(p), v => values[p.name] = v), p.hint ? el("span", { className: "type", textContent: p.hint }) : null);
   const inputs = groups.map(([category, list]) => groups.length > 1 || category !== NO_CATEGORY ? el("fieldset", {}, el("legend", { textContent: category }), ...list.map(one).filter(Boolean)) : el("div", { className: "form" }, ...list.map(one).filter(Boolean)));
-  dialog("הרצת הדוח", report.procedure ? "הרצת הפרוצדורה" : "הרצה", [wanted.length && !procs.length ? hint("ערך ריק: התנאי שלו לא מופעל.") : null, ...inputs, ...outputs, procs.length ? el("p", { className: "notice", textContent: `${procs.length > 1 ? "ירוצו הפרוצדורות" : "תורץ הפרוצדורה"} ${procs.join(", ")}. רצות רק פרוצדורות שקוראות נתונים.` }) : null], () => {
+  dialog("הרצת הדוח", report.procedure ? "הרצת הפרוצדורה" : "הרצה", [wanted.length && !procs.length ? hint("ערך ריק: התנאי שלו לא מופעל.") : null, ...inputs, rememberRow(wanted), ...outputs, procs.length ? el("p", { className: "notice", textContent: `${procs.length > 1 ? "ירוצו הפרוצדורות" : "תורץ הפרוצדורה"} ${procs.join(", ")}. רצות רק פרוצדורות שקוראות נתונים.` }) : null], () => {
     const missing = wanted.find(p => p.required && !valueOf(p)); if (missing && !report.scripts.parameters.trim()) throw new Error(`יש להזין ערך עבור ${missing.label || missing.name}.`);
     guard(execute)(output); // לא ממתינים: הדיאלוג נסגר וההרצה ממשיכה ברקע
   });
@@ -1392,7 +1420,7 @@ async function execute(output = null) {
     takeColumns(r);
     drawTabs(); drawPanel();
   }
-  drawResult(r, used, counted, wantedRows()); showResult();
+  drawResult(r, used, counted, wantedRows()); showResult(); remember();
   if (JSON.stringify(sent) !== JSON.stringify(toServer())) return refreshLayout(); // הדוח נערך בזמן ההרצה
   if (output && output.format !== "screen") await exportFile(output);
 }
@@ -1629,6 +1657,7 @@ async function executeSeparate(used, counted, owner, output) {
   });
   if (last !== run) return;
   const some = parts.some(p => p.result); $("export").disabled = $("printReport").disabled = !some;
+  if (some) remember();
   if (some && output && output.format !== "screen") await exportFile(output);
 }
 function drawSeparate() {
@@ -2032,7 +2061,7 @@ $("save").onclick = guard(async () => {
   report.id = saved.id; markSaved(); setTitle(); $("save").textContent = "נשמר"; setTimeout(() => $("save").textContent = "שמירה", 1800);
 });
 const setTitle = () => { document.title = (report.name ? report.name + " - " : "") + "מחולל דוחות"; shell?.changed(); };
-const load = r => { built = null; outer = null; beforeCombine = null; drawPart(); const other = r.database !== database; report = r; values = {}; $("name").value = r.name; clearResult(); tab = r.combine ? "combine" : "fields"; source = r.procedure ? "procedures" : "tables"; if (other) useDatabase(r.database); else changed({ replan: true }); setTitle(); markSaved(); };
+const load = (r, fresh = true) => { built = null; outer = null; beforeCombine = null; drawPart(); const other = r.database !== database; report = r; values = {}; if (fresh) recall(r); else keep = recalledAt = null; $("name").value = r.name; clearResult(); tab = r.combine ? "combine" : "fields"; source = r.procedure ? "procedures" : "tables"; if (other) useDatabase(r.database); else changed({ replan: true }); setTitle(); markSaved(); };
 $("new").onclick = guard(() => { if (shell && !blank()) return shell.open({ database }); if (!unsaved() || confirm("לפתוח דוח חדש? שינויים שלא נשמרו יאבדו.")) load(empty()); });
 $("open").onclick = guard(async () => {
   const list = await json("/api/reports"), body = el("div"), notes = el("div");
@@ -2164,10 +2193,19 @@ async function samplesDialog() {
     ...shownList.map(s => el("div", { className: "item" }, el("span", { className: "grow" }, el("b", { textContent: s.report.name }), el("br"), el("span", { className: "type", textContent: s.about })), button("פתיחה", () => pick(s), { disabled: !ready(s), ariaLabel: `פתיחת הדוגמה ${s.report.name}` })))], null, "סגירה");
 }
 $("api").onclick = () => {
-  if (!report.id) return dialog("הפעלה דרך API", null, [hint("קודם שומרים את הדוח. אחרי השמירה תופיע כאן הכתובת להפעלתו.")], null, "סגירה");
-  const url = `${location.origin}/api/v1/reports/${report.id}/run?format=json`, other = databases.length > 1 ? "&database=" + encodeURIComponent(database) : "", params = Object.fromEntries(report.parameters.map(p => [p.name, p.default || ""]));
-  dialog("הפעלה דרך API", null, [hint("format יכול להיות json (עם קבוצות וסיכומים), rows (JSON של השורות בלבד), xml, xlsx או csv. המפתח מוגדר בשרת, תחת Api:Keys. הדוגמה היא של הגרסה השמורה."),
-    el("pre", { dir: "ltr", textContent: `curl -X POST "${url}${other}" \\\n  -H "X-Api-Key: YOUR_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '${JSON.stringify({ parameters: params })}'` })], null, "סגירה");
+  if (!report.id) return dialog("הפעלה מבחוץ", null, [hint("קודם שומרים את הדוח. אחרי השמירה תופיע כאן הפקודה שמפעילה אותו מתוכנה אחרת.")], null, "סגירה");
+  const list = report.parameters, other = databases.length > 1 ? database : "", one = p => list.length ? valueOf(p) || "ערך" : "", quoted = t => `"${t.replaceAll('"', '\\"')}"`;
+  const several = p => { if (!p.multiple) return [one(p)]; try { const v = JSON.parse(valueOf(p)); return Array.isArray(v) && v.length ? v : ["ערך"]; } catch { return [one(p)]; } };
+  const command = (...more) => ["ReportGenerator.exe", "--report", quoted(report.name), ...list.flatMap(p => several(p).flatMap(v => ["--param", quoted(`${p.name}=${v}`)])), ...(other ? ["--database", quoted(other)] : []), ...more].join(" ");
+  const copy = text => { const b = button("העתקה", async () => { try { await navigator.clipboard.writeText(text); b.textContent = "הועתק"; } catch { getSelection().selectAllChildren(box.firstChild); } }, { className: "small" }), box = el("div", { className: "copy" }, el("pre", { dir: "ltr", textContent: text }), b); return box; };
+  const link = `${location.origin}/?${new URLSearchParams([["report", report.id], ...(other ? [["database", other]] : []), ...list.flatMap(p => several(p).map(v => [`p.${p.name}`, v]))])}`;
+  const url = `${location.origin}/api/v1/reports/${report.id}/run?format=json${other ? "&database=" + encodeURIComponent(other) : ""}`;
+  const section = (heading, ...rest) => el("fieldset", {}, el("legend", { textContent: heading }), ...rest);
+  dialog("הפעלה מבחוץ", null, [hint(`${list.length ? "בדוגמאות מופיעים הערכים הנוכחיים של הפרמטרים. " : ""}תמיד רצה הגרסה השמורה של הדוח.`),
+    desktop ? section("שמירה לקובץ, בלי לפתוח חלון", copy(command("--output", '"C:\\Reports\\report.xlsx"')), hint("סוג הקובץ נקבע לפי הסיומת: xlsx, csv, xml או json. קוד היציאה הוא 0 כשהצליח. עם --log ושם קובץ, השגיאה נכתבת אליו.")) : null,
+    desktop ? section("פתיחה בחלון והרצה", copy(command()), hint("עם --no-run הדוח נפתח בלי לרוץ. עם --last, פרמטר שלא נשלח מקבל את הערך מההרצה האחרונה.")) : null,
+    desktop ? null : section("קישור שפותח את הדוח ומריץ אותו", copy(link), hint("&run=0 פותח בלי להריץ. &last=1 משלים ערכים מההרצה האחרונה.")),
+    desktop ? null : section("API", copy(`curl -X POST "${url}" \\\n  -H "X-Api-Key: YOUR_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '${JSON.stringify({ parameters: Object.fromEntries(list.map(p => [p.name, valueOf(p)])) })}'`), hint("format יכול להיות json (עם קבוצות וסיכומים), rows (JSON של השורות בלבד), xml, xlsx או csv. המפתח מוגדר בשרת, תחת Api:Keys."))].filter(Boolean), null, "סגירה");
 };
 
 // ---- שינויים שלא נשמרו וקיצורי מקלדת ----
@@ -2232,12 +2270,27 @@ function useDatabase(name) {
   $("database").value = name; opened.clear(); clearResult(); drawTabs(); drawPanel(); return loadSchema(false);
 }
 $("database").onchange = () => useDatabase($("database").value);
+/** דוח שנפתח מבחוץ, בשם או במזהה, עם הערכים שנשלחו. מה שלא נשלח מקבל את ברירת המחדל. */
+async function openExternal(start) {
+  shell.started(window); const same = (a, b) => a.toLowerCase() === b.toLowerCase();
+  const found = (await json("/api/reports")).filter(r => same(r.id, start.report) || same(r.name, start.report));
+  if (found.length !== 1) { await useDatabase(databases[0] || ""); throw new Error(found.length ? `יש ${found.length} דוחות בשם ${start.report}. יש לשלוח את המזהה של הדוח.` : `אין דוח שמור בשם ${start.report}.`); }
+  const s = await json(`/api/reports/${found[0].id}`), d = { ...s.definition, database: start.database || s.definition.database };
+  await useDatabase(d.database || databases[0] || ""); load(fromServer(s.id, d), start.last); if (recalling) await recalling;
+  const names = Object.keys(start.values), unknown = names.find(n => !report.parameters.some(p => same(p.name, n)));
+  if (unknown) throw new Error(`לדוח אין פרמטר בשם ${unknown}.`);
+  for (const n of names) values[report.parameters.find(p => same(p.name, n)).name] = start.values[n];
+  if (!start.run) return;
+  // פרוצדורה לא רצה רק מפתיחה של קישור, וערך חובה שחסר מתבקש
+  if (procedures().length || askedParameters().some(p => p.required && !valueOf(p))) startRun(true); else await execute();
+}
 report = empty(); drawTabs(); drawPanel();
 async function loadDatabases() {
-  const r = await json("/api/databases"); databases = r.names; desktop = r.desktop; $("api").hidden = r.desktop; // לדסקטופ אין כתובת קבועה
+  const r = await json("/api/databases"); databases = r.names; desktop = r.desktop; 
 }
 guard(async () => { if (!await loadMe()) return; await loadDatabases(); const start = shell?.start(window);
   if (!start) return useDatabase(databases[0] || "");
+  if (start.report) return openExternal(start);
   const s = start.id ? await json(`/api/reports/${start.id}`) : null, d = s?.definition || start.definition;
   // קודם המבנה והמילון, כי הכותרות של הדוח מושוות אליהם
   await useDatabase(d?.database || start.database || databases[0] || ""); if (d) load(fromServer(s?.id || null, d)); shell.started(window); })();

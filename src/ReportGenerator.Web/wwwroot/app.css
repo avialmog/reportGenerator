@@ -171,3 +171,4 @@ main:has(#stale:not([hidden])) #tabs :is([data-tab=result],[data-tab=charts])::a
 .groupZone{display:flex;flex-wrap:wrap;gap:8px;align-items:center;border:1px dashed var(--muted);border-radius:8px;padding:8px 10px;margin-bottom:10px;min-height:44px}.groupZone .hint{margin:0}.groupZone.loose{border-style:solid;border-color:var(--line)}.groupZone.over{background:var(--soft);border-color:var(--main)}
 .chip{display:inline-flex;gap:6px;align-items:center;border:1px solid var(--line);border-radius:16px;padding:4px 10px;background:var(--card)}.chip.over{border-color:var(--main);box-shadow:3px 0 0 var(--main)}.chip .quiet{padding:0 4px}
 .report th.over{box-shadow:inset -3px 0 0 var(--main)}body.charts #resultGroups{display:none}#resultGroups .groupZone{margin:8px 0}@media (hover:none){#resultGroups .groupZone:not(:has(.chip)){display:none}}
+.copy{display:flex;gap:8px;align-items:start}.copy pre{flex:1;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere;margin:0}

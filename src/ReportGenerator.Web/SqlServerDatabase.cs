@@ -17,7 +17,7 @@ public sealed record QueryParameter(string Name, object? Value, string SqlType)
 }
 
 /// <summary>קורא את המבנה של מסדי הנתונים ומריץ שאילתות ופרוצדורות. כל חיבור תחת ConnectionStrings הוא מסד שאפשר לבחור.</summary>
-public sealed class SqlServerDatabase(IConfiguration config, DictionaryStore? dictionary = null, FileStore? files = null)
+public sealed partial class SqlServerDatabase(IConfiguration config, DictionaryStore? dictionary = null, FileStore? files = null)
 {
     /// <summary>מנעול לכל מסד בנפרד, כדי ששרת שלא עונה לא יעכב עבודה מול האחרים.</summary>
     private sealed class Entry { public readonly SemaphoreSlim Lock = new(1, 1); public DatabaseSchema? Schema; }
@@ -118,6 +118,7 @@ public sealed class SqlServerDatabase(IConfiguration config, DictionaryStore? di
             if (!refresh && entry.Schema is { } other) return other;
             await using var db = await OpenAsync(name, ct);
             var tables = await AliasesAsync(db, await ReadTablesAsync(db, ct), ct);
+            tables = tables.Where(t => t.Id != $"dbo.{ValuesTable}").ToList(); // הערכים של כל המשתמשים לא מוצגים בדוחות
             var ids = tables.Select(t => t.Id).ToHashSet();
             var keys = (await ReadKeysAsync(db, ct)).Where(k => ids.Contains(k.Child) && ids.Contains(k.Parent)).ToList();
             var procedures = config.GetValue("Reports:AllowProcedures", true) ? await ReadProceduresAsync(db, ct) : [];
