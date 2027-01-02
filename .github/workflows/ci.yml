@@ -65,9 +65,6 @@ jobs:
         if (-not $app.WaitForExit(120000)) { $app.Kill(); throw 'The program did not close' }
         if (Test-Path screens/result.txt) { Get-Content screens/result.txt }
         if ($app.ExitCode -ne 0) { throw "Exit code $($app.ExitCode)" }
-    - name: TEMP pictures
-      shell: pwsh
-      run: foreach ($f in 'connections-night') { "PIC $f " + [Convert]::ToBase64String([IO.File]::ReadAllBytes("screens/$f.png")) }
     - name: Run a saved report with the small program
       shell: pwsh
       run: |
