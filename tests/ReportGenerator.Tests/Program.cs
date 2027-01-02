@@ -531,7 +531,7 @@ await Test("דוחות נשמרים בדיסק כ-JSON ונקלטים מקובץ
     {
         var store = new ReportStore(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Reports:Folder"] = folder }).Build(), new FakeEnvironment(), Microsoft.Extensions.Logging.Abstractions.NullLogger<ReportStore>.Instance);
         // פרמטר קבוע: ההגדרה המעודכנת מחליפה את העותק שבדוח, ומחיקה משאירה אותו
-        var shared = new SharedParameters(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Reports:Parameters"] = Path.Combine(folder, "shared", "parameters.json") }).Build(), new FakeEnvironment()); Equal(0, shared.All.Count);
+        var shared = new SharedParameters(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Reports:Parameters"] = Path.Combine(folder, "shared", "parameters.json") }).Build(), new FakeEnvironment()); Equal("חודש_משכורת,Month,monthStart", string.Join(",", shared.All.Select(p => $"{p.Name},{p.Kind},{p.Default}"))); Equal(0, shared.Delete("חודש_משכורת").Count); // מובנה, ואחרי מחיקה לא חוזר
         shared.Save([new("חברה", Default: "1"), new("מ", Kind: FieldKind.Date), new("עד", Kind: FieldKind.Date, RangeStart: "מ")]);
         var linked = new ReportStore(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Reports:Folder"] = Path.Combine(folder, "shared", "reports") }).Build(), new FakeEnvironment(), Microsoft.Extensions.Logging.Abstractions.NullLogger<ReportStore>.Instance, shared);
         ReportDefinition own = new(null, [F("Orders", "OrderId")], Parameters: [new("חברה", Default: "7")]), uses = new("א", [F("Orders", "OrderId")], Parameters: [new("חברה", Shared: true), new("אחר", Default: "9")], Combine: new(CombineMode.Separate, [new("חלק", own with { Parameters = [new("חברה", Shared: true)] }), new("רגיל", own)]));
@@ -848,8 +848,26 @@ await Sync("גרפים", () =>
     c = Build(basic with { SeriesBy = 1 }, many); Equal(8, c.Series.Count); Equal(1, c.Notes.Count);
     c = Build(basic, Enumerable.Range(0, 55).Select(i => new object?[] { $"{i}", i, 1m, 1m }).ToArray()); Equal(40, c.Categories.Count); Equal(1, c.Notes.Count);
     Throws("לפי איזה שדה", () => Build(basic with { By = null }, rows)); Throws("עוגה", () => Build(basic with { Kind = ChartKind.Pie, Function = Summary.Average }, rows));
+    // מוערמים, שטח, משולב ופיזור
+    c = Build(basic with { Kind = ChartKind.StackedColumn, SeriesBy = 1 }, rows); Equal(2, c.Series.Count); Throws("מוערמים", () => Build(basic with { Kind = ChartKind.StackedBar, Function = Summary.Average }, rows));
+    c = Build(basic with { Kind = ChartKind.PercentColumn, Second = 3 }, [["א", 1, -4m, 2m], ["ב", 1, 3m, 1m]]); Equal(null, c.Series[0].Values[0]); Equal("", c.Series[0].Texts[0]); Equal(1, c.Notes.Count);
+    Equal("2025,2026", string.Join(",", Build(basic with { Kind = ChartKind.Area, By = 1 }, rows).Categories)); Equal(6, Build(basic with { Kind = ChartKind.Doughnut }, many).Categories.Count); Equal(12, Build(basic with { Kind = ChartKind.Radar }, Enumerable.Range(0, 20).Select(i => new object?[] { $"{i}", i, 1m, 1m }).ToArray()).Categories.Count);
+    foreach (var k in new[] { ChartKind.Combo, ChartKind.Scatter }) { Throws("שדה נוסף", () => Build(basic with { Kind = k }, rows)); Equal(20.0, Build(basic with { Kind = k, Second = 3 }, rows).Series[1].Values[1]); }
     // דוח שנשמר לפני שהיו גרפים נשאר עם מדים
     Equal(ChartKind.Gauge, JsonSerializer.Deserialize<ReportDefinition>("""{"fields":[],"gauges":[{"field":1,"function":"sum"}]}""", Json.Options)!.Gauges![0].Kind);
+});
+
+await Sync("חודש ושנה בשני שדות", () =>
+{
+    var t = new Table("dbo", "Pay", false, [Col("year1", "int"), Col("month1", "int"), Col("at", "date")]); var pay = new DatabaseSchema([t], []); ReportField[] fields = [F("Pay", "month1")];
+    string Sql(FilterOperator op, string? value, ReportParameter? p = null, string month = "month1", Func<ReportDefinition, string>? build = null)
+    {
+        var r = new ReportDefinition(null, fields, Filters: [new("dbo.Pay", month, op, value, p?.Name, p is null ? FieldKind.Month : null, YearColumn: "year1")], Parameters: p is null ? null : [p]);
+        var q = build is not null ? build(r) : SqlBuilder.Build(pay, r, JoinPlanner.Plan(pay, r), 10).Sql; return q[(q.IndexOf("WHERE ") + 6)..].Trim();
+    }
+    Equal("(t0.[year1] = @p0 / 100 AND t0.[month1] = @p0 % 100)", Sql(FilterOperator.Equal, "2026-12")); Equal("(t0.[year1] * 100 + t0.[month1]) >= @p0", Sql(FilterOperator.GreaterOrEqual, "2026-12"));
+    Equal("(@חודש IS NULL OR (t0.[year1] = YEAR(@חודש) AND t0.[month1] = MONTH(@חודש)))", Sql(FilterOperator.Equal, null, new("חודש", Kind: FieldKind.Month), build: r => SqlBuilder.BuildEditable(pay, r, JoinPlanner.Plan(pay, r)).Sql));
+    Throws("מספריים", () => Sql(FilterOperator.Equal, "2026-12", month: "at"));
 });
 
 await Sync("גרפים ב-Excel", () =>
@@ -862,13 +880,15 @@ await Sync("גרפים ב-Excel", () =>
     Dictionary<string, string> File(ExportOptions o, params IReadOnlyList<GaugeSet>[] charts)
     {
         var m = new MemoryStream(); XlsxExporter.Write(m, charts.Select((_, i) => ((string?)$"דוח {i}", layout)).ToList(), o, null, charts);
-        if (Environment.GetEnvironmentVariable("CHARTS_FILE") is { } path && charts.Length == 1 && o.Charts) System.IO.File.WriteAllBytes(path, m.ToArray());
+        if (Environment.GetEnvironmentVariable("CHARTS_FILE") is { } path && charts.Length == 1 && o.Charts) System.IO.File.WriteAllBytes($"{path}{charts[0].Count}.xlsx", m.ToArray());
         using var zip = new ZipArchive(m); return zip.Entries.ToDictionary(e => e.FullName, e => { using var r = new StreamReader(e.Open()); var t = r.ReadToEnd(); XDocument.Parse(t); return t; });
     }
     var f = File(new(), sets); Equal(7, f.Keys.Count(k => k.StartsWith("xl/charts/"))); Contains("name=\"גרפים\"", f["xl/workbook.xml"]); Contains("drawing2.xml", f["[Content_Types].xml"]);
     // הגרף מפנה לתאים של הגיליון, והערכים הם מספרים
     Contains("!$O$3:$O$5", f["xl/charts/chart2_1.xml"]); Contains("ב &amp; ג", f["xl/charts/chart2_1.xml"]); Contains("<c r=\"O3\" s=", f["xl/worksheets/sheet2.xml"]); Contains("<v>1000.5</v>", f["xl/worksheets/sheet2.xml"]); Contains("הגרף חלקי", f["xl/worksheets/sheet2.xml"]);
     foreach (var (i, kind) in new[] { "barChart", "barChart", "lineChart", "pieChart", "doughnutChart" }.Index()) Contains($"<c:{kind}>", f[$"xl/charts/chart2_{i + 1}.xml"]);
+    var d2 = d with { Gauges = [b with { Kind = ChartKind.StackedColumn, SeriesBy = 1 }, b with { Kind = ChartKind.PercentColumn, SeriesBy = 1 }, b with { Kind = ChartKind.StackedBar, Second = 3 }, b with { Kind = ChartKind.Area, SeriesBy = 1 }, b with { Kind = ChartKind.Doughnut }, b with { Kind = ChartKind.Combo, Second = 3 }, b with { Kind = ChartKind.Scatter, Second = 3 }, b with { Kind = ChartKind.Radar, Second = 3 }] }; var sets2 = GaugeBuilder.Build(rows, d2); var f2 = File(new(), sets2);
+    foreach (var (i, kind) in new[] { "\"stacked\"", "\"percentStacked\"", "\"bar\"", "areaChart", "doughnutChart", "lineChart", "scatterChart", "radarChart" }.Index()) Contains(kind, f2[$"xl/charts/chart2_{i + 1}.xml"]); Contains("<c:barChart>", f2["xl/charts/chart2_6.xml"]);
     // מה שלא נכנס בגיליון אחד ממשיך בגיליון הבא, עם אותן כותרות, והגרפים לא נכפלים
     var split = new MemoryStream(); XlsxExporter.Write(split, [("דוח", layout)], new(), null, [sets], sheetRows: 3);
     using (var zip = new ZipArchive(split)) { string Part(string n) { using var r = new StreamReader(zip.GetEntry(n)!.Open()); return r.ReadToEnd(); } Equal(3, zip.Entries.Count(e => e.FullName.StartsWith("xl/worksheets/sheet"))); Contains("name=\"דוח (2)\"", Part("xl/workbook.xml")); Contains("name=\"גרפים\"", Part("xl/workbook.xml")); Contains("סכום", Part("xl/worksheets/sheet2.xml")); Equal(2, Regex.Matches(Part("xl/worksheets/sheet2.xml"), "<row").Count); }
@@ -1116,6 +1136,17 @@ if (Environment.GetEnvironmentVariable("REPORT_TEST_CONNECTION") is { Length: > 
         Equal(3, (await Query(ParameterResolver.ApplyToFilters(r, ParameterResolver.Resolve(r, values)))).Rows.Count);
         var (sql, _) = SqlBuilder.BuildEditable(real, r, JoinPlanner.Plan(real, r)); QueryParameter[] p = [new("m", new DateTime(2026, 11, 1), "datetime2"), new("d", new DateTime(2026, 11, 30), "datetime2")];
         Equal(null, await database.DescribeAsync(null, sql, p, default)); Equal(3, (await database.QueryTextAsync(null, sql, p, 100, default)).Rows.Count);
+    });
+    await Test("חודש ושנה בשני שדות, על SQL Server", async () =>
+    {
+        Cte[] ctes = [new("שכר", "SELECT Period / 100 AS year1, Period % 100 AS month1, Target FROM dbo.MonthlyTargets", [new("year1", "int"), new("month1", "int"), new("Target", "decimal")])]; var with = real.WithCtes(ctes);
+        foreach (var (op, rows) in new[] { (FilterOperator.Equal, 2), (FilterOperator.NotEqual, 3), (FilterOperator.LessOrEqual, 3), (FilterOperator.Greater, 2) })
+        {
+            var r = new ReportDefinition(null, [new("CTE.שכר", "Target")], Ctes: ctes, Parameters: [new("חודש", Kind: FieldKind.Month)], Filters: [new("CTE.שכר", "month1", op, Parameter: "חודש", YearColumn: "year1")]);
+            var ready = ParameterResolver.ApplyToFilters(r, ParameterResolver.Resolve(r, new Dictionary<string, string?> { ["חודש"] = "2026-11" }));
+            Equal(rows, (await database.QueryAsync(null, SqlBuilder.Build(with, ready, JoinPlanner.Plan(with, ready), 100), 100, default)).Rows.Count);
+            Equal(rows, (await database.QueryTextAsync(null, SqlBuilder.BuildEditable(with, r, JoinPlanner.Plan(with, r)).Sql, [new("חודש", new DateTime(2026, 11, 1), "datetime2")], 100, default)).Rows.Count);
+        }
     });
     await Test("בדיקה והרצה של שאילתה ערוכה", async () =>
     {

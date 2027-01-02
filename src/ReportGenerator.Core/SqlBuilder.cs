@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using System.Globalization;
 using System.Text;
 
@@ -62,7 +63,7 @@ public static class SqlBuilder
 
         applies = calcs.Lines.Count; foreach (var line in calcs.Lines) sql.Append('\n').Append(line);
 
-        var where = FilterTree.Build(report, f => Condition(f, schema.GetColumn(f.Table, f.Column), Ref(f.Table, f.Column), parameters));
+        var where = FilterTree.Build(report, f => Where(schema, f, n => Ref(f.Table, n), (c, r) => Condition(f, c, r, parameters)));
         if (where.Count > 0) sql.Append("\nWHERE ").AppendJoin("\n  AND ", where);
 
         if (report.Fields.Any(f => f.Script is null && (f.Aggregate != Aggregate.None || Compiled(f)?.IsAggregate == true)))
@@ -117,9 +118,23 @@ public static class SqlBuilder
 
         var alias = new Dictionary<string, string> { [plan.Root] = "t0" };
         foreach (var s in plan.Steps) alias[s.Right] = "t" + alias.Count;
-        var where = FilterTree.Build(report, f => EditableCondition(f, schema.GetColumn(f.Table, f.Column), $"{alias[f.Table]}.{Quote(f.Column)}", report.Parameters?.FirstOrDefault(p => p.Name == f.Parameter)));
+        var where = FilterTree.Build(report, f => Where(schema, f, n => $"{alias[f.Table]}.{Quote(n)}", (c, r) => EditableCondition(f, c, r, report.Parameters?.FirstOrDefault(p => p.Name == f.Parameter))));
         if (where.Count > 0) lines.Insert(1 + names.Count + 1 + plan.Steps.Count + applies, "WHERE " + string.Join("\n  AND ", where));
         return (Ctes.Attach(schema, query with { Sql = string.Join("\n", lines) }, null).Sql, names);
+    }
+
+    /// <summary>תנאי על שדה אחד, או על שנה וחודש שנמצאים בשני שדות ומושווים יחד כמו המספר 202612.</summary>
+    private static string Where(DatabaseSchema schema, ReportFilter f, Func<string, string> reference, Func<Column, string, string> write)
+    {
+        var c = schema.GetColumn(f.Table, f.Column);
+        if (string.IsNullOrWhiteSpace(f.YearColumn)) return write(c, reference(c.Name));
+        var y = schema.GetColumn(f.Table, f.YearColumn);
+        if (new[] { c, y }.Any(x => x.Kind is not (FieldKind.Integer or FieldKind.Decimal or FieldKind.Text))) throw new ReportException($"סינון לפי שנה וחודש מתאים רק לשדות מספריים, ולא ל-{y.Name} ו-{c.Name}.");
+        var (year, month) = (reference(y.Name), reference(c.Name)); var both = $"({year} * 100 + {month})";
+        var sql = write(c with { Kind = FieldKind.Integer, SqlType = "int", NumberDate = NumberDate.YearMonth }, both);
+        // בשוויון כל שדה מושווה לבד, כדי ש-SQL Server יוכל להשתמש באינדקס
+        sql = Regex.Replace(sql, Regex.Escape(both) + @" = (@p\d+|\d+)", m => $"({year} = {m.Groups[1].Value} / 100 AND {month} = {m.Groups[1].Value} % 100)");
+        return Regex.Replace(sql, Regex.Escape(both) + @" = \(YEAR\((@\w+)\) \* 100 \+ MONTH\(\1\)\)", m => $"({year} = YEAR({m.Groups[1].Value}) AND {month} = MONTH({m.Groups[1].Value}))");
     }
 
     internal static string EditableCondition(ReportFilter f, Column c, string reference, ReportParameter? parameter)

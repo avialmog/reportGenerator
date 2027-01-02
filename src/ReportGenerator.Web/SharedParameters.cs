@@ -9,6 +9,9 @@ namespace ReportGenerator.Web;
 /// </summary>
 public sealed class SharedParameters(IConfiguration config, IWebHostEnvironment env)
 {
+    /// <summary>פרמטרים שמגיעים עם התוכנה. כל אחד נוסף לרשימה פעם אחת, ואחרי שמנהל שינה או מחק אותו הוא לא חוזר.</summary>
+    private static readonly ReportParameter[] BuiltIn = [new("חודש_משכורת", "חודש משכורת", FieldKind.Month, "monthStart", Required: true, Shared: true)];
+    private bool _offered;
     private const int Most = 200;
     private readonly string _file = Path.GetFullPath(Path.Combine(env.ContentRootPath, config["Reports:Parameters"] ?? "App_Data/parameters.json"));
     private readonly Lock _lock = new();
@@ -20,6 +23,7 @@ public sealed class SharedParameters(IConfiguration config, IWebHostEnvironment 
         {
             lock (_lock)
             {
+                Offer();
                 if (!File.Exists(_file)) return [];
                 var written = File.GetLastWriteTimeUtc(_file); if (_known is { } k && k.Written == written) return k.List;
                 try { var list = JsonSerializer.Deserialize<List<ReportParameter>>(File.ReadAllText(_file), Json.Options) ?? []; _known = (written, list); return list; }
@@ -60,6 +64,20 @@ public sealed class SharedParameters(IConfiguration config, IWebHostEnvironment 
         ReportDefinition One(ReportDefinition r) => r.Parameters?.Any(p => p.Shared) != true ? r : r with { Parameters = r.Parameters.Select(p => p.Shared ? all.FirstOrDefault(x => Same(x.Name, p.Name)) ?? p : p).ToList() };
         report = One(report);
         return report.Combine is null ? report : report with { Combine = report.Combine with { Parts = report.Combine.Parts.Select(p => p with { Report = One(p.Report) }).ToList() } };
+    }
+
+    private void Offer()
+    {
+        if (_offered) return;
+        _offered = true; var done = _file + ".builtin";
+        try
+        {
+            var before = File.Exists(done) ? File.ReadAllLines(done) : [];
+            var fresh = BuiltIn.Where(p => !before.Contains(p.Name)).ToList(); if (fresh.Count == 0) return;
+            var all = All; Write([.. all, .. fresh.Where(p => !all.Any(x => Same(x.Name, p.Name)))]);
+            File.WriteAllLines(done, BuiltIn.Select(p => p.Name));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { } // תיקייה לקריאה בלבד: בלי הפרמטרים המובנים
     }
 
     private IReadOnlyList<ReportParameter> Write(List<ReportParameter> all)

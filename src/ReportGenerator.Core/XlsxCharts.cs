@@ -56,28 +56,51 @@ internal sealed class XlsxCharts
             foreach (var (i, v) in s.Values.Index()) Cells[(i + 2, left + 1 + k)] = new(v, s.Format);
         }
         Take(chart.Series.Count + 1);
-        var (pie, line, bar) = (chart.Kind == ChartKind.Pie, chart.Kind == ChartKind.Line, chart.Kind == ChartKind.Bar);
-        var labels = chart.Series.Count == 1 && n <= 15 && !line;
-        var b = new StringBuilder();
+        var kind = chart.Kind; var (pie, bar, stacked, many) = (kind.IsPie(), kind is ChartKind.Bar or ChartKind.StackedBar, kind.IsStacked(), chart.Series.Count > 1);
+        var labels = !many && n <= 15 && kind is ChartKind.Column or ChartKind.Bar;
+        var large = chart.Series.SelectMany(s => s.Values).Max(v => Math.Abs(v ?? 0)) >= 10;
+        if (kind == ChartKind.Scatter) { Scatter(chart, left, n, large); return; }
+        List<string> parts = [];
         foreach (var (k, s) in chart.Series.Index())
         {
+            var b = new StringBuilder(); var line = kind is ChartKind.Line or ChartKind.Radar || kind == ChartKind.Combo && k == 1;
             var fill = $"<a:solidFill><a:srgbClr val=\"{Colors[k % Colors.Length]}\"/></a:solidFill>";
             b.Append($"<c:ser><c:idx val=\"{k}\"/><c:order val=\"{k}\"/><c:tx>{Text(1, left + 1 + k, [s.Name])}</c:tx>");
             if (line) b.Append($"<c:spPr><a:ln w=\"25400\" cap=\"rnd\">{fill}<a:round/></a:ln></c:spPr><c:marker><c:symbol val=\"{(n <= 24 ? "circle" : "none")}\"/>{(n <= 24 ? $"<c:size val=\"7\"/><c:spPr>{fill}<a:ln w=\"12700\"><a:solidFill><a:srgbClr val=\"FFFFFF\"/></a:solidFill></a:ln></c:spPr>" : "")}</c:marker>");
             else if (pie) foreach (var i in Enumerable.Range(0, n)) b.Append(Slice(i, Colors[i % Colors.Length]));
+            else if (kind == ChartKind.Area) b.Append($"<c:spPr>{fill}<a:ln w=\"12700\"><a:solidFill><a:srgbClr val=\"FFFFFF\"/></a:solidFill></a:ln></c:spPr>");
             else b.Append($"<c:spPr>{fill}</c:spPr><c:invertIfNegative val=\"0\"/>");
-            if (pie) b.Append(Labels(percent: true)); else if (labels) b.Append(Labels(percent: false));
-            b.Append($"<c:cat>{Text(2, left, chart.Categories)}</c:cat><c:val>{Numbers(2, left + 1 + k, s.Values, s.Format)}</c:val>{(line ? "<c:smooth val=\"0\"/>" : "")}</c:ser>");
+            if (pie) b.Append(Labels(percent: true, place: kind == ChartKind.Pie)); else if (labels) b.Append(Labels(percent: false));
+            b.Append($"<c:cat>{Text(2, left, chart.Categories)}</c:cat><c:val>{Numbers(2, left + 1 + k, s.Values, s.Format)}</c:val>{(line && kind != ChartKind.Radar ? "<c:smooth val=\"0\"/>" : "")}</c:ser>"); parts.Add(b.ToString());
         }
         var gap = chart.Series.Count == 1 ? n <= 6 ? 120 : 50 : 45;
-        var plot = pie ? $"<c:pieChart><c:varyColors val=\"1\"/>{b}<c:firstSliceAng val=\"0\"/></c:pieChart>"
-            : (line ? $"<c:lineChart><c:grouping val=\"standard\"/><c:varyColors val=\"0\"/>{b}<c:marker val=\"1\"/><c:axId val=\"1\"/><c:axId val=\"2\"/></c:lineChart>"
-                : $"<c:barChart><c:barDir val=\"{(bar ? "bar" : "col")}\"/><c:grouping val=\"clustered\"/><c:varyColors val=\"0\"/>{b}<c:gapWidth val=\"{gap}\"/><c:overlap val=\"{(chart.Series.Count == 1 ? 0 : -6)}\"/><c:axId val=\"1\"/><c:axId val=\"2\"/></c:barChart>")
-            + Axes(bar, chart.Series.SelectMany(s => s.Values).Max(v => Math.Abs(v ?? 0)) >= 10);
-        var height = bar ? Math.Clamp((n * (chart.Series.Count * 16 + 12) + 110) / 20, 11, PageRows) : 18;
+        const string Ids = "<c:axId val=\"1\"/><c:axId val=\"2\"/>"; var all = string.Concat(parts);
+        string Bars(string series) => $"<c:barChart><c:barDir val=\"{(bar ? "bar" : "col")}\"/><c:grouping val=\"{(kind == ChartKind.PercentColumn ? "percentStacked" : stacked ? "stacked" : "clustered")}\"/><c:varyColors val=\"0\"/>{series}<c:gapWidth val=\"{gap}\"/><c:overlap val=\"{(stacked ? 100 : many ? -6 : 0)}\"/>{Ids}</c:barChart>";
+        string Lines(string series) => $"<c:lineChart><c:grouping val=\"standard\"/><c:varyColors val=\"0\"/>{series}<c:marker val=\"1\"/>{Ids}</c:lineChart>";
+        var axes = Axes(bar, large, kind == ChartKind.PercentColumn, kind == ChartKind.Area);
+        var plot = kind switch
+        {
+            ChartKind.Pie => $"<c:pieChart><c:varyColors val=\"1\"/>{all}<c:firstSliceAng val=\"0\"/></c:pieChart>",
+            ChartKind.Doughnut => $"<c:doughnutChart><c:varyColors val=\"1\"/>{all}<c:firstSliceAng val=\"0\"/><c:holeSize val=\"58\"/></c:doughnutChart>",
+            ChartKind.Line => Lines(all) + axes,
+            ChartKind.Area => $"<c:areaChart><c:grouping val=\"{(many ? "stacked" : "standard")}\"/><c:varyColors val=\"0\"/>{all}{Ids}</c:areaChart>{axes}",
+            ChartKind.Combo => Bars(parts[0]) + Lines(parts[1]) + axes,
+            ChartKind.Radar => $"<c:radarChart><c:radarStyle val=\"marker\"/><c:varyColors val=\"0\"/>{all}{Ids}</c:radarChart>{axes}",
+            _ => Bars(all) + axes,
+        };
+        var height = bar ? Math.Clamp((n * ((stacked ? 1 : chart.Series.Count) * 16 + 12) + 110) / 20, 11, PageRows) : 18;
         Fit(height);
         Place(ChartXml(chart.Title, plot, pie ? "r" : chart.Series.Count > 1 ? "t" : null), Rows, 0, Width, height, chart.Title);
         Rows += height;
+    }
+
+    /// <summary>כל נקודה היא ערך אחד של השדה שמחלקים לפיו, ושני הצירים הם מספרים</summary>
+    private void Scatter(Chart chart, int left, int n, bool large)
+    {
+        var (x, y) = (chart.Series[0], chart.Series[1]); var fill = $"<a:solidFill><a:srgbClr val=\"{Colors[0]}\"/></a:solidFill>";
+        string Axis(int id, string place, string name) => $"<c:valAx><c:axId val=\"{id}\"/><c:scaling><c:orientation val=\"minMax\"/></c:scaling><c:delete val=\"0\"/><c:axPos val=\"{place}\"/><c:majorGridlines><c:spPr><a:ln w=\"9525\"><a:solidFill><a:srgbClr val=\"E3E8EA\"/></a:solidFill></a:ln></c:spPr></c:majorGridlines><c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr/></a:pPr><a:r><a:rPr lang=\"he-IL\" sz=\"1000\" b=\"0\"/><a:t>{Xml(name)}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val=\"0\"/></c:title><c:numFmt formatCode=\"{(large ? "#,##0" : "General")}\" sourceLinked=\"0\"/><c:majorTickMark val=\"none\"/><c:minorTickMark val=\"none\"/><c:tickLblPos val=\"low\"/><c:crossAx val=\"{3 - id}\"/><c:crosses val=\"autoZero\"/><c:crossBetween val=\"midCat\"/></c:valAx>";
+        var plot = $"<c:scatterChart><c:scatterStyle val=\"lineMarker\"/><c:varyColors val=\"0\"/><c:ser><c:idx val=\"0\"/><c:order val=\"0\"/><c:tx>{Text(1, left + 2, [y.Name])}</c:tx><c:spPr><a:ln w=\"19050\"><a:noFill/></a:ln></c:spPr><c:marker><c:symbol val=\"circle\"/><c:size val=\"8\"/><c:spPr>{fill}<a:ln w=\"12700\"><a:solidFill><a:srgbClr val=\"FFFFFF\"/></a:solidFill></a:ln></c:spPr></c:marker><c:xVal>{Numbers(2, left + 1, x.Values, x.Format)}</c:xVal><c:yVal>{Numbers(2, left + 2, y.Values, y.Format)}</c:yVal><c:smooth val=\"0\"/></c:ser><c:axId val=\"1\"/><c:axId val=\"2\"/></c:scatterChart>{Axis(1, "b", x.Name)}{Axis(2, "l", y.Name)}";
+        Fit(18); Place(ChartXml(chart.Title, plot, null), Rows, 0, Width, 18, chart.Title); Rows += 18;
     }
 
     /// <summary>ב-Excel אין מד, ולכן הוא חצי טבעת: החלק הצבוע הוא הערך, והחצי התחתון שקוף.</summary>
@@ -122,16 +145,16 @@ internal sealed class XlsxCharts
     }
 
     /// <summary>בגרף שורות השמות מימין, הראשון למעלה, והשורות צומחות שמאלה, כמו על המסך.</summary>
-    private static string Axes(bool bar, bool large)
+    private static string Axes(bool bar, bool large, bool percent, bool edge)
     {
         static string Color(string hex) => $"<c:spPr><a:ln w=\"9525\"><a:solidFill><a:srgbClr val=\"{hex}\"/></a:solidFill></a:ln></c:spPr>";
         var order = $"<c:scaling><c:orientation val=\"{(bar ? "maxMin" : "minMax")}\"/></c:scaling><c:delete val=\"0\"/>";
         return $"<c:catAx><c:axId val=\"1\"/>{order}<c:axPos val=\"{(bar ? "r" : "b")}\"/><c:numFmt formatCode=\"General\" sourceLinked=\"0\"/><c:majorTickMark val=\"none\"/><c:minorTickMark val=\"none\"/><c:tickLblPos val=\"low\"/>{Color("7A878E")}<c:crossAx val=\"2\"/><c:crosses val=\"autoZero\"/><c:auto val=\"0\"/><c:lblAlgn val=\"ctr\"/><c:lblOffset val=\"100\"/><c:noMultiLvlLbl val=\"1\"/></c:catAx>"
-            + $"<c:valAx><c:axId val=\"2\"/>{order}<c:axPos val=\"{(bar ? "b" : "l")}\"/><c:majorGridlines>{Color("E3E8EA")}</c:majorGridlines><c:numFmt formatCode=\"{(large ? "#,##0" : "General")}\" sourceLinked=\"0\"/><c:majorTickMark val=\"none\"/><c:minorTickMark val=\"none\"/><c:tickLblPos val=\"nextTo\"/><c:spPr><a:ln><a:noFill/></a:ln></c:spPr><c:crossAx val=\"1\"/><c:crosses val=\"{(bar ? "max" : "autoZero")}\"/><c:crossBetween val=\"between\"/></c:valAx>";
+            + $"<c:valAx><c:axId val=\"2\"/>{order}<c:axPos val=\"{(bar ? "b" : "l")}\"/><c:majorGridlines>{Color("E3E8EA")}</c:majorGridlines><c:numFmt formatCode=\"{(percent ? "0%" : large ? "#,##0" : "General")}\" sourceLinked=\"0\"/><c:majorTickMark val=\"none\"/><c:minorTickMark val=\"none\"/><c:tickLblPos val=\"nextTo\"/><c:spPr><a:ln><a:noFill/></a:ln></c:spPr><c:crossAx val=\"1\"/><c:crosses val=\"{(bar ? "max" : "autoZero")}\"/><c:crossBetween val=\"{(edge ? "midCat" : "between")}\"/></c:valAx>";
     }
 
     private static string Slice(int i, string? color) => $"<c:dPt><c:idx val=\"{i}\"/><c:bubble3D val=\"0\"/><c:spPr>{(color is null ? "<a:noFill/><a:ln><a:noFill/></a:ln>" : $"<a:solidFill><a:srgbClr val=\"{color}\"/></a:solidFill><a:ln w=\"19050\"><a:solidFill><a:srgbClr val=\"FFFFFF\"/></a:solidFill></a:ln>")}</c:spPr></c:dPt>";
-    private static string Labels(bool percent) => $"<c:dLbls>{(percent ? "<c:numFmt formatCode=\"0.0%\" sourceLinked=\"0\"/><c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr>" : "")}<c:dLblPos val=\"outEnd\"/><c:showLegendKey val=\"0\"/><c:showVal val=\"{(percent ? 0 : 1)}\"/><c:showCatName val=\"0\"/><c:showSerName val=\"0\"/><c:showPercent val=\"{(percent ? 1 : 0)}\"/><c:showBubbleSize val=\"0\"/></c:dLbls>";
+    private static string Labels(bool percent, bool place = true) => $"<c:dLbls>{(percent ? "<c:numFmt formatCode=\"0.0%\" sourceLinked=\"0\"/><c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr>" : "")}{(place ? "<c:dLblPos val=\"outEnd\"/>" : "")}<c:showLegendKey val=\"0\"/><c:showVal val=\"{(percent ? 0 : 1)}\"/><c:showCatName val=\"0\"/><c:showSerName val=\"0\"/><c:showPercent val=\"{(percent ? 1 : 0)}\"/><c:showBubbleSize val=\"0\"/></c:dLbls>";
 
     private string Text(int row, int column, IReadOnlyList<string> values) => $"<c:strRef><c:f>{Xml(Down(row, column, values.Count))}</c:f><c:strCache><c:ptCount val=\"{values.Count}\"/>{string.Concat(values.Select((v, i) => $"<c:pt idx=\"{i}\"><c:v>{Xml(v)}</c:v></c:pt>"))}</c:strCache></c:strRef>";
     private string Numbers(int row, int column, IReadOnlyList<double?> values, string? format) => Numbers(Down(row, column, values.Count), values, format);

@@ -29,8 +29,9 @@ public sealed record ReportField(string Table, string Column, string? Header = n
 public sealed record LinkChoice(string Left, string Right, string? ForeignKey = null,
     IReadOnlyList<ColumnPair>? Columns = null, JoinType Type = JoinType.Left);
 
-/// <summary>ValueKind קובע שהערך הוא תאריך או חודש, גם כשהשדה עצמו מספרי. כשהערך מגיע מפרמטר, הסוג נלקח ממנו.</summary>
-public sealed record ReportFilter(string Table, string Column, FilterOperator Operator, string? Value = null, string? Parameter = null, FieldKind? ValueKind = null, IReadOnlyList<string>? Values = null, int Group = 0, bool Disabled = false);
+/// <summary>ValueKind קובע שהערך הוא תאריך או חודש, גם כשהשדה עצמו מספרי. כשהערך מגיע מפרמטר, הסוג נלקח ממנו.
+/// YearColumn: החודש שמור בשני שדות, למשל year1 ו-month1. Column הוא שדה החודש, והתנאי חל על שניהם יחד.</summary>
+public sealed record ReportFilter(string Table, string Column, FilterOperator Operator, string? Value = null, string? Parameter = null, FieldKind? ValueKind = null, IReadOnlyList<string>? Values = null, int Group = 0, bool Disabled = false, string? YearColumn = null);
 
 /// <summary>
 /// פרמטר של הדוח: ערך שמתבקש בכל הרצה, ומשמש בסינון או כארגומנט של פרוצדורה.
