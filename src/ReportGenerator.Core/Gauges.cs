@@ -18,7 +18,14 @@ public sealed record GaugeSettings(int Field, Summary Function = Summary.Sum, st
     ChartKind Kind = ChartKind.Gauge, int? SeriesBy = null, int? Second = null, bool ByValue = false);
 
 /// <summary>Gauge הוא ברירת המחדל, כי דוחות שנשמרו לפני שהיו גרפים מכילים רק מדים.</summary>
-public enum ChartKind { Gauge, Column, Bar, Line, Pie }
+public enum ChartKind { Gauge, Column, Bar, Line, Pie, StackedColumn, PercentColumn, StackedBar, Area, Doughnut, Combo, Scatter, Radar }
+public static class ChartKinds
+{
+    public static bool IsPie(this ChartKind k) => k is ChartKind.Pie or ChartKind.Doughnut;
+    public static bool IsStacked(this ChartKind k) => k is ChartKind.StackedColumn or ChartKind.PercentColumn or ChartKind.StackedBar;
+    /// <summary>הציר הוא רצף, ולכן תאריכים ומספרים מסודרים לפי הערך</summary>
+    public static bool IsContinuous(this ChartKind k) => k is ChartKind.Line or ChartKind.Area;
+}
 public sealed record ChartSeries(string Name, IReadOnlyList<double?> Values, IReadOnlyList<string> Texts)
 {
     /// <summary>תבנית המספר ב-Excel</summary>

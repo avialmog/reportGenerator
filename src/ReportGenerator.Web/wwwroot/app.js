@@ -80,13 +80,13 @@ function toServer() {
     name: report.name || null, database: report.database || null,
     fields: report.fields.map(f => ({ table: f.table, column: f.column, header: f.header || describe(f.table, f.column) || null, aggregate: f.aggregate, format: f.format, functions: f.functions, formula: f.formula || null, script: f.script || null, calc: f.calc || null, disabled: !!f.disabled, via: f.via || null })),
     links: proc || report.sql !== null ? [] : report.links.filter(l => l.type === "cross" || !l.columns || (l.columns.length && l.columns.every(p => p.left && p.right))),
-    filters: proc || report.sql !== null ? [] : report.filters.map(f => ({ table: f.table, column: f.column, operator: f.operator, value: f.parameter ? null : f.value, parameter: f.parameter || null, valueKind: !f.parameter && column(f)?.kind !== "date" && numberDate(f) !== "none" && !["isEmpty", "isNotEmpty"].includes(f.operator) ? inputKind(f) : null, group: f.group || 0, disabled: !!f.disabled })),
+    filters: proc || report.sql !== null ? [] : report.filters.map(f => ({ table: f.table, column: f.column, operator: f.operator, value: f.parameter ? null : f.value, parameter: f.parameter || null, yearColumn: f.yearColumn || null, valueKind: !f.parameter && column(f)?.kind !== "date" && numberDate(f) !== "none" && !["isEmpty", "isNotEmpty"].includes(f.operator) ? inputKind(f) : null, group: f.group || 0, disabled: !!f.disabled })),
     filterGroups: proc || report.sql !== null || !report.filterGroups.length ? null : report.filterGroups,
     sorts: report.sorts.filter(s => at(s.uid) >= 0).map(s => ({ field: at(s.uid), descending: s.descending })),
     parameters: report.parameters, procedure: proc, sql: report.sql, batch: report.sql !== null ? report.batch : null, ctes: sentCtes().length ? sentCtes() : null,
     groups: report.groups.filter(g => at(g.uid) >= 0).map(g => ({ field: at(g.uid), descending: g.descending, pageBreak: g.pageBreak, header: items(g.header), footer: items(g.footer) })),
     totals: items(report.totals),
-    gauges: report.gauges.filter(g => at(g.uid) >= 0).map(g => ({ field: at(g.uid), function: g.fn, title: g.title || null, by: at(g.by) >= 0 ? at(g.by) : null, min: Number(g.min) || 0, max: g.scale === "fixed" && g.max !== "" ? Number(g.max) : null, maxField: g.scale === "field" && at(g.maxUid) >= 0 ? at(g.maxUid) : null, kind: g.kind, seriesBy: !["gauge", "pie"].includes(g.kind) && at(g.seriesBy) >= 0 ? at(g.seriesBy) : null, second: !["gauge", "pie"].includes(g.kind) && !g.seriesBy && at(g.second) >= 0 ? at(g.second) : null, byValue: g.byValue,
+    gauges: report.gauges.filter(g => at(g.uid) >= 0).map(g => ({ field: at(g.uid), function: g.fn, title: g.title || null, by: at(g.by) >= 0 ? at(g.by) : null, min: Number(g.min) || 0, max: g.scale === "fixed" && g.max !== "" ? Number(g.max) : null, maxField: g.scale === "field" && at(g.maxUid) >= 0 ? at(g.maxUid) : null, kind: g.kind, seriesBy: !single(g.kind) && !needsSecond(g.kind) && at(g.seriesBy) >= 0 ? at(g.seriesBy) : null, second: !single(g.kind) && !g.seriesBy && at(g.second) >= 0 ? at(g.second) : null, byValue: g.byValue,
       low: g.zones ? Number(g.low) : null, high: g.zones ? Number(g.high) : null, lowIsGood: g.lowIsGood })),
     combine: report.combine, page: Object.keys(PAGE_DEFAULT).every(k => report.page[k] === PAGE_DEFAULT[k]) ? null : report.page,
     scripts: Object.values(report.scripts).some(x => x.trim()) ? Object.fromEntries(Object.entries(report.scripts).map(([k, v]) => [k, v.trim() ? v : null])) : null,
@@ -785,16 +785,31 @@ function fieldsDialog() {
 }
 
 // ---- סינון ----
+const MONTHS = ["ינואר", "פברואר", "מרץ", "אפריל", "מאי", "יוני", "יולי", "אוגוסט", "ספטמבר", "אוקטובר", "נובמבר", "דצמבר"];
+/** חודש ושנה בשתי רשימות. הערך נשלח רק כששתיהן נבחרו: בחירת חודש בלי שנה בוחרת את השנה הנוכחית. */
+function monthInput(value, onchange, label) {
+  let [year, month] = /^\d{4}-\d{2}/.test(value || "") ? value.split("-") : ["", ""]; const now = new Date().getFullYear(), years = Array.from({ length: 33 }, (_, i) => String(now + 2 - i)); if (year && !years.includes(year)) years.push(year);
+  const send = () => onchange(month && year ? `${year}-${month}` : "");
+  const y = select([["", "שנה"], ...years.map(x => [x, x])], year, v => { year = v; send(); }, `${label}, שנה`);
+  const m = select([["", "חודש"], ...MONTHS.map((t, i) => [String(i + 1).padStart(2, "0"), `${String(i + 1).padStart(2, "0")} ${t}`])], (month || "").slice(0, 2), v => { month = v; if (v && !year) y.value = year = String(now); if (!v) y.value = year = ""; send(); }, `${label}, חודש`);
+  return el("span", { className: "month" }, m, "/", y);
+}
 function valueInput(kind, value, onchange, label) {
+  if (kind === "month") return monthInput(value, onchange, label);
   if (kind === "boolean") return select([["", "בחירה"], ["true", "כן"], ["false", "לא"]], value, onchange, label);
-  const i = el("input", { type: kind === "date" ? "date" : kind === "month" ? "month" : numeric(kind) ? "number" : "text", value: value || "", ariaLabel: label });
-  if (kind === "month") i.placeholder = "2026-12"; // בדפדפן בלי בורר חודשים מקלידים
+  const i = el("input", { type: kind === "date" ? "date" : numeric(kind) ? "number" : "text", value: value || "", ariaLabel: label });
   if (kind === "decimal") i.step = "any";
   i.onchange = () => onchange(i.value);
   return i;
 }
 /** מספר שמייצג תאריך: לפי ההגדרה הכללית, או לפי מאפייני השדה בדוח */
-const numberDate = f => { const own = report.fields.find(x => x.table === f.table && x.column === f.column)?.format.numberDate; return (own && own !== "none" ? own : column(f)?.numberDate) || "none"; };
+/** שנה וחודש ששמורים בשני שדות של אותה טבלה, כמו year1 ו-month1. מחזיר זוגות [חודש, שנה]. */
+function monthPairs(t) {
+  const M = /month|hodesh|chodesh|חודש/i, Y = /year|shana|שנה/i, plain = c => ["integer", "decimal", "text"].includes(c.kind) && (c.numberDate || "none") === "none", names = c => [c.name, describe(t.id, c.name)].filter(Boolean), rest = (c, re) => names(c).filter(x => re.test(x)).map(x => x.replace(re, "").toLowerCase());
+  return (t?.columns || []).filter(c => plain(c) && rest(c, M).length && !rest(c, Y).length).map(c => [c, t.columns.find(y => y !== c && plain(y) && !rest(y, M).length && rest(y, Y).some(r => rest(c, M).includes(r)))]).filter(([, y]) => y);
+}
+const pairName = (t, m, y) => `חודש ושנה (${short(t)}.${m}, ${y})`;
+const numberDate = f => { if (f.yearColumn) return "yearMonth"; const own = report.fields.find(x => x.table === f.table && x.column === f.column)?.format.numberDate; return (own && own !== "none" ? own : column(f)?.numberDate) || "none"; };
 const inputKind = f => ({ yearMonth: "month", yearMonthDay: "date" })[numberDate(f)] || column(f)?.kind || "text";
 const GROUP_MODES = [["all", "כל התנאים מתקיימים (וגם)"], ["any", "לפחות אחד מהתנאים מתקיים (או)"], ["none", "אף אחד מהתנאים לא מתקיים"]];
 const groupMode = id => report.filterGroups.find(g => g.id === id)?.mode || "all";
@@ -817,7 +832,7 @@ function removeGroup(id, keep) {
 function filtersPanel() {
   const all = report.fields.filter(f => f.table && !f.calc && !f.script && !f.formula).map(f => ({ table: f.table, column: f.column }));
   const tables = [...new Set([...all.map(f => f.table), ...report.filters.map(f => f.table)])];
-  const options = tables.flatMap(t => (table(t)?.columns || []).map(c => [JSON.stringify([t, c.name]), describe(t, c.name) ? `${describe(t, c.name)} (${short(t)}.${c.name})` : `${short(t)}.${c.name}`]));
+  const options = tables.flatMap(t => [...monthPairs(table(t)).map(([m, y]) => [JSON.stringify([t, m.name, y.name]), pairName(t, m.name, y.name)]), ...(table(t)?.columns || []).map(c => [JSON.stringify([t, c.name]), describe(t, c.name) ? `${describe(t, c.name)} (${short(t)}.${c.name})` : `${short(t)}.${c.name}`])]);
   const groups = groupList(), places = [["0", "ברמה הראשית"], ...groups.map(x => [String(x.g.id), `בקבוצה ${x.number}`])];
   const row = f => {
     const i = report.filters.indexOf(f), kind = inputKind(f), none = f.operator === "isEmpty" || f.operator === "isNotEmpty";
@@ -829,7 +844,7 @@ function filtersPanel() {
       if (groupMode(group) !== "all") { const id = Math.max(0, ...report.filterGroups.map(g => g.id)) + 1; report.filterGroups.push({ id, parent: group, mode: "all" }); group = id; }
       report.filters.splice(i, 1, { ...f, group, operator: "greaterOrEqual", value: "", parameter: a }, { ...f, group, operator: "lessOrEqual", value: "", parameter: b });
     };
-    return el("div", { className: "item" + (f.disabled ? " inactive" : "") }, activeBox(f, "התנאי פעיל", true), select(options, JSON.stringify([f.table, f.column]), v => { [f.table, f.column] = JSON.parse(v); f.operator = "equal"; f.value = ""; changed({ replan: true }); }, "שדה"),
+    return el("div", { className: "item" + (f.disabled ? " inactive" : "") }, activeBox(f, "התנאי פעיל", true), select(options, JSON.stringify(f.yearColumn ? [f.table, f.column, f.yearColumn] : [f.table, f.column]), v => { [f.table, f.column, f.yearColumn = null] = JSON.parse(v); f.operator = "equal"; f.value = ""; changed({ replan: true }); }, "שדה"),
       select([...ops, ...(kind === "boolean" || kind === "other" ? [] : [["range", "בטווח מ-עד (פרמטרים)"]])], f.operator, v => { if (v === "range") range(); else f.operator = v; changed(); }, "תנאי"), none ? null : from,
       none || f.parameter ? null : valueInput(kind, ["month", "date"].includes(kind) && column(f)?.kind !== "date" && !/-/.test(f.value || "") ? "" : f.value, v => { f.value = v; changed(); }, "ערך"),
       groups.length ? select(places, String(f.group || 0), v => { f.group = Number(v); changed(); }, "המקום של התנאי") : null,
@@ -953,7 +968,7 @@ function sharedSection() {
 /** איפה הפרמטר משפיע על הדוח. רשימה ריקה: הערך מתבקש בהרצה ולא עושה דבר. */
 function linksOf(p) {
   const hit = n => sameText(n, p.name), inScript = new RegExp(`params(\\??\\.${p.name}(?![\\p{L}\\p{N}_])|\\s*(\\?\\.)?\\[\\s*["'\`]${p.name}["'\`])`, "iu"), has = x => inScript.test(x || "");
-  const inside = r => [...(r.sql == null && !r.procedure ? r.filters || [] : []).filter(f => hit(f.parameter)).map(f => `${describe(f.table, f.column) || f.column} ${OPERATORS[f.operator]}${f.disabled ? " (תנאי לא פעיל)" : ""}`),
+  const inside = r => [...(r.sql == null && !r.procedure ? r.filters || [] : []).filter(f => hit(f.parameter)).map(f => `${f.yearColumn ? pairName(f.table, f.column, f.yearColumn) : describe(f.table, f.column) || f.column} ${OPERATORS[f.operator]}${f.disabled ? " (תנאי לא פעיל)" : ""}`),
     ...(r.fields || []).filter(f => f.calc && (hit(f.calc.period?.baseParameter) || (f.calc.conditions || []).some(c => hit(c.parameter)))).map(f => `השדה ${title(f)}`),
     ...(r.procedure?.arguments || []).filter(a => hit(a.parameter)).map(a => `הפרוצדורה, ${a.name}`),
     ...(r.sql != null && (r.batch ? scriptParameters(r.sql) : sqlParameters(r.sql)).some(hit) ? ["השאילתה"] : []),
@@ -997,7 +1012,8 @@ function linkDialog(p) {
     return dialog(heading, "קישור", [labeled("הערך של הפרוצדורה", select(free.map(a => [a.name, a.name + (a.parameter ? ` (עכשיו: ${a.parameter})` : "")]), chosen, v => chosen = v))], () => { const a = free.find(x => x.name === chosen); a.mode = "value"; a.parameter = p.name; changed(); });
   }
   const wanted = `${p.name} ${caption}`.toLowerCase(), near = (t, c) => [c.name, describe(t.id, c.name)].some(x => x && wanted.includes(x.toLowerCase()));
-  const all = linkTables().flatMap(([t, alias]) => t.columns.map(c => ({ t, c, alias, kind: inputKind({ table: t.id, column: c.name }) }))).map(x => ({ ...x, fit: fits(x.kind), near: near(x.t, x.c) }));
+  const pairs = dates(p.kind) ? linkTables().flatMap(([t, alias]) => monthPairs(t).map(([c, y]) => ({ t, c, y, alias, fit: true, near: p.kind === "month" }))) : [];
+  const all = pairs.concat(linkTables().flatMap(([t, alias]) => t.columns.map(c => ({ t, c, alias, kind: inputKind({ table: t.id, column: c.name }) }))).map(x => ({ ...x, fit: fits(x.kind), near: near(x.t, x.c) })));
   const list = (all.some(x => x.fit) ? all.filter(x => x.fit) : all).sort((a, b) => b.near - a.near); let at = 0, operator = "equal";
   const which = el("div", { className: "form" });
   const draw = () => {
@@ -1005,12 +1021,12 @@ function linkDialog(p) {
     which.replaceChildren(end ? hint("הטווח נבדק משני הצדדים: מהערך הראשון ועד הערך השני, כולל שניהם.") : labeled("התנאי: השדה", select(ops, operator, v => operator = v)));
   };
   draw();
-  dialog(heading, "קישור", [labeled("השדה שהפרמטר מסנן", select(list.map((x, i) => [String(i), `${describe(x.t.id, x.c.name) ? `${describe(x.t.id, x.c.name)} (${short(x.t.id)}.${x.c.name})` : `${short(x.t.id)}.${x.c.name}`}`]), "0", v => at = Number(v))), which, hint("כשהערך ריק בהרצה, התנאי לא מופעל.")], async () => {
-    const { t, c, alias } = list[at], conditions = (end ? [[p, "greaterOrEqual"], [end, "lessOrEqual"]] : [[p, operator]]).map(([q, op]) => ({ table: t.id, column: c.name, operator: op, parameter: q.name }));
+  dialog(heading, "קישור", [labeled("השדה שהפרמטר מסנן", select(list.map((x, i) => [String(i), x.y ? pairName(x.t.id, x.c.name, x.y.name) : `${describe(x.t.id, x.c.name) ? `${describe(x.t.id, x.c.name)} (${short(x.t.id)}.${x.c.name})` : `${short(x.t.id)}.${x.c.name}`}`]), "0", v => at = Number(v))), which, hint("כשהערך ריק בהרצה, התנאי לא מופעל.")], async () => {
+    const { t, c, y, alias } = list[at], conditions = (end ? [[p, "greaterOrEqual"], [end, "lessOrEqual"]] : [[p, operator]]).map(([q, op]) => ({ table: t.id, column: c.name, yearColumn: y?.name || null, operator: op, parameter: q.name }));
     if (report.sql === null) { addRequired(conditions); return changed({ replan: true }); }
     // השרת כותב את התנאי, כדי שתאריכים וחודשים ייבדקו בדיוק כמו בסינון הרגיל
     const made = (await json("/api/sql", { database, parameters: report.parameters, fields: [{ table: t.id, column: c.name }], filters: conditions.map(f => ({ ...f, value: null })) })).sql;
-    const condition = made.slice(clauses(made).WHERE + 5).trim().replaceAll(`t0.${quote(c.name)}`, () => `${alias}.${quote(c.name)}`), sql = withCondition(report.sql, condition);
+    const condition = made.slice(clauses(made).WHERE + 5).trim().replaceAll(`t0.${quote(c.name)}`, () => `${alias}.${quote(c.name)}`).replaceAll(y ? `t0.${quote(y.name)}` : "\0", () => `${alias}.${quote(y.name)}`), sql = withCondition(report.sql, condition);
     if (sql === null) throw new Error(`אי אפשר לדעת איפה להוסיף את התנאי בשאילתה הזו. מוסיפים אותו ידנית ל-WHERE: ${condition}`);
     await call("/api/sql/check", { ...toServer(), sql }); report.sql = sql; if (last) $("stale").hidden = false; changed();
   }, "לא עכשיו");
@@ -1238,7 +1254,10 @@ function groupsPanel() {
 }
 
 // ---- גרפים ----
-const MAX_GAUGES = 12, CHARTS = [["column", "עמודות"], ["bar", "שורות"], ["line", "קו"], ["pie", "עוגה"], ["gauge", "מד"]];
+const MAX_GAUGES = 12, CHARTS = [["column", "עמודות"], ["stackedColumn", "עמודות מוערמות"], ["percentColumn", "עמודות מוערמות ל-100%"], ["bar", "שורות"], ["stackedBar", "שורות מוערמות"], ["line", "קו"], ["area", "שטח"], ["combo", "עמודות וקו"], ["pie", "עוגה"], ["doughnut", "טבעת"], ["scatter", "פיזור"], ["radar", "רדאר"], ["gauge", "מד"]];
+const isPie = k => k === "pie" || k === "doughnut", isStacked = k => ["stackedColumn", "percentColumn", "stackedBar"].includes(k), needsSecond = k => k === "combo" || k === "scatter", single = k => k === "gauge" || isPie(k);
+/** מוערמים וחלקים משלם מתאימים רק לסכום או לספירה */
+const additive = g => isPie(g.kind) || isStacked(g.kind) || g.kind === "area" && !!g.seriesBy;
 function gaugesPanel() {
   const able = report.fields.filter(f => numeric(shown(f)) || f.script || f.kind === "other"), number = (value, set, label, options = {}) => { const i = el("input", { type: "number", step: "any", value, ariaLabel: label, ...options }); i.onchange = () => { set(i.value); changed(); }; return i; };
   if (!report.fields.length) return [hint("קודם בוחרים שדות לדוח.")];
@@ -1246,9 +1265,9 @@ function gaugesPanel() {
   report.gauges.forEach((g, i) => {
     const gauge = g.kind === "gauge", heading = el("input", { value: g.title, maxLength: 100, placeholder: "אוטומטית, לפי השדות" }); heading.onchange = () => { g.title = heading.value.trim(); changed(); };
     const check = (key, text) => { const b = el("input", { type: "checkbox", checked: g[key] }); b.onchange = () => { g[key] = b.checked; changed(); }; return el("label", { className: "check" }, b, ` ${text}`); };
-    const others = fieldOptions(report.fields.filter(f => f.uid !== g.uid)), functions = SUMMARIES.filter(([k]) => k !== "value" && (g.kind !== "pie" || k === "sum" || k === "count"));
+    const others = fieldOptions(report.fields.filter(f => f.uid !== g.uid)), functions = SUMMARIES.filter(([k]) => k !== "value" && (!additive(g) || k === "sum" || k === "count"));
     out.push(el("fieldset", { className: "conditions" }, el("legend", { textContent: `גרף ${i + 1}` }),
-      el("div", { className: "row" }, select(CHARTS, g.kind, v => { g.kind = v; if (v === "pie" && g.fn !== "count") g.fn = "sum"; if (v !== "gauge" && !g.by) g.by = categoryField(g.uid); changed(); }, "סוג הגרף"), select(functions, g.fn, v => { g.fn = v; changed(); }, "איך לחשב"), "של", select(fieldOptions(g.fn === "count" ? report.fields : able.some(f => f.uid === g.uid) ? able : [...able, ...report.fields.filter(f => f.uid === g.uid)]), g.uid, v => { g.uid = v; changed(); }, "השדה שהגרף מציג"),
+      el("div", { className: "row" }, select(CHARTS, g.kind, v => { g.kind = v; if (v !== "gauge" && !g.by) g.by = categoryField(g.uid); if (needsSecond(v)) { g.seriesBy = ""; g.second ||= able.find(f => f.uid !== g.uid && f.uid !== g.by)?.uid || ""; } if (additive(g) && g.fn !== "count") g.fn = "sum"; changed(); }, "סוג הגרף"), select(functions, g.fn, v => { g.fn = v; changed(); }, "איך לחשב"), "של", select(fieldOptions(g.fn === "count" ? report.fields : able.some(f => f.uid === g.uid) ? able : [...able, ...report.fields.filter(f => f.uid === g.uid)]), g.uid, v => { g.uid = v; changed(); }, "השדה שהגרף מציג"),
         el("span", { className: "icons" }, ...arrows(report.gauges, i), button("✕", () => { report.gauges.splice(i, 1); changed(); }, { ariaLabel: `הסרת גרף ${i + 1}` }))),
       el("div", { className: "row" }, gauge ? labeled("כמה מדים", select([["", "מד אחד לכל הדוח"], ...others.map(([k, t]) => [k, `מד לכל ${t}`])], g.by, v => { g.by = v; changed(); }))
         : labeled("לפי", select([...(g.by ? [] : [["", "יש לבחור שדה"]]), ...fieldOptions()], g.by, v => { g.by = v; changed(); }, "לפי איזה שדה")), labeled("כותרת", heading)),
@@ -1256,8 +1275,8 @@ function gaugesPanel() {
         el("div", { className: "row" }, labeled("תחילת הסקלה", number(g.min, v => g.min = v || 0, "תחילת הסקלה")), labeled("סוף הסקלה", select([["auto", "אוטומטי"], ["fixed", "מספר קבוע"], ["field", "מתוך שדה, למשל יעד"]], g.scale, v => { g.scale = v; if (v === "field" && !g.maxUid) g.maxUid = (able.find(f => f.uid !== g.uid) || able[0])?.uid || ""; changed(); })),
           g.scale === "fixed" ? labeled("המספר", number(g.max, v => g.max = v, "סוף הסקלה")) : g.scale === "field" ? labeled("השדה", select(fieldOptions(able), g.maxUid, v => { g.maxUid = v; changed(); })) : null),
         check("zones", "להציג אזורי צבע"), g.zones ? el("div", { className: "row" }, labeled("אזור ראשון עד (% מהסקלה)", number(g.low, v => g.low = v || 0, "סוף האזור הראשון", { min: 0, max: 100, step: 1 })), labeled("אזור אחרון החל מ (% מהסקלה)", number(g.high, v => g.high = v || 0, "תחילת האזור האחרון", { min: 0, max: 100, step: 1 })), check("lowIsGood", "ערך נמוך הוא הטוב")) : null
-      ] : g.kind === "pie" ? [] : [
-        el("div", { className: "row" }, labeled("השוואה", select([["", "בלי"], ...others.filter(([k]) => k !== g.by).map(([k, t]) => [`by:${k}`, `סדרה לכל ${t}`]), ...others.filter(([k]) => able.some(f => f.uid === k)).map(([k, t]) => [`and:${k}`, `לצד השדה ${t}`])], g.seriesBy ? `by:${g.seriesBy}` : g.second ? `and:${g.second}` : "", v => { g.seriesBy = v.startsWith("by:") ? v.slice(3) : ""; g.second = v.startsWith("and:") ? v.slice(4) : ""; changed(); })), g.kind === "line" ? null : check("byValue", "לסדר מהגדול לקטן")) ])));
+      ] : isPie(g.kind) ? [] : [
+        el("div", { className: "row" }, labeled(g.kind === "combo" ? "השדה שמוצג כקו" : g.kind === "scatter" ? "הציר השני" : isStacked(g.kind) ? "ממה מורכב" : "השוואה", select([["", needsSecond(g.kind) ? "יש לבחור שדה" : "בלי"], ...(needsSecond(g.kind) ? [] : others.filter(([k]) => k !== g.by).map(([k, t]) => [`by:${k}`, `סדרה לכל ${t}`])), ...others.filter(([k]) => able.some(f => f.uid === k)).map(([k, t]) => [`and:${k}`, `לצד השדה ${t}`])], g.seriesBy ? `by:${g.seriesBy}` : g.second ? `and:${g.second}` : "", v => { g.seriesBy = v.startsWith("by:") ? v.slice(3) : ""; g.second = v.startsWith("and:") ? v.slice(4) : ""; if (additive(g) && g.fn !== "count") g.fn = "sum"; changed(); })), ["line", "area", "scatter"].includes(g.kind) ? null : check("byValue", "לסדר מהגדול לקטן")) ])));
   });
   out.push(el("div", { className: "row" }, button("הוספת גרף", () => {
     const f = able.find(x => !x.disabled && !column(x)?.isKey && !report.gauges.some(g => g.uid === x.uid) && !schema.foreignKeys.some(k => k.child === x.table && k.columns.some(c => c.left === x.column))) || able[0], uid = (f || report.fields[0]).uid;
@@ -1269,9 +1288,10 @@ function gaugesPanel() {
 const categoryField = uid => { const list = activeFields().filter(f => f.uid !== uid); return (list.find(f => !numeric(shown(f))) || list[0] || report.fields[0]).uid; };
 const svg = (tag, attributes, ...children) => { const e = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const [k, v] of Object.entries(attributes)) e.setAttribute(k, v); e.append(...children); return e; };
 /** סימונים עגולים לציר: 0, 500, 1,000. הבסיס הוא תמיד 0, כי אורך של עמודה מושווה ממנו. */
-function axisOf(values) {
-  const low = Math.min(0, ...values), high = Math.max(0, ...values), span = high - low || 1, raw = span / 4, unit = 10 ** Math.floor(Math.log10(raw)), step = [1, 2, 2.5, 5, 10].map(x => x * unit).find(x => x >= raw - unit * 1e-9);
-  const from = Math.floor(low / step) * step, to = Math.max(Math.ceil(high / step) * step, from + step), ticks = []; for (let i = 0; from + i * step <= to + step / 2; i++) ticks.push(from + i * step);
+function axisOf(values, zero = [0]) {
+  const low = Math.min(...zero, ...values), high = Math.max(...zero, ...values), span = high - low || 1, raw = span / 4, unit = 10 ** Math.floor(Math.log10(raw)), step = [1, 2, 2.5, 5, 10].map(x => x * unit).find(x => x >= raw - unit * 1e-9);
+  const base = Math.floor(low / step) * step, from = !zero.length && low && base === low ? base - step : base, // נקודה לא יושבת על הציר עצמו
+    to = Math.max(Math.ceil(high / step) * step, from + step), ticks = []; for (let i = 0; from + i * step <= to + step / 2; i++) ticks.push(from + i * step);
   return { from, to, ticks };
 }
 const axisText = (v, top) => !v ? "0" : top >= 1e9 ? `${+(v / 1e9).toFixed(2)}B` : top >= 1e6 ? `${+(v / 1e6).toFixed(2)}M` : top >= 1e4 ? `${+(v / 1e3).toFixed(1)}K` : (+v.toFixed(4)).toLocaleString("en");
@@ -1283,59 +1303,89 @@ function chartView(c) {
   const values = c.series.flatMap(s => s.values).filter(v => v !== null);
   if (!n || !values.length) { fig.append(hint(c.notes[0] || "אין נתונים לגרף.")); return fig; }
   const key = i => el("span", { className: "key", style: `background:var(--s${i + 1})` }), text = (x, y, content, anchor = "middle", extra = {}) => svg("text", { x, y, "text-anchor": anchor, ...extra }, content);
+  const pie = isPie(c.kind), scatter = c.kind === "scatter", percent = c.kind === "percentColumn", area = c.kind === "area", S = c.series.length;
+  const round = (v, d = 2) => (v || 0).toLocaleString("en", { maximumFractionDigits: d }), sumAt = i => c.series.reduce((a, s) => a + (s.values[i] || 0), 0);
+  // בגרף מוערם כל ערך הוא קטע [מ, עד]. שליליים נערמים מתחת לאפס.
+  const stacks = (isStacked(c.kind) || area) && c.categories.map((_, i) => { let up = 0, down = 0; const all = sumAt(i); return c.series.map(s => { let v = s.values[i]; if (v === null) return area && several ? [up, up] : null; if (percent) v = all ? v / all * 100 : 0; return v >= 0 ? [up, up += v] : [down, down += v]; }); });
   const tip = el("div", { className: "tip", hidden: true }), box = el("div", { className: "plot" }); let shape;
   const showTip = (e, i) => {
     if (i < 0 || i >= n) return void (tip.hidden = true);
-    tip.replaceChildren(el("b", { textContent: c.categories[i] }), ...c.series.map((s, k) => s.values[i] === null ? "" : el("div", {}, several || c.kind === "pie" ? key(c.kind === "pie" ? i : k) : "", several ? `${s.name}: ` : "", el("bdi", { textContent: s.texts[i] }), c.kind === "pie" ? ` (${share(i)})` : "")));
+    tip.replaceChildren(el("b", { textContent: c.categories[i] }), ...c.series.map((s, k) => s.values[i] === null ? "" : el("div", {}, !scatter && (several || pie) ? key(pie ? i : k) : "", several ? `${s.name}: ` : "", el("bdi", { textContent: s.texts[i] }), pie ? ` (${share(i)})` : percent ? ` (${round(s.values[i] / sumAt(i) * 100, 1)}%)` : "")), stacks && several && !percent ? el("div", {}, "סה״כ: ", el("bdi", { textContent: round(sumAt(i)) })) : "");
     tip.hidden = false; const r = fig.getBoundingClientRect(); tip.style.left = `${Math.min(Math.max(4, e.clientX - r.left - tip.offsetWidth / 2), r.width - tip.offsetWidth - 4)}px`; tip.style.top = `${Math.max(4, e.clientY - r.top - tip.offsetHeight - 14)}px`;
   };
   const W = 640, total = values.reduce((a, b) => a + b, 0), share = i => `${(c.series[0].values[i] / total * 100).toLocaleString("en", { maximumFractionDigits: 1 })}%`;
   let indexAt = null, H;
-  if (c.kind === "pie") {
+  if (pie) {
     H = 220; shape = svg("svg", { viewBox: `0 0 220 ${H}` }); let a = -Math.PI / 2;
     c.series[0].values.forEach((v, i) => {
       const b = a + v / total * Math.PI * 2, p = t => `${(110 + 100 * Math.cos(t)).toFixed(2)} ${(110 + 100 * Math.sin(t)).toFixed(2)}`;
       const e = n === 1 ? svg("circle", { cx: 110, cy: 110, r: 100 }) : svg("path", { d: `M 110 110 L ${p(a)} A 100 100 0 ${b - a > Math.PI ? 1 : 0} 1 ${p(b)} Z` });
       e.setAttribute("class", "slice"); e.style.fill = `var(--s${i + 1})`; e.onpointermove = e.onpointerdown = x => showTip(x, i); e.onpointerleave = () => tip.hidden = true; shape.append(e); a = b;
     });
+    if (c.kind === "doughnut") shape.append(svg("circle", { cx: 110, cy: 110, r: 60, class: "hole" }), text(110, 106, "סה״כ"), text(110, 126, round(total), "middle", { class: "value big" }));
     box.append(shape, el("table", { className: "legendTable" }, el("tbody", {}, ...c.categories.map((t, i) => el("tr", {}, el("td", {}, key(i), t), el("td", {}, el("bdi", { textContent: c.series[0].texts[i] })), el("td", {}, el("bdi", { textContent: share(i) })))))));
   } else {
-    const axis = axisOf(values), top = Math.max(Math.abs(axis.from), Math.abs(axis.to)), S = c.series.length;
-    if (c.kind === "bar") {
+    const axis = percent ? { from: 0, to: 100, ticks: [0, 25, 50, 75, 100] } : axisOf(stacks ? stacks.flat().filter(Boolean).flat() : scatter ? c.series[1].values.filter(v => v !== null) : values, scatter ? [] : [0]), top = Math.max(Math.abs(axis.from), Math.abs(axis.to)), tick = t => percent ? `${t}%` : axisText(t, top), rect = (x, y, w, h, k) => svg("rect", { x, y, width: Math.max(.5, w), height: Math.max(.5, h), style: `fill:var(--s${k + 1})` });
+    /** קו של סדרה אחת, עם נקודות כשיש להן מקום. ערך חסר קוטע את הקו. */
+    const stroke = (s, k, x, y) => {
+      let d = "", open = false; s.values.forEach((v, i) => { if (v === null) { open = false; return; } d += `${open ? "L" : "M"} ${x(i).toFixed(1)} ${y(v).toFixed(1)} `; open = true; });
+      shape.append(svg("path", { d, class: "stroke", style: `stroke:var(--s${k + 1})` })); const last = s.values.findLastIndex(v => v !== null);
+      s.values.forEach((v, i) => { if (v !== null && (n <= 24 || i === last)) shape.append(svg("circle", { cx: x(i), cy: y(v), r: 4, class: "dot", style: `fill:var(--s${k + 1})` })); });
+    };
+    if (c.kind === "radar") {
+      H = 340; shape = svg("svg", { viewBox: `0 0 ${W} ${H}` }); const X = W / 2, Y = 172, R = 130, at = (i, v) => { const a = i / n * Math.PI * 2 - Math.PI / 2, r = v / axis.to * R; return [X + r * Math.cos(a), Y + r * Math.sin(a)]; }, ring = f => c.categories.map((_, i) => at(i, f(i)).map(q => q.toFixed(1)).join(",")).join(" ");
+      for (const t of axis.ticks) if (t) shape.append(svg("polygon", { points: ring(() => t), class: "grid ring" }));
+      c.categories.forEach((name, i) => { const [x, y] = at(i, axis.to), [u, v] = at(i, axis.to * 1.09); shape.append(svg("line", { x1: X, y1: Y, x2: x, y2: y, class: "grid" }), text(u, v + 4, cut(name, 18), Math.abs(u - X) < 8 ? "middle" : u > X ? "start" : "end", { class: "name" })); });
+      c.series.forEach((s, k) => { shape.append(svg("polygon", { points: ring(i => s.values[i] || 0), class: "web", style: `fill:var(--s${k + 1});stroke:var(--s${k + 1})` })); s.values.forEach((v, i) => { if (v === null) return; const [cx, cy] = at(i, v); shape.append(svg("circle", { cx, cy, r: 4, class: "dot", style: `fill:var(--s${k + 1})` })); }); });
+      for (const t of axis.ticks) if (t) shape.append(text(X - 5, at(0, t)[1] + 12, tick(t), "end"));
+      indexAt = (px, py) => Math.hypot(px - X, py - Y) > R + 30 ? -1 : Math.round(((Math.atan2(py - Y, px - X) + Math.PI / 2) / (Math.PI * 2) + 1) * n) % n;
+    } else if (scatter) {
+      const [xs, ys] = c.series.map(s => s.values), wide = axisOf(xs.filter(v => v !== null), []), far = Math.max(Math.abs(wide.from), Math.abs(wide.to)), L = 64, R = W - 20, T = 30; H = 340; const B = H - 50; shape = svg("svg", { viewBox: `0 0 ${W} ${H}` });
+      const x = v => L + (v - wide.from) / (wide.to - wide.from) * (R - L), y = v => B - (v - axis.from) / (axis.to - axis.from) * (B - T), points = c.categories.map((_, i) => xs[i] === null || ys[i] === null ? null : [x(xs[i]), y(ys[i])]);
+      for (const t of axis.ticks) shape.append(svg("line", { x1: L, x2: R, y1: y(t), y2: y(t), class: t === axis.from ? "base" : "grid" }), text(L - 6, y(t) + 4, tick(t), "end"));
+      for (const t of wide.ticks) shape.append(svg("line", { x1: x(t), x2: x(t), y1: T, y2: B, class: "grid" }), text(x(t), B + 18, axisText(t, far)));
+      shape.append(text((L + R) / 2, H - 8, cut(c.series[0].name, 50), "middle", { class: "name" }), text(8, 16, cut(c.series[1].name, 50), "start", { class: "name" }));
+      points.forEach((q, i) => { if (q) { shape.append(svg("circle", { cx: q[0], cy: q[1], r: 5, class: "dot", style: "fill:var(--s1)" })); if (n <= 12) shape.append(text(q[0], q[1] - 9, cut(c.categories[i], 14))); } });
+      indexAt = (px, py) => { let best = -1, near = 28; points.forEach((q, i) => { const d = q ? Math.hypot(q[0] - px, q[1] - py) : 99; if (d < near) { near = d; best = i; } }); return best; };
+    } else if (c.kind === "bar" || c.kind === "stackedBar") {
       // השמות מימין והשורות צומחות שמאלה, כמו כיוון הקריאה
-      const thick = Math.min(20, S === 1 ? 20 : 14), row = S * (thick + 2) + 10, L = 70, R = W - 170; H = n * row + 30; shape = svg("svg", { viewBox: `0 0 ${W} ${H}` });
+      const thick = S === 1 || stacks ? 20 : 14, row = (stacks ? 1 : S) * (thick + 2) + 10, L = 70, R = W - 170; H = n * row + 30; shape = svg("svg", { viewBox: `0 0 ${W} ${H}` });
       const x = v => R - (v - axis.from) / (axis.to - axis.from) * (R - L);
-      for (const t of axis.ticks) shape.append(svg("line", { x1: x(t), x2: x(t), y1: 4, y2: H - 24, class: t === 0 ? "base" : "grid" }), text(x(t), H - 8, axisText(t, top)));
+      for (const t of axis.ticks) shape.append(svg("line", { x1: x(t), x2: x(t), y1: 4, y2: H - 24, class: t === 0 ? "base" : "grid" }), text(x(t), H - 8, tick(t)));
       c.categories.forEach((name, i) => {
         shape.append(text(W - 2, 4 + i * row + row / 2 + 4, cut(name, 24), "end", { class: "name" }));
+        if (stacks) return stacks[i].forEach((q, k) => { if (!q || q[0] === q[1]) return; const [a, b] = [x(q[0]), x(q[1])].sort((m, o) => m - o), gap = b - a > 4 ? 2 : 0; shape.append(rect(a, 4 + i * row + 5, b - a - gap, thick, k)); });
         c.series.forEach((s, k) => { const v = s.values[i]; if (v === null) return; const y = 4 + i * row + 5 + k * (thick + 2), a = x(0), b = x(v), r = Math.min(4, Math.abs(a - b)), d = b < a ? 1 : -1;
           shape.append(svg("path", { d: `M ${a} ${y} H ${b + d * r} Q ${b} ${y} ${b} ${y + r} V ${y + thick - r} Q ${b} ${y + thick} ${b + d * r} ${y + thick} H ${a} Z`, style: `fill:var(--s${k + 1})` }));
           if (n * S <= 30) shape.append(text(b - d * 5, y + thick / 2 + 4, s.texts[i], d > 0 ? "end" : "start", { class: "value" })); });
       });
       indexAt = (px, py) => Math.floor((py - 4) / row);
     } else {
-      const longest = Math.max(...c.categories.map(t => t.length)), L = 54, R = W - 14, band = (R - L) / n, line = c.kind === "line", slant = !line && longest * 6.6 > band, bottom = slant ? 78 : 30, T = 20; H = 300; shape = svg("svg", { viewBox: `0 0 ${W} ${H}` });
+      const longest = Math.max(...c.categories.map(t => t.length)), L = 54, R = W - 14, band = (R - L) / n, line = c.kind === "line" || area, slant = !line && longest * 6.6 > band, bottom = slant ? 78 : 30, T = 20; H = 300; shape = svg("svg", { viewBox: `0 0 ${W} ${H}` });
       const B = H - bottom, y = v => B - (v - axis.from) / (axis.to - axis.from) * (B - T), x = i => line ? n === 1 ? (L + R) / 2 : L + 30 + i / (n - 1) * (R - L - 60) : L + band * (i + .5);
-      for (const t of axis.ticks) shape.append(svg("line", { x1: L, x2: R, y1: y(t), y2: y(t), class: t === 0 ? "base" : "grid" }), text(L - 6, y(t) + 4, axisText(t, top), "end"));
+      for (const t of axis.ticks) shape.append(svg("line", { x1: L, x2: R, y1: y(t), y2: y(t), class: t === 0 ? "base" : "grid" }), text(L - 6, y(t) + 4, tick(t), "end"));
       const every = line ? Math.max(1, Math.ceil(n * (Math.min(longest, 14) * 6.6 + 12) / (R - L))) : slant ? Math.max(1, Math.ceil(22 / band)) : 1;
       c.categories.forEach((t, i) => { if (i % every) return; shape.append(slant ? text(x(i) + 4, B + 14, cut(t, 15), "end", { transform: `rotate(-38 ${x(i) + 4} ${B + 14})` }) : text(x(i), B + 18, cut(t, 14))); });
-      if (line) c.series.forEach((s, k) => {
-        let d = "", open = false; s.values.forEach((v, i) => { if (v === null) { open = false; return; } d += `${open ? "L" : "M"} ${x(i).toFixed(1)} ${y(v).toFixed(1)} `; open = true; });
-        shape.append(svg("path", { d, class: "stroke", style: `stroke:var(--s${k + 1})` })); const last = s.values.findLastIndex(v => v !== null);
-        s.values.forEach((v, i) => { if (v !== null && (n <= 24 || i === last)) shape.append(svg("circle", { cx: x(i), cy: y(v), r: 4, class: "dot", style: `fill:var(--s${k + 1})` })); });
+      if (area) c.series.forEach((s, k) => {
+        // קטע לכל רצף של ערכים: הלוך על הקצה העליון וחזור על התחתון
+        let run = []; const flush = () => { if (run.length) shape.append(svg("path", { d: `M ${run.map(i => `${x(i).toFixed(1)} ${y(stacks[i][k][1]).toFixed(1)}`).join(" L ")} L ${run.toReversed().map(i => `${x(i).toFixed(1)} ${y(stacks[i][k][0]).toFixed(1)}`).join(" L ")} Z`, class: several ? "layer" : "layer pale", style: `fill:var(--s${k + 1})` })); run = []; };
+        for (let i = 0; i < n; i++) if (stacks[i][k]) run.push(i); else flush(); flush(); if (!several) stroke(s, k, x, y);
       });
-      else { const w = Math.max(1.5, Math.min(24, (band * .82 - 2 * (S - 1)) / S)), all = S * w + 2 * (S - 1);
-        c.categories.forEach((_, i) => c.series.forEach((s, k) => { const v = s.values[i]; if (v === null) return; const a = x(i) - all / 2 + k * (w + 2), b = y(0), e = y(v), r = Math.min(4, w / 2, Math.abs(b - e)), d = e < b ? 1 : -1;
+      else if (line) c.series.forEach((s, k) => stroke(s, k, x, y));
+      else if (stacks) { const w = Math.max(1.5, Math.min(36, band * .7)); stacks.forEach((q, i) => { q.forEach((z, k) => { if (!z || z[0] === z[1]) return; const [a, b] = [y(z[0]), y(z[1])].sort((m, o) => m - o), gap = b - a > 4 ? 2 : 0; shape.append(rect(x(i) - w / 2, a + gap, w, b - a - gap, k)); });
+        const t = round(sumAt(i)); if (!percent && n <= 15 && t.length * 6.6 < band && q.every(z => !z || z[1] >= 0)) shape.append(text(x(i), y(Math.max(0, ...q.filter(Boolean).map(z => z[1]))) - 5, t, "middle", { class: "value" })); }); }
+      else { const bars = c.kind === "combo" ? 1 : S, w = Math.max(1.5, Math.min(24, (band * .82 - 2 * (bars - 1)) / bars)), all = bars * w + 2 * (bars - 1);
+        c.categories.forEach((_, i) => c.series.slice(0, bars).forEach((s, k) => { const v = s.values[i]; if (v === null) return; const a = x(i) - all / 2 + k * (w + 2), b = y(0), e = y(v), r = Math.min(4, w / 2, Math.abs(b - e)), d = e < b ? 1 : -1;
           shape.append(svg("path", { d: `M ${a} ${b} V ${e + d * r} Q ${a} ${e} ${a + r} ${e} H ${a + w - r} Q ${a + w} ${e} ${a + w} ${e + d * r} V ${b} Z`, style: `fill:var(--s${k + 1})` }));
-          if (S === 1 && n <= 15 && s.texts[i].length * 6.6 < band) shape.append(text(x(i), d > 0 ? e - 5 : e + 13, s.texts[i], "middle", { class: "value" })); })); }
+          if (S === 1 && n <= 15 && s.texts[i].length * 6.6 < band) shape.append(text(x(i), d > 0 ? e - 5 : e + 13, s.texts[i], "middle", { class: "value" })); })); if (c.kind === "combo") stroke(c.series[1], 1, x, y); }
       indexAt = px => line ? n === 1 ? 0 : Math.round((px - L - 30) / (R - L - 60) * (n - 1)) : Math.floor((px - L) / band);
     }
-    if (several) fig.append(el("div", { className: "legend" }, ...c.series.map((s, i) => el("span", {}, key(i), s.name))));
+    if (several && !scatter) fig.append(el("div", { className: "legend" }, ...c.series.map((s, i) => el("span", {}, key(i), s.name))));
     shape.onpointermove = shape.onpointerdown = e => { const r = shape.getBoundingClientRect(); showTip(e, indexAt((e.clientX - r.left) / r.width * W, (e.clientY - r.top) / r.height * H)); }; shape.onpointerleave = () => tip.hidden = true;
     box.append(shape);
   }
   shape.setAttribute("role", "img"); shape.setAttribute("aria-label", c.title);
-  fig.append(box, tip, ...c.notes.map(hint), c.kind === "pie" ? "" : el("details", { className: "data" }, el("summary", { textContent: "הנתונים של הגרף" }), el("table", {}, el("thead", {}, el("tr", {}, el("th"), ...c.series.map(s => el("th", { textContent: s.name })))), el("tbody", {}, ...c.categories.map((t, i) => el("tr", {}, el("th", { textContent: t }), ...c.series.map(s => el("td", {}, el("bdi", { textContent: s.texts[i] })))))))));
+  fig.append(box, tip, ...c.notes.map(hint), pie ? "" : el("details", { className: "data" }, el("summary", { textContent: "הנתונים של הגרף" }), el("table", {}, el("thead", {}, el("tr", {}, el("th"), ...c.series.map(s => el("th", { textContent: s.name })))), el("tbody", {}, ...c.categories.map((t, i) => el("tr", {}, el("th", { textContent: t }), ...c.series.map(s => el("td", {}, el("bdi", { textContent: s.texts[i] })))))))));
   return fig;
 }
 const LEVELS = { none: "", bad: "חלש", middle: "בינוני", good: "טוב" };
