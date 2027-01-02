@@ -6,10 +6,13 @@ namespace ReportGenerator.Web;
 public sealed record SavedReport(Guid Id, ReportDefinition Definition, DateTime SavedAt, string? Owner = null);
 
 /// <summary>
-/// שומר כל דוח בדיסק כקובץ JSON בשם "שם הדוח_מזהה.json". נשמרת ההגדרה בלבד, בלי נתונים ובלי מחרוזת חיבור.
+/// שומר כל דוח בדיסק כקובץ "שם הדוח_מזהה.rson". התוכן הוא JSON. נשמרת ההגדרה בלבד, בלי נתונים ובלי מחרוזת חיבור.
+/// גרסאות קודמות שמרו עם הסיומת json. קובץ כזה נקרא כרגיל, והופך ל-rson בשמירה הבאה.
 /// </summary>
 public sealed class ReportStore
 {
+    public const string Extension = ".rson";
+    private const string Older = ".json";
     private readonly string _path;
     /// <summary>התיקייה נוצרת מחדש גם אם נמחקה בזמן שהתוכנה פועלת.</summary>
     private string Folder => Directory.CreateDirectory(_path).FullName;
@@ -23,14 +26,15 @@ public sealed class ReportStore
     }
 
     /// <summary>המזהה בסוף שם הקובץ קובע, כך שאפשר למצוא דוח גם אחרי ששמו השתנה.</summary>
-    private string? Find(Guid id) => Directory.EnumerateFiles(Folder, $"*{id:N}.json").FirstOrDefault();
+    private string? Find(Guid id) => Files($"*{id:N}").FirstOrDefault();
+    private IEnumerable<string> Files(string name) => Directory.EnumerateFiles(Folder, name + Extension).Concat(Directory.EnumerateFiles(Folder, name + Older));
 
     public async Task<IReadOnlyList<SavedReport>> ListAsync(CancellationToken ct)
     {
-        var all = new List<SavedReport>();
-        foreach (var file in Directory.EnumerateFiles(Folder, "*.json"))
+        var all = new List<SavedReport>(); var seen = new HashSet<Guid>();
+        foreach (var file in Files("*"))
         {
-            if (IdOf(file) is null) continue;
+            if (IdOf(file) is not { } id || !seen.Add(id)) continue; // אותו דוח בשתי הסיומות: החדשה קובעת
             try { all.Add(await ReadAsync(file, ct)); }
             catch (Exception e) when (e is JsonException or IOException) { _log.LogWarning(e, "לא ניתן לקרוא את קובץ הדוח {File}", file); }
         }
@@ -81,9 +85,9 @@ public sealed class ReportStore
 
     public async Task DeleteAsync(Guid id, CancellationToken ct, UserAccess? user = null)
     {
-        if (Find(id) is not { } file) return;
+        if (Find(id) is null) return;
         if (user is { IsAdmin: false }) DemandOwner(await GetAsync(id, ct), user);
-        File.Delete(file);
+        foreach (var file in Files($"*{id:N}").ToList()) File.Delete(file);
     }
 
     /// <summary>
@@ -115,11 +119,11 @@ public sealed class ReportStore
     {
         var old = id is { } existing ? Find(existing) ?? throw new KeyNotFoundException("הדוח לא נמצא.") : null;
         var saved = new SavedReport(id ?? Guid.NewGuid(), definition, DateTime.UtcNow, owner);
-        var path = Path.Combine(Folder, $"{CleanName(definition.Name)}_{saved.Id:N}.json");
+        var path = Path.Combine(Folder, $"{CleanName(definition.Name)}_{saved.Id:N}{Extension}");
         var temp = path + ".tmp"; // כתיבה לקובץ זמני, כדי שתקלה באמצע לא תשאיר דוח חצי כתוב
         await File.WriteAllTextAsync(temp, JsonSerializer.Serialize(saved, Json.Options), ct);
         File.Move(temp, path, true);
-        if (old is not null && Path.GetFullPath(old) != Path.GetFullPath(path)) File.Delete(old); // שם הדוח השתנה
+        if (old is not null && Path.GetFullPath(old) != Path.GetFullPath(path)) File.Delete(old); // שם הדוח או הסיומת השתנו
         return saved;
     }
 

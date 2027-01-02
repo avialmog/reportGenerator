@@ -308,7 +308,7 @@ public static class ReportServer
         app.MapGet("/api/reports/{id:guid}/file", async (Guid id, ReportStore store, CancellationToken ct) =>
         {
             var saved = await store.GetAsync(id, ct);
-            return Results.File(JsonSerializer.SerializeToUtf8Bytes(saved, Json.Options), "application/json", ReportStore.CleanName(saved.Definition.Name) + ".json");
+            return Results.File(JsonSerializer.SerializeToUtf8Bytes(saved, Json.Options), "application/json", ReportStore.CleanName(saved.Definition.Name) + "" + ReportStore.Extension);
         });
         app.MapPost("/api/reports/import", (JsonElement file, HttpContext c, ReportStore store, CancellationToken ct) => store.ImportAsync(file, ct, Me(c)))
             .WithMetadata(new Microsoft.AspNetCore.Mvc.RequestSizeLimitAttribute(2_000_000));
