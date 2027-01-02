@@ -85,7 +85,7 @@ public static class ReportServer
                 if (Same(context.Request.Query["window"].ToString(), windowKey))
                 {
                     context.Response.Cookies.Append(WindowCookie, windowKey, new CookieOptions { HttpOnly = true, SameSite = SameSiteMode.Strict });
-                    context.Response.Redirect("/");
+                    context.Response.Redirect("/" + QueryString.Create(context.Request.Query.Where(q => q.Key != "window"))); // הדוח שביקשו לפתוח נשאר בכתובת
                     return;
                 }
                 if (!Same(context.Request.Cookies[WindowCookie] ?? "", windowKey))
@@ -314,6 +314,11 @@ public static class ReportServer
             .WithMetadata(new Microsoft.AspNetCore.Mvc.RequestSizeLimitAttribute(2_000_000));
         app.MapPost("/api/reports", (ReportDefinition report, HttpContext c, ReportStore store, CancellationToken ct) => store.SaveAsync(null, report, ct, Me(c)));
         app.MapPut("/api/reports/{id:guid}", (Guid id, ReportDefinition report, HttpContext c, ReportStore store, CancellationToken ct) => store.SaveAsync(id, report, ct, Me(c)));
+        // הערכים האחרונים שהדוח רץ איתם, לכל משתמש לחוד
+        app.MapGet("/api/values/{id:guid}", async (Guid id, string? database, HttpContext c, SqlServerDatabase db, CancellationToken ct) => await db.LastValuesAsync(database, id, By(c) ?? "", ct));
+        app.MapPut("/api/values/{id:guid}", async (Guid id, string? database, Dictionary<string, string?> values, HttpContext c, SqlServerDatabase db, ReportStore store, CancellationToken ct) =>
+            new { Saved = await db.SaveValuesAsync(database, id, (await store.GetAsync(id, ct)).Definition.Name, By(c) ?? "", values, ct) });
+        app.MapPost("/api/values", async (ValuesTableRequest r, HttpContext c, SqlServerDatabase db, CancellationToken ct) => { DemandAdmin(c); await db.CreateValuesTableAsync(r.Database, ct); return Results.NoContent(); });
         app.MapDelete("/api/reports/{id:guid}", async (Guid id, HttpContext c, ReportStore store, CancellationToken ct) => { await store.DeleteAsync(id, ct, Me(c)); return Results.NoContent(); });
 
         // ---- תזמון ----
@@ -351,8 +356,20 @@ public static class ReportServer
             var file = await maker.CreateAsync((await runner.RunAsync(UserAccess.Full, report, values, runner.ExportRows, null, false, ct)).Raw, settings, false, ct);
             return Results.File(file.Content, file.ContentType, file.Name);
         });
-        app.MapPost("/api/v1/reports/{id:guid}/run", async (Guid id, string? format, string? database, ApiRunRequest? body, ReportStore store, ReportRunner runner, CancellationToken ct) =>
-            await RunSaved(await store.GetAsync(id, ct), format, database, body?.Values(), runner, ct));
+        app.MapPost("/api/v1/reports/{id:guid}/run", async (Guid id, string? format, string? database, string? rows, ApiRunRequest? body, ReportStore store, ReportRunner runner, CancellationToken ct) =>
+        {
+            var saved = await store.GetAsync(id, ct);
+            if (!"table".Equals(format, StringComparison.OrdinalIgnoreCase)) return await RunSaved(saved, format, database, body?.Values(), runner, ct);
+            // table: הערכים כבר מעוצבים להצגה, ורק תחילת הדוח אלא אם ביקשו rows=all
+            var limit = rows == "all" ? runner.ScreenRows : int.TryParse(rows, out var n) ? Math.Clamp(n, 1, runner.ScreenRows) : runner.PreviewRows;
+            var report = Prepare(saved, database, body?.Values(), out var values);
+            var runs = report.Combine?.Mode == CombineMode.Separate ? await runner.RunSeparateAsync(UserAccess.Full, report, values, limit, null, false, ct) : [(report.Name, await runner.RunAsync(UserAccess.Full, report, values, limit, null, false, ct))];
+            return Results.Ok(new { saved.Id, saved.Definition.Name, Results = runs.Select(r => { var v = View(r.Run, limit, null); return new { r.Name, v.Truncated, v.Shortened, v.Warnings, v.Columns, v.Rows }; }) });
+        });
+        app.MapGet("/api/v1/reports/{id:guid}/choices/{parameter}", async (Guid id, string parameter, ReportStore store, ReportRunner runner, CancellationToken ct) => await runner.ChoicesAsync(UserAccess.Full, (await store.GetAsync(id, ct)).Definition, parameter, ct));
+        // הערכים האחרונים של משתמש. מי שמחזיק במפתח אחראי לשלוח את השם הנכון.
+        app.MapGet("/api/v1/reports/{id:guid}/values", async (Guid id, string user, ReportStore store, SqlServerDatabase db, CancellationToken ct) => await db.LastValuesAsync((await store.GetAsync(id, ct)).Definition.Database, id, user, ct));
+        app.MapPut("/api/v1/reports/{id:guid}/values", async (Guid id, string user, Dictionary<string, string?> values, ReportStore store, SqlServerDatabase db, CancellationToken ct) => { var d = (await store.GetAsync(id, ct)).Definition; return new { Saved = await db.SaveValuesAsync(d.Database, id, d.Name, user, values, ct) }; });
 
         return app;
 
@@ -393,19 +410,22 @@ public static class ReportServer
         static object Describe(SavedReport r) => new
         {
             r.Id, r.Definition.Name, r.Definition.Database, r.SavedAt, Method = !Combiner.HasProcedure(r.Definition) ? "GET, POST" : "POST", Letters = r.Definition.Letter is not null,
-            Parameters = Combiner.Parameters(r.Definition).Select(p => new { p.Name, p.Label, p.Category, p.Hint, p.Kind, p.Default, p.Required, p.Min, p.Max, p.MaxLength, p.Multiple, p.Choice?.Options }),
+            Parameters = Combiner.Parameters(r.Definition).Select(p => new { p.Name, p.Label, p.Category, p.Hint, p.Kind, p.Default, p.Required, p.Min, p.Max, p.MaxLength, p.Multiple, p.RangeStart, p.Choice?.Options, Value = DefaultOf(p), HasChoices = p.Choice is { Options.Count: > 0 } or { Table: not null } or { Sql: not null } }),
         };
 
-        static object View(RunOutcome run, int limit, string? by)
+        // ברירת מחדל יחסית, כמו "תחילת החודש", כתאריך של היום
+        static string? DefaultOf(ReportParameter p) { try { return ParameterResolver.Resolve(new ReportDefinition(null, [], Parameters: [p with { Required = false, RangeStart = null }]), null)[p.Name]; } catch (ReportException) { return p.Default; } }
+
+        static ReportView View(RunOutcome run, int limit, string? by)
         {
             var rows = run.Layout.Rows;
-            return new
+            return new ReportView
             {
-                At = run.At.ToString("dd/MM/yyyy HH:mm", System.Globalization.CultureInfo.InvariantCulture), By = by, run.RunId, run.Sql, run.Warnings, run.Outputs, run.Layout.Truncated,
+                At = run.At.ToString("dd/MM/yyyy HH:mm", System.Globalization.CultureInfo.InvariantCulture), By = by, RunId = run.RunId, Sql = run.Sql, Warnings = run.Warnings, Outputs = run.Outputs, Truncated = run.Layout.Truncated,
                 // בפרוצדורה כל התוצאה נשמרת, והתצוגה מקבלת רק את תחילתה
                 Shortened = rows.Count > limit * 2 ? rows.Count : 0,
                 SourceColumns = run.SourceColumns.Select(c => new { c.Header, c.Kind, c.Format }),
-                run.Gauges, run.Sets, run.Values, Kinds = run.Raw.Columns.Select(c => c.Kind), // הסוג של שדה JavaScript ידוע רק אחרי ההרצה
+                Gauges = run.Gauges, Sets = run.Sets, Values = run.Values, Kinds = run.Raw.Columns.Select(c => c.Kind), // הסוג של שדה JavaScript ידוע רק אחרי ההרצה
                 // Field: המקום ברשימת השדות, כדי שאפשר יהיה לגרור כותרת של עמודה
                 Columns = run.Layout.Columns.Select(c => new { c.Header, c.Kind, c.Format.Align, c.Format.Width, Field = run.Raw.Columns.TakeWhile(x => !ReferenceEquals(x, c)).Count() }),
                 Rows = rows.Take(limit * 2).Select(r => new { r.Kind, r.Level, r.Text, r.PageBreakAfter, r.Styles, Cells = r.Cells.Select((c, i) => ValueFormatter.Format(c, run.Layout.Columns[i])) }),
@@ -446,6 +466,15 @@ public sealed record BuildTemplateRequest(string? Name, LetterDraft Draft);
 public sealed record LettersRequest(ReportDefinition Report, Dictionary<string, string?>? Values = null, string? RunId = null, bool FirstOnly = false);
 
 /// <summary>ערך יכול להיות טקסט, מספר, או מערך כשמותר לבחור כמה ערכים.</summary>
+/// <summary>תוצאה כמו שהיא מוצגת: כל ערך כבר טקסט בתבנית שלו.</summary>
+public sealed class ReportView
+{
+    public required string At { get; init; } public string? By { get; init; } public required string RunId { get; init; } public string? Sql { get; init; }
+    public required object Warnings { get; init; } public required object Outputs { get; init; } public bool Truncated { get; init; } public int Shortened { get; init; }
+    public required object SourceColumns { get; init; } public required object Gauges { get; init; } public object? Sets { get; init; } public object? Values { get; init; } public required object Kinds { get; init; }
+    public required object Columns { get; init; } public required object Rows { get; init; }
+}
+public sealed record ValuesTableRequest(string? Database);
 public sealed record ApiRunRequest(Dictionary<string, JsonElement>? Parameters = null)
 {
     public Dictionary<string, string?>? Values() => Parameters?.ToDictionary(p => p.Key, p => p.Value.ValueKind switch { JsonValueKind.Null => null, JsonValueKind.String => p.Value.GetString(), _ => p.Value.GetRawText() });

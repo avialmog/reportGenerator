@@ -21,13 +21,15 @@ internal sealed class MainForm : Form
     private bool _closing;
     private string ServerFile => Path.Combine(_folder, "server.txt");
     private string _remote = "";
+    private readonly ExternalRun? _start;
 
     /// <summary>מסתיים כשהממשק נטען, או נכשל עם השגיאה.</summary>
     public Task Ready => _ready.Task;
     public WebView2 View => _view;
 
-    public MainForm(string folder, ConnectionStore connections, bool interactive = true)
+    public MainForm(string folder, ConnectionStore connections, bool interactive = true, ExternalRun? start = null)
     {
+        _start = start;
         (_folder, _connections, _interactive) = (folder, connections, interactive);
         Text = Program.Title;
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
@@ -60,7 +62,7 @@ internal sealed class MainForm : Form
             var environment = await CoreWebView2Environment.CreateAsync(null, Path.Combine(_folder, "WebView2"));
             await _view.EnsureCoreWebView2Async(environment);
             SetUp(_view.CoreWebView2);
-            _view.CoreWebView2.Navigate(_remote.Length > 0 ? _remote : $"{_server!.Urls.First()}/?window={_key}");
+            _view.CoreWebView2.Navigate(_remote.Length > 0 ? _remote + (_start is null ? "" : $"{(_remote.EndsWith('/') ? "" : "/")}?{_start.Query()}") : $"{_server!.Urls.First()}/?window={_key}{(_start is null ? "" : "&" + _start.Query())}");
             await Ready;
 
             if (_problems.Count > 0 && _interactive) Program.ShowError(this, string.Join("\n", _problems));
@@ -80,6 +82,15 @@ internal sealed class MainForm : Form
     }
 
     private IReadOnlyList<string> _problems = [];
+
+    /// <summary>השרת הפנימי עם החיבורים של המשתמש, בלי להפעיל אותו. משמש לשמירת דוח לקובץ בלי חלון.</summary>
+    public static WebApplication Server(string folder, ConnectionStore connections)
+    {
+        if (File.Exists(Path.Combine(folder, "server.txt")) && File.ReadAllText(Path.Combine(folder, "server.txt")).Trim().Length > 0) throw new ReportGenerator.Core.ReportException("התוכנה מחוברת לשרת משותף, והדוחות נמצאים בו. כדי לקבל קובץ מתוכנה אחרת פונים ל-API של השרת.");
+        var server = ReportServer.Build(new WebApplicationOptions { ContentRootPath = folder, ApplicationName = typeof(ReportServer).Assembly.GetName().Name }, Convert.ToHexString(RandomNumberGenerator.GetBytes(32)));
+        if (connections.Apply(server.Configuration, []) is { Count: > 0 } problems) throw new ReportGenerator.Core.ReportException(string.Join("\n", problems));
+        return server;
+    }
 
     private async Task StartLocalServer()
     {

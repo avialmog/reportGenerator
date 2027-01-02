@@ -54,7 +54,14 @@ window.reportTabs = (() => {
     const copy = new (page(current).KeyboardEvent)("keydown", { key: e.key, code: e.code, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey, shiftKey: e.shiftKey, repeat: e.repeat, cancelable: true });
     if (!page(current).dispatchEvent(copy)) e.preventDefault();
   });
-  setTimeout(() => open());
+  // קישור או שורת פקודה שפותחים דוח: ?report=שם&p.פרמטר=ערך
+  const asked = new URLSearchParams(location.search); let first = null;
+  if (asked.get("report")) {
+    const values = {}; for (const k of new Set(asked.keys())) if (k.startsWith("p.")) { const all = asked.getAll(k); values[k.slice(2)] = all.length > 1 ? JSON.stringify(all) : all[0]; }
+    first = { report: asked.get("report"), database: asked.get("database"), last: asked.get("last") === "1", run: asked.get("run") !== "0", values };
+    history.replaceState(null, "", location.pathname); // טעינה מחדש של הדף לא תריץ שוב
+  }
+  setTimeout(() => open(first));
   return {
     open, closingState: () => window.closingState(),
     changed: now => { if (now) draw(); else timer ||= setTimeout(draw, 50); },

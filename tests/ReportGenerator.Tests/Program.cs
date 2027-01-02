@@ -746,6 +746,15 @@ await Sync("תיאור של קוד מביא איתו את הטבלה של הקו
     var back = JsonSerializer.Deserialize<ReportDefinition>(JsonSerializer.Serialize(name, Json.Options), Json.Options)!; Equal("dbo.Orders", back.Fields[0].Via);
 });
 
+await Sync("שורת הפקודה של הפעלה מבחוץ", () =>
+{
+    var r = ExternalRun.Parse(["--report", " דוח א ", "--param", "חודש=2026-12", "--param", "@עיר=א=ב", "--param", "x=1", "--param", "X=2", "--param", "ריק=", "--output", "a b.XLSX", "--last"]);
+    Equal("דוח א", r.Report); Equal("2026-12|א=ב|[\"1\",\"2\"]|", string.Join("|", r.Values.Values)); Equal("xlsx", r.Format); Equal(true, r.Last && r.Run);
+    Equal("csv", ExternalRun.Parse(["--report", "a", "--output", "a.txt", "--format", "CSV"]).Format);
+    var q = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(ExternalRun.Parse(["--report", "א&ב", "--param", "ע ר=a&b=c", "--no-run", "--database", "d"]).Query()); Equal("א&ב", q["report"].ToString()); Equal("a&b=c", q["p.ע ר"].ToString()); Equal("0", q["run"].ToString()); Equal("d", q["database"].ToString()); Equal(false, q.ContainsKey("last"));
+    foreach (var (args, why) in new (string[], string)[] { (["--report"], "חסר ערך"), (["--param", "a=1"], "חסר שם"), (["--report", "a", "--param", "b"], "שם=ערך"), (["--report", "a", "--output", "x.doc"], "סוג הקובץ"), (["--report", "a", "--outptu", "x"], "לא מוכרת") }) Throws(why, () => ExternalRun.Parse(args));
+});
+
 await Sync("CTE כטבלה של הדוח", () =>
 {
     string Sql(ReportDefinition r) { var x = schema.WithCtes(r.Ctes); return SqlBuilder.Build(x, r, JoinPlanner.Plan(x, r), 100).Sql; }
@@ -1096,6 +1105,39 @@ if (Environment.GetEnvironmentVariable("REPORT_TEST_CONNECTION") is { Length: > 
         Contains("Nope", await database.DescribeAsync(null, "SELECT Nope FROM dbo.Customers", [], default) ?? "");
         Equal(true, await database.DescribeAsync(null, "SELECT FROM WHERE", [], default) is not null);
         var cut = await database.QueryTextAsync(null, "SELECT a.object_id FROM sys.all_columns AS a CROSS JOIN sys.all_columns AS b", [], 10, default); Equal(10, cut.Rows.Count); Equal(true, cut.Truncated);
+    });
+    await Test("ערכים אחרונים והפעלה מבחוץ על SQL Server", async () =>
+    {
+        var id = Guid.NewGuid(); Dictionary<string, string?> V(params (string, string?)[] v) => v.ToDictionary(x => x.Item1, x => x.Item2);
+        static string Text(LastValues v) => string.Join("|", v.Values.OrderBy(x => x.Key).Select(x => $"{x.Key}={x.Value ?? "-"}"));
+        Equal(false, (await database.LastValuesAsync(null, id, "דנה", default)).Enabled); Equal(false, await database.SaveValuesAsync(null, id, "ד", "דנה", V(("א", "1")), default));
+        await database.CreateValuesTableAsync(null, default); await database.CreateValuesTableAsync(null, default); // יצירה חוזרת לא נכשלת
+        var none = await database.LastValuesAsync(null, id, "דנה", default); Equal(true, none.Enabled && none.At is null && none.Values.Count == 0);
+        Equal(true, await database.SaveValuesAsync(null, id, "ד", "דנה", V(("א", "1'; DROP TABLE x --"), ("ב", null), ("ג", "")), default)); await database.SaveValuesAsync(null, id, "ד", "יוסי", V(("א", "9")), default);
+        Equal("א=1'; DROP TABLE x --|ב=-|ג=", Text(await database.LastValuesAsync(null, id, "דנה", default))); Equal("א=9", Text(await database.LastValuesAsync(null, id, "יוסי", default)));
+        await database.SaveValuesAsync(null, id, "ד", "דנה", V(("ב", "2")), default); Equal("ב=2", Text(await database.LastValuesAsync(null, id, "דנה", default))); Equal(0, (await database.LastValuesAsync(null, Guid.NewGuid(), "דנה", default)).Values.Count);
+        Equal(false, (await database.GetSchemaAsync(null, true, UserAccess.Full, default)).Tables.Any(t => t.Name == SqlServerDatabase.ValuesTable));
+
+        // הרצה מלאה משורת הפקודה, עם שרת שלא הופעל
+        var folder = Directory.CreateTempSubdirectory().FullName; var output = Path.Combine(folder, "out", "דוח.csv"); var log = Path.Combine(folder, "log.txt");
+        Microsoft.AspNetCore.Builder.WebApplication Server() => ReportServer.Build(new Microsoft.AspNetCore.Builder.WebApplicationOptions { ContentRootPath = folder, ApplicationName = typeof(ReportServer).Assembly.GetName().Name, Args = [$"--ConnectionStrings:Default={connection}"] });
+        SavedReport saved; await using (var app = Server()) saved = await ((ReportStore)app.Services.GetService(typeof(ReportStore))!).SaveAsync(null, new("הזמנות", [F("Orders", "OrderId")], Filters: [new("dbo.Orders", "OrderId", FilterOperator.LessOrEqual, Parameter: "עד")], Sorts: [new(0)], Parameters: [new("עד", null, FieldKind.Integer, "102")]), default);
+        int Go(params string[] args) => ExternalRun.SaveToFile([.. args, "--output", output, "--log", log], Server, TextWriter.Null);
+        string Lines() => string.Join(",", File.ReadAllText(output).Split('\n').Skip(1).Select(l => l.Trim()).Where(l => l.Length > 0));
+        Equal(0, Go("--report", "הזמנות")); Equal("101,102", Lines()); Equal(0, Go("--report", saved.Id.ToString(), "--param", "עד=103")); Equal("101,102,103", Lines());
+        await database.SaveValuesAsync(null, saved.Id, "ה", Environment.UserName, V(("עד", "101"), ("ישן", "x")), default); Equal(0, Go("--report", "הזמנות", "--last")); Equal("101", Lines()); Equal(0, Go("--report", "הזמנות", "--last", "--param", "עד=102")); Equal("101,102", Lines());
+        foreach (var (args, why) in new (string[], string)[] { (["--report", "הזמנות", "--param", "עדד=1"], "עדד"), (["--report", "הזמנות", "--param", "עד=x"], "מספר שלם"), (["--report", "אין"], "אין דוח שמור") }) { Equal(1, Go(args)); Contains(why, File.ReadAllText(log)); }
+        Equal("101,102", Lines()); Equal(false, File.Exists(output + ".tmp")); // כישלון לא דורס את הקובץ הקודם
+
+        // המנוע של תוכנת ההרצה: אותו API, עם מפתח חד-פעמי ובלי ממשק
+        var key = new string('k', 40); await using var engine = await EngineHost.StartAsync(() => ReportServer.Build(new Microsoft.AspNetCore.Builder.WebApplicationOptions { ContentRootPath = folder, ApplicationName = typeof(ReportServer).Assembly.GetName().Name, Args = [$"--ConnectionStrings:Default={connection}"] }, new string('w', 40)), key);
+        using var http = new HttpClient { BaseAddress = new Uri(engine.Urls.First()) }; Equal(401, (int)(await http.GetAsync("/api/v1/reports")).StatusCode); Equal(403, (int)(await http.GetAsync("/api/reports")).StatusCode); http.DefaultRequestHeaders.Add("X-Api-Key", key);
+        async Task<JsonElement> Call(HttpMethod m, string path, object? body = null) { var a = await http.SendAsync(new(m, "/api/v1/reports" + path) { Content = body is null ? null : new StringContent(JsonSerializer.Serialize(body), System.Text.Encoding.UTF8, "application/json") }); return JsonDocument.Parse(await a.Content.ReadAsStringAsync()).RootElement; }
+        var described = (await Call(HttpMethod.Get, ""))[0].GetProperty("parameters")[0]; Equal("102", described.GetProperty("value").GetString()); Equal(false, described.GetProperty("hasChoices").GetBoolean());
+        var table = (await Call(HttpMethod.Post, $"/{saved.Id}/run?format=table&rows=1", new { parameters = new { עד = "103" } })).GetProperty("results")[0]; Equal(1, table.GetProperty("rows").GetArrayLength()); Equal(true, table.GetProperty("truncated").GetBoolean()); Equal("101", table.GetProperty("rows")[0].GetProperty("cells")[0].GetString());
+        Equal(3, (await Call(HttpMethod.Post, $"/{saved.Id}/run?format=table&rows=all", new { parameters = new { עד = "103" } })).GetProperty("results")[0].GetProperty("rows").GetArrayLength());
+        Equal(true, (await Call(HttpMethod.Put, $"/{saved.Id}/values?user=a", new { עד = "7" })).GetProperty("saved").GetBoolean()); Equal("7", (await Call(HttpMethod.Get, $"/{saved.Id}/values?user=a")).GetProperty("values").GetProperty("עד").GetString());
+        Equal(false, engine.Services.GetService(typeof(Scheduler)) is Scheduler { Enabled: true });
     });
     await Test("CTE, סקריפטים וקובץ SQL על SQL Server", async () =>
     {

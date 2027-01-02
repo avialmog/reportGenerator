@@ -17,7 +17,7 @@ internal static class SelfTest
         var form = new MainForm(folder, store, interactive: false);
         form.Shown += async (_, _) =>
         {
-            try { await CheckAsync(form, store, output).WaitAsync(TimeSpan.FromSeconds(60)); }
+            try { await CheckAsync(form, folder, store, output).WaitAsync(TimeSpan.FromSeconds(60)); }
             catch (Exception e) { error = e; }
             form.Close();
         };
@@ -26,7 +26,7 @@ internal static class SelfTest
         return error is null ? 0 : 1;
     }
 
-    private static async Task CheckAsync(MainForm form, ConnectionStore store, string output)
+    private static async Task CheckAsync(MainForm form, string folder, ConnectionStore store, string output)
     {
         // הסיסמה נשמרת מוצפנת ונקראת בחזרה
         store.Save([new SavedConnection("בדיקה", "localhost", "ReportDemo", false, "user", store.Protect("סוד;=1"), true, true)]);
@@ -44,7 +44,7 @@ internal static class SelfTest
         var core = form.View.CoreWebView2;
         for (var i = 0; ; i++)
         {
-            if (await core.ExecuteScriptAsync("(() => { const d = document.querySelector('iframe')?.contentDocument; return !!d && d.querySelectorAll('#screens button').length > 3 && d.getElementById('api').hidden; })()") == "true") break;
+            if (await core.ExecuteScriptAsync("(() => { const d = document.querySelector('iframe')?.contentDocument; return !!d && d.querySelectorAll('#screens button').length > 3; })()") == "true") break;
             if (i == 50) throw new TimeoutException("The interface did not load: " + await core.ExecuteScriptAsync("document.body.innerText"));
             await Task.Delay(200);
         }
@@ -60,6 +60,11 @@ internal static class SelfTest
         if (await core.ExecuteScriptAsync("document.getElementById('helpButton').click(); reportTabs.active().eval(\"helpTopics().some(t => t.id === 'windows') && !helpTopics().some(t => t.id === 'api') && $('help').open\")") != "true") throw new InvalidOperationException("The help did not open");
         await Task.Delay(300);
         await using (var file = File.Create(Path.Combine(output, "help.png"))) await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, file);
+
+        // הפעלה משורת הפקודה: השגיאה מגיעה לקובץ, וקוד היציאה אומר מה קרה
+        var log = Path.Combine(output, "external.log");
+        if (ExternalRun.SaveToFile(["--report", "אין כזה", "--output", Path.Combine(output, "x.xlsx"), "--log", log], () => MainForm.Server(folder, store), TextWriter.Null) != ExternalRun.Failed || !File.ReadAllText(log).Contains("אין כזה")) throw new InvalidOperationException("The command line run did not report its error: " + (File.Exists(log) ? File.ReadAllText(log) : ""));
+        if (ExternalRun.SaveToFile(["--report"], () => MainForm.Server(folder, store), TextWriter.Null) != ExternalRun.BadArguments) throw new InvalidOperationException("A bad command line was accepted");
 
         // דוח שני נפתח בלשונית משלו
         await core.ExecuteScriptAsync("reportTabs.active().eval(\"$('help').close()\"); reportTabs.open()");

@@ -1,0 +1,10 @@
+{
+  "id": "01234567-89ab-cdef-0123-456789abcdef", "savedAt": "2027-01-01T00:00:00Z",
+  "definition": {
+    "name": "דוח לבדיקה", "fields": [ { "table": "dbo.Orders", "column": "OrderId" } ],
+    "parameters": [
+      { "name": "עיר", "kind": "text", "default": "חיפה" }, { "name": "חודש", "kind": "month", "default": "monthStart", "required": true },
+      { "name": "סוג", "kind": "text", "choice": { "options": [ { "value": "1", "label": "רגיל" }, { "value": "2" } ] } }, { "name": "פעיל", "kind": "boolean" }
+    ]
+  }
+}
