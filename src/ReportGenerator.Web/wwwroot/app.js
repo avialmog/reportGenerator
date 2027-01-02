@@ -944,7 +944,7 @@ function sharedSection() {
       if (pair.some(p => linksOf(p).length) && !confirm(`הפרמטר ${s.label || s.name} מקושר. להוריד אותו מהדוח, יחד עם הקישור?`)) { box.checked = true; return; }
       for (const p of pair) { report.filters = report.filters.filter(f => !sameText(f.parameter, p.name)); removeParameter(p); } changed({ replan: true });
     };
-    return el("div", { className: "item" }, el("label", { className: "c grow" }, box, el("strong", { textContent: s.label || s.name }), el("span", { className: "type", textContent: [s.label && s.name, KINDS[s.kind], range && "טווח מ-עד", s.multiple && "כמה ערכים"].filter(Boolean).join(", ") })),
+    return el("div", { className: "item" }, el("label", { className: "c grow" }, box, el("strong", { textContent: s.label || s.name }), " ", el("span", { className: "type", textContent: [s.label && s.name, KINDS[s.kind], range && "טווח מ-עד", s.multiple && "כמה ערכים"].filter(Boolean).join(", ") })),
       me.isAdmin ? button("✕", guard(async () => { if (!confirm(`למחוק את הפרמטר הקבוע ${s.label || s.name} מהרשימה של כולם? דוחות שכבר משתמשים בו ימשיכו לעבוד, והוא יהיה בהם פרמטר רגיל.`)) return; await deleteShared(s.name); changed(); }), { className: "quiet", ariaLabel: `מחיקת הפרמטר הקבוע ${s.name}` }) : null);
   })];
 }
