@@ -45,7 +45,7 @@ internal sealed class MainForm : Form
         _menu.Items.Add(Menu("קובץ", Item("דוח חדש", "Ctrl+Alt+N", "new"), Item("פתיחה והעלאה…", "Ctrl+O", "open"), Item("שמירה", "Ctrl+S", "save"),
             new ToolStripSeparator(), Item("הדפסה…", "Ctrl+P", "printReport"), Item("ייצוא…", "Ctrl+E", "export"), new ToolStripSeparator(), Item("יציאה", "Alt+F4", Close)));
         _menu.Items.Add(Menu("דוח", Item("הרצה", "F5", "run"), Item("הרצה עם בחירת פלט…", null, "runTo"), new ToolStripSeparator(), Item("שילוב שאילתות…", null, "combine"), Item("מכתבים…", null, "letters"),
-            new ToolStripSeparator(), Item("תזמון…", null, "schedules"), Item("הפעלה מבחוץ…", null, "api"), new ToolStripSeparator(), Item("קריאה מחדש של מבנה המסד", null, "refresh")));
+            new ToolStripSeparator(), Item("לוחות…", null, "dashboards"), Item("תזמון…", null, "schedules"), Item("הפעלה מבחוץ…", null, "api"), new ToolStripSeparator(), Item("קריאה מחדש של מבנה המסד", null, "refresh")));
         _menu.Items.Add(Menu("חיבורים", Item("מסדי נתונים…", null, EditConnections), Item("שרת משותף…", null, EditServer), Item("משתמשים…", null, "users")));
         _menu.Items.Add(Menu("תצוגה", Look("בהיר", "light"), Look("תכלת", "sky"), Look("ירוק", "forest"), Look("חול", "sand"), Look("סגול", "lilac"), Look("אדום כרמין", "carmine"), Look("ירוק ערפל", "mist"), Look("סגנון Windows 11", "win"), new ToolStripSeparator(),
             Look("כהה", "dark"), Look("כחול לילה", "night"), Look("חום כהה", "coffee"), Look("ירח כהה", "moon"), Look("סגול כהה", "violet"), Look("סגנון Windows 11 כהה", "windark"), Look("ניגודיות גבוהה", "contrast"),

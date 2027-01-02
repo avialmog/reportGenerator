@@ -32,7 +32,7 @@ window.reportTabs = (() => {
   }
   function open(start = null) {
     if (list.length >= MAX) throw new Error(`אפשר לפתוח עד ${MAX} דוחות יחד. סגרו לשונית אחת ונסו שוב.`);
-    const make = (tag, props) => Object.assign(document.createElement(tag), props), t = { start, frame: make("iframe", { src: "report.html", title: `דוח ${++count}` }), item: make("span", { className: "tabItem" }), label: make("button", { type: "button" }), mark: make("span", {}), close: make("button", { type: "button", textContent: "✕", className: "close" }) };
+    const make = (tag, props) => Object.assign(document.createElement(tag), props), t = { start, frame: make("iframe", { src: "report.html", allow: "fullscreen", title: `דוח ${++count}` }), item: make("span", { className: "tabItem" }), label: make("button", { type: "button" }), mark: make("span", {}), close: make("button", { type: "button", textContent: "✕", className: "close" }) };
     t.label.setAttribute("role", "tab"); t.label.onclick = () => activate(t); t.close.onclick = () => close(t); t.item.onauxclick = e => { if (e.button === 1) { e.preventDefault(); close(t); } };
     t.label.onkeydown = e => { const step = { ArrowLeft: 1, ArrowRight: -1 }[e.key]; if (!step) return; e.preventDefault(); const next = list[(list.indexOf(t) + step + list.length) % list.length]; activate(next); next.label.focus(); };
     t.item.append(t.mark, t.label, t.close); $("reports").append(t.item); $("stage").append(t.frame); list.push(t); activate(t);
@@ -61,12 +61,13 @@ window.reportTabs = (() => {
     first = { report: asked.get("report"), database: asked.get("database"), last: asked.get("last") === "1", run: asked.get("run") !== "0", values };
     history.replaceState(null, "", location.pathname); // טעינה מחדש של הדף לא תריץ שוב
   }
+  if (asked.get("dashboard")) { first = { dashboard: { id: asked.get("dashboard") } }; history.replaceState(null, "", location.pathname); }
   setTimeout(() => open(first));
   return {
     open, closingState: () => window.closingState(),
     changed: now => { if (now) draw(); else timer ||= setTimeout(draw, 50); },
     /** עובר ללשונית שבה הדוח השמור הזה כבר פתוח. שתי לשוניות של אותו דוח היו דורסות זו את זו בשמירה. */
-    show: id => { const t = list.find(t => info(t).id === id || t.start?.id === id); if (t) activate(t); return !!t; },
+    show: id => { const t = list.find(t => info(t).id === id || t.start?.id === id || id && t.start?.dashboard?.id === id); if (t) activate(t); return !!t; },
     start: w => of(w)?.start, started: w => { const t = of(w); if (t) t.start = null; },
     refreshOthers: w => { for (const t of list) if (page(t) !== w) page(t).reportTab?.refresh(); },
     theme: () => { window.applyTheme(); for (const t of list) page(t).applyTheme?.(); },

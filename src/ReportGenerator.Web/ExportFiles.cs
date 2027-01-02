@@ -21,7 +21,10 @@ public static class ExportFiles
                     foreach (var (i, r) in runs.Index()) { using var file = zip.CreateEntry($"{i + 1} {ReportStore.CleanName(r.Name)}.csv").Open(); CsvExporter.Write(file, r.Run.Layout, options); }
                 return new(stream.ToArray(), clean + ".zip", "application/zip");
             case "xlsx":
-                XlsxExporter.Write(stream, runs.Count == 1 ? [(options.SheetName, runs[0].Run.Layout)] : runs.Select(r => (r.Name, r.Run.Layout)).ToList(), options, heading, runs.Select(r => r.Run.Gauges).ToList());
+                List<(string? Name, ReportLayout Layout)> sheets = runs.Count == 1 ? [(options.SheetName, runs[0].Run.Layout)] : [.. runs.Select(r => (r.Name, r.Run.Layout))];
+                var charts = runs.Select(r => r.Run.Gauges).ToList();
+                if (runs.Count == 1 && runs[0].Run.Look?.Pivot is { } pivot) { sheets.Add(("טבלת ציר", pivot.Layout)); charts.Add([]); }
+                XlsxExporter.Write(stream, sheets, options, heading, charts);
                 return new(stream.ToArray(), clean + ".xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
             case "json":
                 DataExporter.Json(stream, runs.Select(r => (r.Name, r.Run.Raw)).ToList());

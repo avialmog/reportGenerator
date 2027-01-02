@@ -117,7 +117,8 @@ public sealed record ReportDefinition(
     IReadOnlyList<FilterGroup>? FilterGroups = null,
     IReadOnlyList<GaugeSettings>? Gauges = null,
     IReadOnlyList<Cte>? Ctes = null,
-    SqlBatch? Batch = null)
+    SqlBatch? Batch = null,
+    ViewSettings? View = null)
 {
     /// <summary>השמות של השדות הלא פעילים, אחרי Active. כך עמודה של שאילתה או פרוצדורה לא חוזרת לדוח כעמודה חדשה.</summary>
     [System.Text.Json.Serialization.JsonIgnore] public IReadOnlyList<string>? Inactive { get; init; }

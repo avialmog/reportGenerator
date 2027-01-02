@@ -635,10 +635,55 @@ await Test("המרה ל-PDF עם LibreOffice", async () =>
     var writer = new PdfWriter(); foreach (var f in files) writer.AddPages(new PdfFile(f)); var m = new MemoryStream(); writer.Write(m); Equal(2, new PdfFile(m.ToArray()).Pages().Count);
 });
 
+await Sync("טבלת ציר וסיכום שדות", () =>
+{
+    OutputColumn[] columns = [new("חברה", FieldKind.Text, new()), new("חודש", FieldKind.Integer, new()), new("סכום", FieldKind.Decimal, new())];
+    object?[][] rows = [["ב", 10, 10m], ["א", 2, 30m], ["ב", 2, 5m], [null, 2, null], ["ב", 10, 1m]]; var all = new ReportResult(columns, rows, false);
+    ResultLook Look(ViewSettings v) => ViewBuilder.Build(all, new(null, [], View: v))!;
+    string Show(ResultLook x) => string.Join(" / ", x.Pivot!.Rows.Select(r => $"{r.Name}:{string.Join("|", r.Texts)}={r.Total}").Append($"{string.Join("|", x.Pivot.Totals)}={x.Pivot.Total}"));
+    var basic = new ViewSettings(ViewKind.Pivot, 0, 1, 2); var p = Look(basic);
+    Equal("2,10", string.Join(",", p.Pivot!.Columns)); Equal("א:30.00|=30.00 / ב:5.00|11.00=16.00 / (ריק):|= / 35.00|11.00=46.00", Show(p)); Equal("סה״כ סכום לפי חברה וחודש", p.Pivot.Title); Equal(3, p.Pivot.Layout.Rows.Count - 1);
+    Equal("א:30.00|=30.00 / ב:5.00|5.50=5.33 / (ריק):|= / 17.50|5.50=11.50", Show(Look(basic with { Function = Summary.Average })));
+    Equal("א:1|=1 / ב:1|2=3 / (ריק):1|=1 / 3|2=5", Show(Look(basic with { Value = null }))); Equal("2:=3 / 10:=2 / =5", Show(Look(new(ViewKind.Pivot, 1))));
+    Equal(1, Look(basic with { Row = null }).Notes!.Count); Equal(1, Look(basic with { Value = 0 }).Notes!.Count); Equal(1, Look(basic with { Column = 9 }).Notes!.Count); Equal(true, ViewBuilder.Build(all, new(null, [], View: new())) is null && ViewBuilder.Build(all, new(null, [])) is null);
+    var f = Look(new(ViewKind.Fields)).Fields!; Equal("4|1|2|א|ב|", $"{f[0].Filled}|{f[0].Empty}|{f[0].Distinct}|{f[0].Min}|{f[0].Max}|{f[0].Sum}"); Equal("ב=3,א=1", string.Join(",", f[0].Top.Select(t => $"{t.Text}={t.Count}"))); Equal("46.00|11.50|1.00|30.00", $"{f[2].Sum}|{f[2].Average}|{f[2].Min}|{f[2].Max}");
+    var wide = ViewBuilder.Build(new(columns, Enumerable.Range(0, 100).Select(i => new object?[] { "א", i, 1m }).ToList(), false), new(null, [], View: basic))!; Equal(60, wide.Pivot!.Columns.Count); Equal("100.00", wide.Pivot.Total); Equal(1, wide.Notes!.Count);
+    Equal(12, ViewBuilder.Build(new(columns, Enumerable.Range(0, 100).Select(i => new object?[] { "א", i, 1m }).ToList(), false), new(null, [], View: new(ViewKind.Fields)))!.Fields![1].Steps!.Count);
+    // שדה לא פעיל יוצא מהדוח, והתצוגה ממשיכה להצביע על השדות הנכונים
+    ReportDefinition d = new(null, [F("A", "x") with { Disabled = true }, F("A", "y"), F("A", "z")], View: new(ViewKind.Pivot, 1, 0, 2, Bars: [0, 2])); var v = d.Active().View!; Equal("0||1|1", $"{v.Row}|{v.Column}|{v.Value}|{string.Join(",", v.Bars!)}");
+    Equal(2, JsonSerializer.Deserialize<ReportDefinition>(JsonSerializer.Serialize(d, Json.Options), Json.Options)!.View!.Value!.Value);
+    var run = new RunOutcome("x", LayoutBuilder.Build(all, new(null, []), false), null, [], new Dictionary<string, object?>(), columns, all, DateTime.Now) { Look = p };
+    using var zip = new System.IO.Compression.ZipArchive(new MemoryStream(ExportFiles.Create([("שכר", run)], "xlsx", "שכר", new(SheetName: "שכר"), null).Content)); using var book = new StreamReader(zip.GetEntry("xl/workbook.xml")!.Open()); Contains("טבלת ציר", book.ReadToEnd());
+});
+
+await Sync("לוחות", () =>
+{
+    ReportDefinition saved = new("שכר", [F("A", "x") with { Disabled = true }, F("A", "name"), F("A", "total")], Parameters: [new("Month")], Gauges: [new(2), new(0), new(2, By: 1, Kind: ChartKind.Column)], View: new(ViewKind.Pivot, 1)); var id = Guid.NewGuid();
+    List<DashboardTile> tiles = [new(id, Chart: 2), new(id, Chart: 1), new(id, TileKind.Number, Field: 0, Column: "total"), new(id, Chart: 2), new(id, TileKind.Number, Field: 0, Column: "x"), new(id, Chart: 9)];
+    var plan = DashboardPlan.Of(saved, "אחר", new Dictionary<string, string?> { ["month"] = "5", ["שנה"] = "1" }, tiles);
+    Equal("אחר|1|Month=5|", $"{plan.Report.Database}|{plan.Report.Gauges!.Count}|{string.Join(",", plan.Values.Select(x => $"{x.Key}={x.Value}"))}|{plan.Report.View}");
+    var all = new ReportResult([new("name", FieldKind.Text, new()), new("total", FieldKind.Decimal, new())], [["א", 1000m], ["ב", 234.5m]], false);
+    var run = new RunOutcome("x", LayoutBuilder.Build(all, new(null, []), false), null, [], new Dictionary<string, object?>(), all.Columns, all, DateTime.Now) { Gauges = GaugeBuilder.Build(all, plan.Report) }; var r = plan.Results(run);
+    Equal("1,234.50|סה״כ total", $"{r[2].Text}|{r[2].Label}"); Equal(true, r[0].Chart is not null && ReferenceEquals(r[0].Chart, r[3].Chart)); Equal(true, r[1].Error is not null && r[4].Error is not null && r[5].Error is not null);
+    Equal(ViewKind.Pivot, DashboardPlan.Of(saved, null, null, [new(id, TileKind.View)]).Report.View!.Kind);
+
+    var folder = Directory.CreateTempSubdirectory().FullName;
+    try
+    {
+        var store = new DashboardStore(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Reports:Dashboards"] = Path.Combine(folder, "d.json") }).Build(), new FakeEnvironment());
+        var (dana, eli, boss) = (new UserAccess("דנה", false, null), new UserAccess("אלי", false, null), new UserAccess("מנהל", true, null));
+        var d = store.Save(new(Guid.Empty, " לוח ", tiles, Refresh: 5), dana); Equal("לוח|דנה|6", $"{d.Name}|{store.Get(d.Id).Owner}|{store.Get(d.Id).Tiles.Count}");
+        Throws("רק מי שיצר", () => store.Save(d, eli)); Throws("רק מי שיצר", () => store.Delete(d.Id, eli)); store.Save(d with { Name = "חדש" }, boss); Equal("חדש|דנה", $"{store.Get(d.Id).Name}|{store.Get(d.Id).Owner}");
+        Throws("לתת שם", () => store.Save(d with { Name = " " }, dana)); Throws("24", () => store.Save(d with { Tiles = Enumerable.Repeat(tiles[0], 25).ToList() }, dana));
+        store.Delete(d.Id, dana); Equal(0, store.All.Count); File.WriteAllText(Path.Combine(folder, "d.json"), "{"); Throws("פגום", () => store.Save(d with { Id = Guid.Empty }, dana));
+    }
+    finally { Directory.Delete(folder, true); }
+});
+
 await Sync("המדריך למשתמש תואם לממשק", () =>
 {
     static string Read(string name) { using var r = new StreamReader(typeof(ReportServer).Assembly.GetManifestResourceStream("ReportGenerator.Web.wwwroot." + name)!); return r.ReadToEnd(); }
-    var (help, ui) = (Read("help.js"), Read("app.js") + Read("report.html") + Read("index.html")); help = help[help.IndexOf("const HELP = ")..help.IndexOf("// ---- החלון ----")];
+    var (help, ui) = (Read("help.js"), Read("app.js") + Read("views.js") + Read("dashboard.js") + Read("report.html") + Read("index.html")); help = help[help.IndexOf("const HELP = ")..help.IndexOf("// ---- החלון ----")];
     var ids = Regex.Matches(help, "\\{ id: \"(\\w+)\"").Select(m => m.Groups[1].Value).ToList(); Equal(ids.Count, ids.Distinct().Count());
     Equal("", string.Join(", ", Regex.Matches(help, @"\*\*([^*]+)\*\*").Select(m => m.Groups[1].Value).Distinct().Where(x => !ui.Contains($"\"{x}\"") && !ui.Contains($">{x}<"))));
     Equal("", string.Join(", ", Regex.Matches(help, @"\[\[(\w+)\|").Select(m => m.Groups[1].Value).Distinct().Except(ids)));
