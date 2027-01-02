@@ -28,7 +28,7 @@ let desktop = false, databases = [], database = ""; // המסד הנבחר
 let report, plan = null, planError = "", last = null, tab = "fields", source = "tables", values = {};
 const PAGE_DEFAULT = { title: "", subtitle: "", footer: "", date: true, user: true, pageNumbers: true };
 const NO_SCRIPTS = { parameters: "", rows: "", style: "" };
-const empty = () => ({ id: null, name: "", fields: [], links: [], filters: [], filterGroups: [], sorts: [], parameters: [], groups: [], totals: [], gauges: [], procedure: null, sql: null, batch: null, ctes: [], letter: null, combine: null, page: { ...PAGE_DEFAULT }, scripts: { ...NO_SCRIPTS }, database });
+const empty = () => ({ id: null, name: "", fields: [], links: [], filters: [], filterGroups: [], sorts: [], parameters: [], groups: [], totals: [], gauges: [], procedure: null, sql: null, batch: null, ctes: [], letter: null, combine: null, page: { ...PAGE_DEFAULT }, scripts: { ...NO_SCRIPTS }, view: { ...NO_VIEW }, database });
 
 // ---- תקשורת ----
 async function call(url, body, options = {}) {
@@ -88,7 +88,7 @@ function toServer() {
     totals: items(report.totals),
     gauges: report.gauges.filter(g => at(g.uid) >= 0).map(g => ({ field: at(g.uid), function: g.fn, title: g.title || null, by: at(g.by) >= 0 ? at(g.by) : null, min: Number(g.min) || 0, max: g.scale === "fixed" && g.max !== "" ? Number(g.max) : null, maxField: g.scale === "field" && at(g.maxUid) >= 0 ? at(g.maxUid) : null, kind: g.kind, seriesBy: !single(g.kind) && !needsSecond(g.kind) && at(g.seriesBy) >= 0 ? at(g.seriesBy) : null, second: !single(g.kind) && !g.seriesBy && at(g.second) >= 0 ? at(g.second) : null, byValue: g.byValue,
       low: g.zones ? Number(g.low) : null, high: g.zones ? Number(g.high) : null, lowIsGood: g.lowIsGood })),
-    combine: report.combine, page: Object.keys(PAGE_DEFAULT).every(k => report.page[k] === PAGE_DEFAULT[k]) ? null : report.page,
+    combine: report.combine, view: viewToServer(at), page: Object.keys(PAGE_DEFAULT).every(k => report.page[k] === PAGE_DEFAULT[k]) ? null : report.page,
     scripts: Object.values(report.scripts).some(x => x.trim()) ? Object.fromEntries(Object.entries(report.scripts).map(([k, v]) => [k, v.trim() ? v : null])) : null,
     letter: report.letter ? { ...report.letter, uid: undefined, by: report.letter.by === "field" ? (at(report.letter.uid) >= 0 ? at(report.letter.uid) : null) : report.letter.by === "row" ? -1 : null } : null,
   };
@@ -100,7 +100,7 @@ function fromServer(id, d) {
   for (const f of fields) if (f.header && f.header === describe(f.table, f.column)) f.header = "";
   const items = list => (list || []).map(i => ({ uid: fields[i.field]?.uid, fn: i.function, label: i.label || "" }));
   return { ...empty(), id, name: d.name || "", database: d.database || databases[0] || "", fields, links: d.links || [], filters: (d.filters || []).map(f => ({ ...f, value: f.value || "", group: f.group || 0 })), filterGroups: (d.filterGroups || []).map(g => ({ id: g.id, parent: g.parent || 0, mode: g.mode || "all" })), parameters: d.parameters || [], procedure: d.procedure || null, sql: d.sql ?? null, batch: d.batch || null, ctes, combine: d.combine || null, scripts: Object.fromEntries(Object.keys(NO_SCRIPTS).map(k => [k, d.scripts?.[k] || ""])), page: { ...PAGE_DEFAULT, ...Object.fromEntries(Object.entries(d.page || {}).filter(([, v]) => v !== null)) },
-    sorts: (d.sorts || []).map(s => ({ uid: fields[s.field]?.uid, descending: s.descending })),
+    view: viewFromServer(d.view, fields), sorts: (d.sorts || []).map(s => ({ uid: fields[s.field]?.uid, descending: s.descending })),
     groups: (d.groups || []).map(g => ({ uid: fields[g.field]?.uid, descending: g.descending, pageBreak: g.pageBreak, header: items(g.header), footer: items(g.footer) })), totals: items(d.totals),
     gauges: (d.gauges || []).map(g => ({ uid: fields[g.field]?.uid, kind: g.kind || "gauge", seriesBy: fields[g.seriesBy]?.uid || "", second: fields[g.second]?.uid || "", byValue: !!g.byValue, fn: g.function || "sum", title: g.title || "", by: fields[g.by]?.uid || "", min: g.min || 0, scale: g.maxField != null ? "field" : g.max != null ? "fixed" : "auto", max: g.max ?? "", maxUid: fields[g.maxField]?.uid || "", zones: g.low != null && g.high != null, low: g.low ?? 50, high: g.high ?? 80, lowIsGood: !!g.lowIsGood })),
     letter: d.letter ? { ...d.letter, by: d.letter.by === null || d.letter.by === undefined ? "all" : d.letter.by < 0 ? "row" : "field", uid: fields[d.letter.by]?.uid } : null };
@@ -1530,8 +1530,8 @@ async function work(text, action, total = 0) {
 $("cancel").onclick = () => running?.abort();
 
 /** פרמטר שרק תנאים או שדות לא פעילים משתמשים בו. לא מבקשים לו ערך. */
-function idleParameter(p) {
-  const list = [report, ...(report.combine?.parts || []).map(q => q.report)], same = n => n?.toLowerCase() === p.name.toLowerCase();
+function idleParameter(p, base = report) {
+  const list = [base, ...(base.combine?.parts || []).map(q => q.report)], same = n => n?.toLowerCase() === p.name.toLowerCase();
   const by = (r, off) => (r.filters || []).some(f => !!f.disabled === off && same(f.parameter)) || (r.fields || []).some(f => !!f.disabled === off && f.calc && (same(f.calc.period?.baseParameter) || (f.calc.conditions || []).some(c => same(c.parameter))));
   const elsewhere = r => (r.procedure?.arguments || []).some(a => same(a.parameter)) || [r.sql, ...Object.values(r.scripts || {}), ...(r.fields || []).map(f => f.script)].some(t => t?.toLowerCase().includes(p.name.toLowerCase()));
   return list.some(r => by(r, true)) && !list.some(r => by(r, false) || elsewhere(r));
@@ -1594,7 +1594,7 @@ function takeColumns(r) {
   for (const [i, c] of r.sourceColumns.entries()) { const f = report.fields.find(x => !x.script && x.column === c.header); if (f) f.kind = c.kind; else report.fields.splice(report.combine ? i : report.fields.length, 0, { uid: uid(), table: "", column: c.header, header: "", kind: c.kind, aggregate: "none", format: report.combine ? c.format : {}, functions: [] }); }
 }
 /** lazy: בדוח ארוך נבנות רק השורות שקרובות למה שרואים. בהדפסה נבנות כולן. */
-function reportTable(r, lazy = false) {
+function reportTable(r, lazy = false, color = null) {
   const active = activeFields();
   const cell = (tag, text, c) => {
     const kind = c && (numeric(c.kind) ? "num" : c.kind === "date" ? "date" : "");
@@ -1609,7 +1609,7 @@ function reportTable(r, lazy = false) {
   const rowOf = row => {
     const tr = el("tr", { className: row.kind + (row.pageBreakAfter ? " break" : "") }), pad = row.kind === "groupHeader" || row.kind === "groupFooter" ? 9 + row.level * 18 : 0;
     if (row.text !== null && row.cells.every(c => c === "")) { const td = el("td", { colSpan: r.columns.length, textContent: row.text }); if (pad) td.style.paddingInlineStart = pad + "px"; tr.append(td); }
-    else row.cells.forEach((c, i) => { const td = i === 0 && row.text !== null ? el("td", { textContent: row.text }) : cell("td", c, r.columns[i]); paint(td, row.styles?.[i]); if (i === 0 && pad) td.style.paddingInlineStart = pad + "px"; tr.append(td); });
+    else row.cells.forEach((c, i) => { const td = i === 0 && row.text !== null ? el("td", { textContent: row.text }) : cell("td", c, r.columns[i]); if (color && row.kind === "detail") color(td, c, i); paint(td, row.styles?.[i]); if (i === 0 && pad) td.style.paddingInlineStart = pad + "px"; tr.append(td); });
     return tr;
   }, head = el("thead", {}, el("tr", {}, ...r.columns.map(c => { const th = cell("th", c.header, { ...c, kind: "" }), f = lazy && !isSeparate() && active[c.field]; return f ? dragHeader(th, f) : th; }))), SIZE = 200;
   if (!lazy || r.rows.length <= SIZE * 3) return el("table", { className: "report" }, head, el("tbody", {}, ...r.rows.map(rowOf)));
@@ -1631,7 +1631,7 @@ function notesOf(r) {
   if (outs.length) notes.push("ערכים שהפרוצדורה החזירה: " + outs.map(([k, v]) => `\u2066${k} = ${v ?? "NULL"}\u2069`).join(", "));
   return notes.map(textContent => el("p", { className: "notice", textContent }));
 }
-const resultBody = r => !r.columns.length ? hint("הפרוצדורה הסתיימה ולא החזירה טבלה.") : r.rows.some(x => x.kind === "detail") ? reportTable(r, true) : hint("לא נמצאו שורות שמתאימות לדוח.");
+const resultBody = (r, lazy = true) => lookBody(r, reportLook(), { lazy, keys: codeFields() });
 /** כפתור שמביא עוד שורות למסך, כשלא הכול מוצג */
 const hasMore = (r, rows) => (r.truncated || r.shortened) && (rows || schema.previewRows) < schema.screenRows, moreButton = (x, counted) => x.more ? button(counted?.exact && counted.rows <= schema.screenRows && !report.scripts.rows.trim() ? `הצגת כל ${counted.rows.toLocaleString("en")} השורות` : "הצגת כל השורות", guard(x.more), { className: "main" }) : "";
 /** הבחירה "כל השורות" נשארת גם להרצות הבאות של הדוח, עד שפותחים דוח אחר */
@@ -1668,7 +1668,7 @@ function drawCharts() {
 }
 function drawHeading() { if (last?.at) $("output").querySelector(".heading")?.replaceWith(headingBlock(headingOf(last.at, last.by))); }
 function drawResult(r, used, counted = last?.counted, rows = last?.rows) {
-  last = { runId: r.runId, values: used, counted, rows, at: r.at, by: r.by };
+  last = { r, runId: r.runId, values: used, counted, rows, at: r.at, by: r.by };
   // הערכים שמוצגים הם אלה שהדוח רץ איתם. בהרצה חוזרת נשלחים הערכים שהוזנו, והסקריפט רץ עליהם שוב.
   drawUsed({ ...used, ...Object.fromEntries(Object.entries(r.values || {}).map(([k, v]) => [k, v ?? ""])) }, counted); $("views").hidden = true;
   drawSets(r);
@@ -1689,7 +1689,7 @@ function drawUsed(used, counted) {
   last.summary = report.parameters.filter(p => p.name in used).map(p => `${title2(p)}: \u2068${show(p, used[p.name])}\u2069`).join("  |  ");
   $("used").hidden = !last.summary && !total; $("usedText").textContent = [total, last.summary].filter(Boolean).join("  |  "); $("changeValues").hidden = !askedParameters().length;
 }
-function clearResult() { last = null; $("allRows").checked = false; running?.abort(); $("export").disabled = $("printReport").disabled = $("letters").disabled = true; $("used").hidden = $("stale").hidden = $("sqlBox").hidden = $("views").hidden = true; $("messages").replaceChildren(); $("output").replaceChildren(hint("אחרי ההרצה הדוח יופיע כאן.")); chartRuns = []; drawCharts(); drawResultGroups(); applyView(); }
+function clearResult() { last = null; $("allRows").checked = false; running?.abort(); $("export").disabled = $("printReport").disabled = $("letters").disabled = true; $("used").hidden = $("stale").hidden = $("sqlBox").hidden = $("views").hidden = true; $("messages").replaceChildren(); $("output").replaceChildren(hint("אחרי ההרצה הדוח יופיע כאן.")); chartRuns = []; drawCharts(); drawResultGroups(); if (!RAW_LOOKS.some(([k]) => k === $("viewAs").value)) $("viewAs").value = currentLook(); applyView(); }
 
 // ---- התוצאה כ-JSON או כ-XML ----
 let rawSeq = 0;
@@ -1697,13 +1697,14 @@ let rawSeq = 0;
 const isolated = (text, as) => text.split(as === "json" ? /("(?:[^"\\]|\\.)*")/ : /([^<>\/="\n]+)/).map(t => /[\u0590-\u08ff]/.test(t) ? el("bdi", { textContent: t }) : t);
 /** מציג את מה שמופיע בטבלה כטקסט. הטקסט נוצר בשרת מהתוצאה ששמורה שם, באותו קוד של הייצוא. */
 async function applyView() {
-  const as = $("viewAs").value, seq = ++rawSeq, run = last; $("output").hidden = as !== "table" && !!last; $("rawOutput").hidden = as === "table" || !last;
-  if (as === "table" || !last || last.parts?.some(p => !p.result && !p.error)) return;
+  const as = $("viewAs").value, seq = ++rawSeq, run = last, raw = RAW_LOOKS.some(([k]) => k === as); $("output").hidden = raw && !!last; $("rawOutput").hidden = !raw || !last; drawLookBar();
+  if (!raw || !last || last.parts?.some(p => !p.result && !p.error)) return;
   $("rawOutput").textContent = "טוען…";
   try { const text = await (await call("/api/export", { report: toServer(), format: as, values: run.values, runId: run.runId, runIds: run.parts?.map(p => p.result?.runId || null), rows: Math.min(run.rows || schema.previewRows, schema.printRows), previewOnly: true })).text(); if (seq === rawSeq && last === run) $("rawOutput").replaceChildren(...isolated(text, as)); }
   catch (e) { if (seq === rawSeq) $("rawOutput").textContent = e.message; }
 }
-$("viewAs").onchange = applyView;
+$("viewAs").replaceChildren(...[...LOOKS, ...RAW_LOOKS].map(([value, textContent]) => el("option", { value, textContent })));
+$("viewAs").onchange = guard(async () => { const as = $("viewAs").value; if (!RAW_LOOKS.some(([k]) => k === as)) { report.view.kind = as; await lookChanged(); } applyView(); });
 
 // ---- התקדמות ----
 /** כמה שורות צפויות: לא יותר ממה שמותר להביא */
@@ -1948,7 +1949,7 @@ function printReport(results, heading, orientation) {
   const margins = (h.pageNumbers ? `@bottom-center{content:"עמוד " counter(page) " מתוך " counter(pages);${font}}` : "") + (h.footer ? `@bottom-right{content:${cssText(h.footer)};${font};direction:rtl}` : "");
   const note = r => r.truncated || r.shortened ? el("p", { textContent: "הדוח ארוך מהמותר בהדפסה ומוצגת רק תחילתו. לכל הנתונים יש לייצא ל-Excel." }) : null;
   $("print").replaceChildren(el("style", { textContent: `@page{size:A4 ${orientation};margin:12mm 12mm ${margins ? 16 : 12}mm;${margins}}` }), headingBlock(h, heading), ...(last?.summary ? [el("p", { textContent: last.summary })] : []),
-    ...results.flatMap(({ name, r }) => [name ? el("h2", { textContent: name }) : null, note(r), ...gaugesBlock(r), r.columns.length ? reportTable(r) : null].filter(Boolean)));
+    ...results.flatMap(({ name, r }) => [name ? el("h2", { textContent: name }) : null, note(r), ...gaugesBlock(r), r.columns.length ? resultBody(r, false) : null].filter(Boolean)));
   // הכותרת היא שם הקובץ של ה-PDF
   const old = document.title; document.title = heading; shell?.changed(true); document.body.classList.add("printing");
   addEventListener("afterprint", () => { document.title = old; shell?.changed(); document.body.classList.remove("printing"); $("print").replaceChildren(); }, { once: true });
@@ -2384,11 +2385,11 @@ function closingState() { return running ? "running" : unsaved() ? "unsaved" : "
 addEventListener("beforeunload", e => { if (!shell && closingState()) e.preventDefault(); });
 /** מה שסרגל הלשוניות צריך לדעת על הדוח, ומה שהוא מבקש ממנו */
 window.reportTab = {
-  info: () => ({ name: (outer ? outer.report.name : $("name").value.trim()) || (report.combine || outer ? "שילוב חדש" : "דוח חדש"), state: closingState(), login: !me.loggedIn, screen: !!nav.state?.screen, id: outer ? outer.report.id : report.id, database }),
+  info: () => board ? boardInfo() : ({ name: (outer ? outer.report.name : $("name").value.trim()) || (report.combine || outer ? "שילוב חדש" : "דוח חדש"), state: closingState(), login: !me.loggedIn, screen: !!nav.state?.screen, id: outer ? outer.report.id : report.id, database }),
   back: () => { nav.state = null; dispatchEvent(new PopStateEvent("popstate", { state: null })); },
-  refresh: () => { if (me.loggedIn) loadSchema(false); }, stop: () => running?.abort(),
+  refresh: () => { if (me.loggedIn && !board) loadSchema(false); }, stop: () => { running?.abort(); board?.control?.abort(); clearInterval(board?.timer); },
 };
-const blank = () => !outer && !report.id && !report.fields.length && !report.combine && !report.procedure && report.sql === null;
+const blank = () => !board && !outer && !report.id && !report.fields.length && !report.combine && !report.procedure && report.sql === null;
 /** פותח דוחות שמורים. דוח שכבר פתוח רק מוצג, ולשונית ריקה משמשת לראשון מהם. */
 async function openReports(ids) {
   for (const id of ids) {
@@ -2415,6 +2416,7 @@ const setWide = on => { document.body.classList.toggle("wide", on); $("wide").te
 $("wide").onclick = () => setWide(!document.body.classList.contains("wide"));
 $("combine").onclick = guard(combineDialog);
 $("schedules").onclick = guard(() => schedulesDialog());
+$("dashboards").onclick = guard(boardsDialog); $("dashboards").hidden = !shell;
 $("partDone").onclick = guard(() => finishPart());
 $("partCancel").onclick = () => { if (JSON.stringify(partBody()) === outer.before || confirm("השינויים בשאילתה הזאת יאבדו. לחזור לשילוב?")) leavePart(); };
 $("letters").onclick = guard(() => lettersDialog());
@@ -2466,6 +2468,7 @@ async function loadDatabases() {
 }
 guard(async () => { if (!await loadMe()) return; await loadDatabases(); const start = shell?.start(window);
   if (!start) return useDatabase(databases[0] || "");
+  if (start.dashboard) { shell.started(window); return openBoard(start.dashboard); }
   if (start.report) return openExternal(start);
   const s = start.id ? await json(`/api/reports/${start.id}`) : null, d = s?.definition || start.definition;
   // קודם המבנה והמילון, כי הכותרות של הדוח מושוות אליהם

@@ -30,7 +30,7 @@ public static class ReportServer
         builder.Configuration["SettingsFile"] = settingsFile;
         builder.Configuration["Desktop"] = windowKey is null ? "false" : "true";
         builder.Services.AddMemoryCache(o => o.SizeLimit = 1_500_000); // סך השורות השמורות
-        builder.Services.AddSingleton<SqlServerDatabase>().AddSingleton<SharedParameters>().AddSingleton<ReportStore>().AddSingleton<DictionaryStore>().AddSingleton<UserStore>().AddSingleton<TemplateStore>().AddSingleton<FileStore>().AddSingleton<PdfConverter>().AddSingleton<LetterMaker>().AddSingleton<V8Engine>().AddSingleton<IScriptEngine>(s => s.GetRequiredService<V8Engine>()).AddSingleton<ReportRunner>().AddSingleton<ScheduleStore>().AddSingleton<Scheduler>().AddSingleton<Mailer>();
+        builder.Services.AddSingleton<SqlServerDatabase>().AddSingleton<SharedParameters>().AddSingleton<DashboardStore>().AddSingleton<ReportStore>().AddSingleton<DictionaryStore>().AddSingleton<UserStore>().AddSingleton<TemplateStore>().AddSingleton<FileStore>().AddSingleton<PdfConverter>().AddSingleton<LetterMaker>().AddSingleton<V8Engine>().AddSingleton<IScriptEngine>(s => s.GetRequiredService<V8Engine>()).AddSingleton<ReportRunner>().AddSingleton<ScheduleStore>().AddSingleton<Scheduler>().AddSingleton<Mailer>();
         builder.Services.AddHostedService(s => s.GetRequiredService<Scheduler>());
         builder.Services.ConfigureHttpJsonOptions(o => Json.Configure(o.SerializerOptions));
 
@@ -325,6 +325,20 @@ public static class ReportServer
         app.MapPost("/api/values", async (ValuesTableRequest r, HttpContext c, SqlServerDatabase db, CancellationToken ct) => { DemandAdmin(c); await db.CreateValuesTableAsync(r.Database, ct); return Results.NoContent(); });
         app.MapDelete("/api/reports/{id:guid}", async (Guid id, HttpContext c, ReportStore store, CancellationToken ct) => { await store.DeleteAsync(id, ct, Me(c)); return Results.NoContent(); });
 
+        // ---- לוחות מחוונים: כולם רואים, ורק מי שיצר או מנהל משנה ----
+        app.MapGet("/api/dashboards", (HttpContext c, DashboardStore store) => store.All.Select(d => new { d.Id, d.Name, d.Owner, Tiles = d.Tiles.Count, CanEdit = DashboardStore.CanEdit(d, Me(c)) }));
+        app.MapGet("/api/dashboards/{id:guid}", (Guid id, HttpContext c, DashboardStore store) => store.Get(id) is var d ? new { Dashboard = d, CanEdit = DashboardStore.CanEdit(d, Me(c)) } : null);
+        app.MapPost("/api/dashboards", (Dashboard d, HttpContext c, DashboardStore store) => store.Save(d, Me(c)));
+        app.MapDelete("/api/dashboards/{id:guid}", (Guid id, HttpContext c, DashboardStore store) => { store.Delete(id, Me(c)); return Results.NoContent(); });
+        // כל האריחים של אותו דוח מחושבים מהרצה אחת
+        app.MapPost("/api/dashboards/run", async (DashboardRunRequest r, HttpContext c, ReportRunner runner, ReportStore store, CancellationToken ct) =>
+        {
+            if (r.Tiles is not { Count: > 0 and <= DashboardStore.MaxTiles }) throw new ReportException("אין מה להציג.");
+            var plan = DashboardPlan.Of((await store.GetAsync(r.Report, ct)).Definition, r.Database, r.Values, r.Tiles);
+            var run = await runner.RunAsync(Me(c), plan.Report, plan.Values, runner.ScreenRows, null, false, ct);
+            return new { Run = View(run, r.Tiles.Any(t => t.Show is TileKind.Table or TileKind.View) ? DashboardStore.TileRows : 0, By(c)), Tiles = plan.Results(run) };
+        });
+
         // ---- תזמון ----
         app.MapGet("/api/schedules", async (HttpContext c, ScheduleStore store, Scheduler scheduler, Mailer mailer, ReportStore reports, CancellationToken ct) =>
         {
@@ -429,7 +443,7 @@ public static class ReportServer
                 // בפרוצדורה כל התוצאה נשמרת, והתצוגה מקבלת רק את תחילתה
                 Shortened = rows.Count > limit * 2 ? rows.Count : 0,
                 SourceColumns = run.SourceColumns.Select(c => new { c.Header, c.Kind, c.Format }),
-                Gauges = run.Gauges, Sets = run.Sets, Values = run.Values, Kinds = run.Raw.Columns.Select(c => c.Kind), // הסוג של שדה JavaScript ידוע רק אחרי ההרצה
+                Gauges = run.Gauges, Look = run.Look, Sets = run.Sets, Values = run.Values, Kinds = run.Raw.Columns.Select(c => c.Kind), // הסוג של שדה JavaScript ידוע רק אחרי ההרצה
                 // Field: המקום ברשימת השדות, כדי שאפשר יהיה לגרור כותרת של עמודה
                 Columns = run.Layout.Columns.Select(c => new { c.Header, c.Kind, c.Format.Align, c.Format.Width, Field = run.Raw.Columns.TakeWhile(x => !ReferenceEquals(x, c)).Count() }),
                 Rows = rows.Take(limit * 2).Select(r => new { r.Kind, r.Level, r.Text, r.PageBreakAfter, r.Styles, Cells = r.Cells.Select((c, i) => ValueFormatter.Format(c, run.Layout.Columns[i])) }),
@@ -464,6 +478,7 @@ public sealed record CteRequest(ReportDefinition? Report, string? Name);
 public sealed record FormulaRequest(string? Database, string? Formula, IReadOnlyList<Cte>? Ctes = null);
 public sealed record ChoicesRequest(ReportDefinition Report, string Parameter);
 public sealed record RunRequest(ReportDefinition Report, Dictionary<string, string?>? Values = null, string? RunId = null, bool CachedOnly = false, bool ForPrint = false, int? Rows = null, string? BatchId = null);
+public sealed record DashboardRunRequest(Guid Report, IReadOnlyList<DashboardTile> Tiles, string? Database = null, Dictionary<string, string?>? Values = null);
 public sealed record ExportRequest(ReportDefinition Report, string Format, Dictionary<string, string?>? Values = null, string? RunId = null,
     string? FileName = null, bool Headers = true, bool Totals = true, bool PreviewOnly = false, string? Separator = null, int? Rows = null, IReadOnlyList<string?>? RunIds = null, bool Heading = true, bool Charts = true);
 public sealed record BuildTemplateRequest(string? Name, LetterDraft Draft);
@@ -475,7 +490,7 @@ public sealed class ReportView
 {
     public required string At { get; init; } public string? By { get; init; } public required string RunId { get; init; } public string? Sql { get; init; }
     public required object Warnings { get; init; } public required object Outputs { get; init; } public bool Truncated { get; init; } public int Shortened { get; init; }
-    public required object SourceColumns { get; init; } public required object Gauges { get; init; } public object? Sets { get; init; } public object? Values { get; init; } public required object Kinds { get; init; }
+    public required object SourceColumns { get; init; } public required object Gauges { get; init; } public object? Look { get; init; } public object? Sets { get; init; } public object? Values { get; init; } public required object Kinds { get; init; }
     public required object Columns { get; init; } public required object Rows { get; init; }
 }
 public sealed record ValuesTableRequest(string? Database);

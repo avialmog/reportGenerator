@@ -13,7 +13,7 @@
   <strong class="brand">מחולל דוחות</strong>
   <input id="name" class="name" placeholder="שם הדוח" aria-label="שם הדוח" maxlength="100">
   <label class="group db">מסד נתונים <select id="database"></select></label>
-  <span class="group inMenu"><button id="new">חדש</button><button id="open">פתיחה</button><button id="save">שמירה</button><button id="combine" title="הרצה של כמה דוחות או שאילתות יחד, לחוד או עם UNION">שילוב שאילתות…</button><button id="schedules" title="הרצה אוטומטית של דוחות שמורים">תזמון…</button><button id="api" title="הרצה של הדוח מתוכנה אחרת, עם פרמטרים">הפעלה מבחוץ</button><button id="users" hidden>משתמשים</button></span>
+  <span class="group inMenu"><button id="new">חדש</button><button id="open">פתיחה</button><button id="save">שמירה</button><button id="combine" title="הרצה של כמה דוחות או שאילתות יחד, לחוד או עם UNION">שילוב שאילתות…</button><button id="dashboards" title="מסך אחד עם גרפים, מספרים וטבלאות מכמה דוחות">לוחות…</button><button id="schedules" title="הרצה אוטומטית של דוחות שמורים">תזמון…</button><button id="api" title="הרצה של הדוח מתוכנה אחרת, עם פרמטרים">הפעלה מבחוץ</button><button id="users" hidden>משתמשים</button></span>
   <span id="savedNote" class="type" role="status"></span>
   <span class="group end"><button id="letters" class="inMenu" disabled>מכתבים…</button><button id="printReport" class="inMenu" title="Ctrl+P" disabled>הדפסה…</button><button id="export" class="inMenu" disabled>ייצוא…</button><span class="split"><button id="run" class="main">הרצה</button><button id="runTo" class="main" title="הרצה עם בחירת פלט: מסך, Excel, PDF או מדפסת" aria-label="הרצה עם בחירת פלט">▾</button></span><button id="helpButton" class="inMenu" title="עזרה על המסך הנוכחי (F1)">עזרה</button><select id="theme" class="inMenu" aria-label="מראה" title="מראה"></select></span>
   <span id="account" class="group" hidden><span id="userName"></span><button id="logout" class="small">יציאה</button></span>
@@ -23,6 +23,7 @@
 <div id="error" class="notice error" role="alert" hidden></div>
 <div id="partBar" class="notice part" hidden><span id="partText" class="grow"></span><button id="partDone" class="main">סיום וחזרה לשילוב</button><button id="partCancel">ביטול השינויים</button></div>
 <div id="combineBar" class="notice part" hidden><span class="grow">פתוח שילוב של כמה שאילתות.</span><button id="combineLeave"></button></div>
+<section id="board" hidden></section>
 <div class="layout">
   <aside class="source">
     <div class="tabs" role="tablist"><button id="srcTables" role="tab">טבלאות</button><button id="srcProcs" role="tab">פרוצדורות</button><button id="files" class="small" title="טעינת Excel, טקסט, XML או JSON כטבלה">קבצים…</button><button id="refresh" class="small" title="קריאה מחדש של מבנה המסד">רענון</button><button id="dictionary" class="small" title="אילו טבלאות ושדות נכללים, תיאורים בעברית ונושאים">ניהול</button></div>
@@ -38,12 +39,13 @@
       <div id="panel"></div>
     </section>
     <section class="card result" id="result">
-      <div class="row resultBar"><strong id="resultTitle" class="grow"></strong><button id="editCharts">הגדרת גרפים</button><label id="allRowsBox" class="group db" title="כל השורות של הדוח, ולא רק תחילתו. הסיכומים והגרפים מחושבים אז מכולן."><input id="allRows" type="checkbox"> כל השורות</label><label id="viewAsBox" class="group db">תצוגה <select id="viewAs"><option value="table">טבלה</option><option value="json">JSON</option><option value="xml">XML</option></select></label><button id="wide" class="small" aria-pressed="false" title="Esc ליציאה">מסך מלא</button></div>
+      <div class="row resultBar"><strong id="resultTitle" class="grow"></strong><button id="editCharts">הגדרת גרפים</button><label id="allRowsBox" class="group db" title="כל השורות של הדוח, ולא רק תחילתו. הסיכומים והגרפים מחושבים אז מכולן."><input id="allRows" type="checkbox"> כל השורות</label><label id="viewAsBox" class="group db">תצוגה <select id="viewAs"></select></label><button id="wide" class="small" aria-pressed="false" title="Esc ליציאה">מסך מלא</button></div>
       <div id="stale" class="notice" hidden>הדוח השתנה מאז ההרצה האחרונה. <button id="rerun">הרצה מחדש</button></div>
       <div id="used" class="row" hidden><span id="usedText"></span><button id="changeValues" class="small">שינוי ערכים והרצה</button></div>
       <div id="views" class="tabs" role="tablist" hidden></div>
       <div id="messages"></div>
       <div id="resultGroups"></div>
+      <div id="lookBar" class="row lookBar" hidden></div>
       <div id="output"></div>
       <div id="charts"></div>
       <pre id="rawOutput" dir="ltr" tabindex="0" aria-label="התוצאה כטקסט" hidden></pre>
@@ -55,6 +57,8 @@
 <dialog id="help" aria-labelledby="helpTitle"><div class="dlgHead"><h2 id="helpTitle">עזרה</h2><button type="button" id="helpClose">סגירה</button></div>
   <input id="helpSearch" type="search" placeholder="חיפוש בעזרה" aria-label="חיפוש בעזרה"><div class="helpLayout"><nav id="helpTopics" aria-label="נושאים"></nav><article id="helpText" tabindex="-1"></article></div></dialog>
 <div id="print"></div>
+<script src="views.js"></script>
+<script src="dashboard.js"></script>
 <script src="app.js"></script>
 <script src="help.js"></script>
 </body>
