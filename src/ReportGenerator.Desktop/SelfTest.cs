@@ -50,11 +50,27 @@ internal static class SelfTest
         }
         await using (var file = File.Create(Path.Combine(output, "main.png"))) await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, file);
 
+        // הפקודות נמצאות בתפריט ולא בדף, והן פועלות על הדוח הפתוח
+        const string Page = "reportTabs.active().eval(";
+        if (await core.ExecuteScriptAsync(Page + "\"['new','save','export','theme','helpButton'].every(id => !$(id).offsetParent) && !!$('run').offsetParent\")") != "true") throw new InvalidOperationException("The page still shows the commands of the menu");
+        var report = form.MainMenu.Items.OfType<ToolStripMenuItem>().Single(i => i.Text == "דוח"); await form.UpdateAsync(report);
+        ToolStripMenuItem Command(string id) => report.DropDownItems.OfType<ToolStripMenuItem>().Single(i => id.Equals(i.Tag));
+        if (!Command("run").Enabled || Command("letters").Enabled) throw new InvalidOperationException("The menu does not follow the state of the report");
+        Command("combine").PerformClick(); await Task.Delay(800);
+        if (await core.ExecuteScriptAsync(Page + "\"$('dialog').open\")") != "true") throw new InvalidOperationException("The menu command did not reach the page");
+        await core.ExecuteScriptAsync(Page + "\"$('dialog').close()\")");
+
         // הבחירה נשמרת בעוגייה, כי בכל הפעלה הפורט אחר
         if (await core.ExecuteScriptAsync("setTheme('dark'); themeChoice() === 'dark' && getComputedStyle(document.body).backgroundColor === 'rgb(17, 24, 27)'") != "true") throw new InvalidOperationException("The dark theme was not applied");
         await Task.Delay(300);
         await using (var file = File.Create(Path.Combine(output, "dark.png"))) await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, file);
-        await core.ExecuteScriptAsync("setTheme('light')");
+        if (form.MainMenu.BackColor.GetBrightness() > 0.3) throw new InvalidOperationException("The menu did not follow the dark theme");
+        report.ShowDropDown(); await Task.Delay(400);
+        using (var strip = new Bitmap(form.MainMenu.Width, form.MainMenu.Height)) { form.MainMenu.DrawToBitmap(strip, new Rectangle(Point.Empty, strip.Size)); strip.Save(Path.Combine(output, "menu.png"), ImageFormat.Png); }
+        using (var drop = new Bitmap(report.DropDown.Width, report.DropDown.Height)) { report.DropDown.DrawToBitmap(drop, new Rectangle(Point.Empty, drop.Size)); drop.Save(Path.Combine(output, "menu-open.png"), ImageFormat.Png); }
+        report.HideDropDown();
+        await core.ExecuteScriptAsync("setTheme('light')"); await Task.Delay(300);
+        if (form.MainMenu.BackColor.GetBrightness() < 0.9) throw new InvalidOperationException("The menu did not follow the light theme");
 
         // המדריך נפתח מהתפריט, עם הנושא של תוכנת Windows ובלי הנושא של ה-API
         if (await core.ExecuteScriptAsync("document.getElementById('helpButton').click(); reportTabs.active().eval(\"helpTopics().some(t => t.id === 'windows') && !helpTopics().some(t => t.id === 'api') && $('help').open\")") != "true") throw new InvalidOperationException("The help did not open");
