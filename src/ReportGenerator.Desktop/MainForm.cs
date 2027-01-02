@@ -17,7 +17,7 @@ internal sealed class MainForm : Form
     private readonly bool _interactive;
     private readonly string _key = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
     private readonly WebView2 _view = new() { Dock = DockStyle.Fill };
-    private readonly MenuStrip _menu = new() { RightToLeft = RightToLeft.Yes, Dock = DockStyle.Top };
+    private readonly MenuStrip _menu = new() { RightToLeft = RightToLeft.Yes, Dock = DockStyle.Top, Font = new Font("Segoe UI", 10) };
     private readonly TaskCompletionSource _ready = new();
     private WebApplication? _server;
     private bool _closing;
