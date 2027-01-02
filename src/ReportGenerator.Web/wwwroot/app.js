@@ -2175,7 +2175,7 @@ $("save").onclick = guard(async () => {
   report.name = $("name").value.trim();
   if (!report.name) { $("name").focus(); throw new Error("יש לתת שם לדוח לפני השמירה."); }
   const saved = await json(report.id ? `/api/reports/${report.id}` : "/api/reports", toServer(), report.id ? { method: "PUT" } : {});
-  report.id = saved.id; markSaved(); setTitle(); $("save").textContent = "נשמר"; setTimeout(() => $("save").textContent = "שמירה", 1800);
+  report.id = saved.id; markSaved(); setTitle(); $("save").textContent = $("savedNote").textContent = "נשמר"; setTimeout(() => { $("save").textContent = "שמירה"; $("savedNote").textContent = ""; }, 1800);
 });
 const setTitle = () => { document.title = (report.name ? report.name + " - " : "") + "מחולל דוחות"; shell?.changed(); };
 const load = (r, fresh = true) => { built = null; outer = null; beforeCombine = null; drawPart(); const other = r.database !== database; report = r; values = {}; if (fresh) recall(r); else keep = recalledAt = null; $("name").value = r.name; clearResult(); tab = r.combine ? "combine" : "fields"; source = r.procedure ? "procedures" : "tables"; if (other) useDatabase(r.database); else changed({ replan: true }); setTitle(); markSaved(); };

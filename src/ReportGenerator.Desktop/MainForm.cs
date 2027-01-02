@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Drawing;
 using System.Security.Cryptography;
+using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
@@ -16,16 +17,19 @@ internal sealed class MainForm : Form
     private readonly bool _interactive;
     private readonly string _key = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
     private readonly WebView2 _view = new() { Dock = DockStyle.Fill };
+    private readonly MenuStrip _menu = new() { RightToLeft = RightToLeft.Yes, Dock = DockStyle.Top };
     private readonly TaskCompletionSource _ready = new();
     private WebApplication? _server;
     private bool _closing;
     private string ServerFile => Path.Combine(_folder, "server.txt");
+    private string ThemeFile => Path.Combine(_folder, "theme.txt"); // המראה האחרון, כדי שהחלון לא יהבהב בפתיחה
     private string _remote = "";
     private readonly ExternalRun? _start;
 
     /// <summary>מסתיים כשהממשק נטען, או נכשל עם השגיאה.</summary>
     public Task Ready => _ready.Task;
     public WebView2 View => _view;
+    public MenuStrip MainMenu => _menu;
 
     public MainForm(string folder, ConnectionStore connections, bool interactive = true, ExternalRun? start = null)
     {
@@ -38,16 +42,18 @@ internal sealed class MainForm : Form
         StartPosition = FormStartPosition.CenterScreen;
 
         // רק התפריט מימין לשמאל. היפוך של כל החלון היה הופך גם את ציור הדף, שכבר מסודר מימין לשמאל בעצמו.
-        var menu = new MenuStrip { RightToLeft = RightToLeft.Yes, Dock = DockStyle.Top };
-        menu.Items.Add(Menu("קובץ", Item("דוח חדש", "Ctrl+Alt+N", () => Click("new")), Item("פתיחה והעלאה…", "Ctrl+O", () => Click("open")), Item("שמירה", "Ctrl+S", () => Click("save")),
-            new ToolStripSeparator(), Item("ייצוא…", "Ctrl+E", () => Click("export")), new ToolStripSeparator(), Item("יציאה", "Alt+F4", Close)));
-        menu.Items.Add(Menu("דוח", Item("הרצה", "F5", () => Click("run")), Item("קריאה מחדש של מבנה המסד", null, () => Click("refresh"))));
-        menu.Items.Add(Menu("חיבורים", Item("מסדי נתונים…", null, EditConnections), Item("שרת משותף…", null, EditServer)));
-        menu.Items.Add(Menu("תצוגה", Item("מראה בהיר", null, () => SetTheme("light")), Item("מראה כהה", null, () => SetTheme("dark")), Item("לפי Windows", null, () => SetTheme("system"))));
-        menu.Items.Add(Menu("עזרה", Item("מדריך למשתמש", "F1", () => Click("helpButton")), new ToolStripSeparator(), Item("פתיחת תיקיית הדוחות", null, OpenReportsFolder), Item("אודות", null, () => MessageBox.Show(this, $"{Program.Title}\n{Application.ProductVersion.Split('+')[0]}", Program.Title))));
+        _menu.Items.Add(Menu("קובץ", Item("דוח חדש", "Ctrl+Alt+N", "new"), Item("פתיחה והעלאה…", "Ctrl+O", "open"), Item("שמירה", "Ctrl+S", "save"),
+            new ToolStripSeparator(), Item("הדפסה…", "Ctrl+P", "printReport"), Item("ייצוא…", "Ctrl+E", "export"), new ToolStripSeparator(), Item("יציאה", "Alt+F4", Close)));
+        _menu.Items.Add(Menu("דוח", Item("הרצה", "F5", "run"), Item("הרצה עם בחירת פלט…", null, "runTo"), new ToolStripSeparator(), Item("שילוב שאילתות…", null, "combine"), Item("מכתבים…", null, "letters"),
+            new ToolStripSeparator(), Item("תזמון…", null, "schedules"), Item("הפעלה מבחוץ…", null, "api"), new ToolStripSeparator(), Item("קריאה מחדש של מבנה המסד", null, "refresh")));
+        _menu.Items.Add(Menu("חיבורים", Item("מסדי נתונים…", null, EditConnections), Item("שרת משותף…", null, EditServer), Item("משתמשים…", null, "users")));
+        _menu.Items.Add(Menu("תצוגה", Look("מראה בהיר", "light"), Look("מראה כהה", "dark"), Look("לפי Windows", "system")));
+        _menu.Items.Add(Menu("עזרה", Item("מדריך למשתמש", "F1", "helpButton"), new ToolStripSeparator(), Item("פתיחת תיקיית הדוחות", null, OpenReportsFolder), Item("אודות", null, () => MessageBox.Show(this, $"{Program.Title}\n{Application.ProductVersion.Split('+')[0]}", Program.Title))));
+        foreach (var top in _menu.Items.OfType<ToolStripMenuItem>()) top.DropDownOpening += async (_, _) => await UpdateAsync(top);
+        UseTheme(File.Exists(ThemeFile) && File.ReadAllText(ThemeFile) == "dark" ? Theme.Night : Theme.Light);
         Controls.Add(_view);
-        Controls.Add(menu);
-        MainMenuStrip = menu;
+        Controls.Add(_menu);
+        MainMenuStrip = _menu;
     }
 
     protected override async void OnLoad(EventArgs e)
@@ -62,6 +68,8 @@ internal sealed class MainForm : Form
             var environment = await CoreWebView2Environment.CreateAsync(null, Path.Combine(_folder, "WebView2"));
             await _view.EnsureCoreWebView2Async(environment);
             SetUp(_view.CoreWebView2);
+            // הדף יודע שיש תפריט של Windows, ולכן לא מציג את אותן פקודות שוב. בדפדפן הן נשארות בדף.
+            await _view.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync("window.windowsMenu = true;");
             _view.CoreWebView2.Navigate(_remote.Length > 0 ? _remote + (_start is null ? "" : $"{(_remote.EndsWith('/') ? "" : "/")}?{_start.Query()}") : $"{_server!.Urls.First()}/?window={_key}{(_start is null ? "" : "&" + _start.Query())}");
             await Ready;
 
@@ -108,8 +116,10 @@ internal sealed class MainForm : Form
         core.Settings.AreBrowserAcceleratorKeysEnabled = false; // F5 מריץ את הדוח ולא טוען מחדש את הדף
         core.DownloadStarting += ChooseFile;
         core.DocumentTitleChanged += (_, _) => Text = core.DocumentTitle;
-        core.NavigationCompleted += (_, n) =>
+        core.WebMessageReceived += (_, m) => { string text; try { text = m.TryGetWebMessageAsString(); } catch (ArgumentException) { return; } PageTheme(text); };
+        core.NavigationCompleted += async (_, n) =>
         {
+            if (n.IsSuccess) PageTheme("theme:" + (await core.ExecuteScriptAsync("document.documentElement.dataset.theme")).Trim('"')); // שרת משותף ישן לא שולח הודעה
             if (n.IsSuccess) _ready.TrySetResult(); else _ready.TrySetException(new InvalidOperationException($"הממשק לא נטען ({n.WebErrorStatus})."));
         };
     }
@@ -183,10 +193,14 @@ internal sealed class MainForm : Form
         Close();
     }
 
+    // הכפתור נמצא בדוח הפתוח. שרת משותף בגרסה ישנה מכיר רק את הכפתורים של הדף הראשי.
+    private const string Find = "const find = id => window.reportTabs?.active()?.document.getElementById(id) || document.getElementById(id);";
+
     /// <summary>פקודות התפריט לוחצות על הכפתורים של הממשק, כך שיש להן התנהגות אחת.</summary>
     private async void Click(string button)
     {
-        if (_view.CoreWebView2 is { } core) await core.ExecuteScriptAsync($"document.getElementById('{button}')?.click()");
+        if (_view.CoreWebView2 is not { } core) return;
+        _view.Focus(); await core.ExecuteScriptAsync($"(() => {{ {Find} find('{button}')?.click(); }})()");
     }
 
     private async void SetTheme(string choice)
@@ -194,8 +208,30 @@ internal sealed class MainForm : Form
         if (_view.CoreWebView2 is { } core) await core.ExecuteScriptAsync($"setTheme('{choice}')");
     }
 
+    private void PageTheme(string message)
+    {
+        if (message is not ("theme:dark" or "theme:light")) return;
+        var dark = message == "theme:dark"; UseTheme(dark ? Theme.Night : Theme.Light);
+        try { File.WriteAllText(ThemeFile, dark ? "dark" : "light"); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+
+    private void UseTheme(Theme theme) { theme.Apply(this, _menu); _view.DefaultBackgroundColor = theme.Page; }
+
+    /// <summary>לפני שתפריט נפתח: פקודה שהכפתור שלה כבוי או מוסתר בדוח הפתוח כבויה או מוסתרת גם כאן.</summary>
+    public async Task UpdateAsync(ToolStripMenuItem top)
+    {
+        var items = top.DropDownItems.OfType<ToolStripMenuItem>().Where(i => i.Tag is string).ToList();
+        if (items.Count == 0 || _view.CoreWebView2 is not { } core) return;
+        var ids = JsonSerializer.Serialize(items.Select(i => (string)i.Tag!));
+        var answer = await core.ExecuteScriptAsync($$"""(() => { {{Find}} const choice = typeof themeChoice === 'function' ? themeChoice() : ''; return {{ids}}.map(id => { if (id.startsWith('theme:')) return id === 'theme:' + choice ? 'on' : ''; const b = find(id); return !b || b.hidden ? 'none' : b.disabled ? 'off' : ''; }); })()""");
+        if (JsonSerializer.Deserialize<string[]>(answer) is not { } states || states.Length != items.Count) return;
+        foreach (var (item, state) in items.Zip(states)) (item.Available, item.Enabled, item.Checked) = (state != "none", state != "off", state == "on");
+    }
+
     private static ToolStripMenuItem Menu(string text, params ToolStripItem[] items) => new(text, null, items);
 
     // הקיצורים עצמם מטופלים בדף, כי שם נמצא הסמן. כאן הם רק מוצגים.
     private static ToolStripMenuItem Item(string text, string? shortcut, Action action) => new(text, null, (_, _) => action()) { ShortcutKeyDisplayString = shortcut };
+    private ToolStripMenuItem Item(string text, string? shortcut, string button) { var item = Item(text, shortcut, () => Click(button)); item.Tag = button; return item; }
+    private ToolStripMenuItem Look(string text, string choice) { var item = Item(text, null, () => SetTheme(choice)); item.Tag = "theme:" + choice; return item; }
 }
