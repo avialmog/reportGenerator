@@ -47,7 +47,16 @@ internal sealed record Theme(bool Dark, Color Ink, Color Muted, Color Line, Colo
         {
             case TextBox t: t.BorderStyle = BorderStyle.FixedSingle; break;
             case ListBox l: l.BorderStyle = BorderStyle.FixedSingle; break;
-            case ComboBox b: b.FlatStyle = FlatStyle.Flat; break;
+            case ComboBox b:
+                b.FlatStyle = FlatStyle.Flat; if (b.DropDownStyle != ComboBoxStyle.DropDownList) break;
+                b.DrawMode = DrawMode.OwnerDrawFixed; // ברשימה לבחירה בלבד Windows מתעלם מצבע הרקע
+                b.DrawItem += (_, e) =>
+                {
+                    var chosen = e.State.HasFlag(DrawItemState.Selected) && !e.State.HasFlag(DrawItemState.ComboBoxEdit);
+                    using var back = new SolidBrush(chosen ? Hover : Page); e.Graphics.FillRectangle(back, e.Bounds);
+                    if (e.Index >= 0) TextRenderer.DrawText(e.Graphics, b.GetItemText(b.Items[e.Index]), b.Font, e.Bounds, Ink, TextFormatFlags.Right | TextFormatFlags.RightToLeft | TextFormatFlags.VerticalCenter);
+                };
+                break;
             case Button b: (b.FlatStyle, b.BackColor, b.ForeColor, b.FlatAppearance.BorderColor, b.FlatAppearance.MouseOverBackColor) = (FlatStyle.Flat, Card, Ink, Line, Hover); break;
         }
         foreach (Control inside in c.Controls) Paint(inside);
