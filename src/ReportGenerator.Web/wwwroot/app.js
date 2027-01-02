@@ -913,17 +913,90 @@ function newParameterFor(f) {
   report.parameters.push({ name: n, label: op === "מ" ? `${base} מ-` : op + base, kind: inputKind(f), default: f.value || null, required: false });
   return n;
 }
+// ---- הקישור בין פרמטר לשאילתה ----
+const sameText = (a, b) => a?.toLowerCase() === b?.toLowerCase();
+/** איפה הפרמטר משפיע על הדוח. רשימה ריקה: הערך מתבקש בהרצה ולא עושה דבר. */
+function linksOf(p) {
+  const hit = n => sameText(n, p.name), inScript = new RegExp(`params(\\??\\.${p.name}(?![\\p{L}\\p{N}_])|\\s*(\\?\\.)?\\[\\s*["'\`]${p.name}["'\`])`, "iu"), has = x => inScript.test(x || "");
+  const inside = r => [...(r.sql == null && !r.procedure ? r.filters || [] : []).filter(f => hit(f.parameter)).map(f => `${describe(f.table, f.column) || f.column} ${OPERATORS[f.operator]}${f.disabled ? " (תנאי לא פעיל)" : ""}`),
+    ...(r.fields || []).filter(f => f.calc && (hit(f.calc.period?.baseParameter) || (f.calc.conditions || []).some(c => hit(c.parameter)))).map(f => `השדה ${title(f)}`),
+    ...(r.procedure?.arguments || []).filter(a => hit(a.parameter)).map(a => `הפרוצדורה, ${a.name}`),
+    ...(r.sql != null && (r.batch ? scriptParameters(r.sql) : sqlParameters(r.sql)).some(hit) ? ["השאילתה"] : []),
+    ...(r.sql == null ? r.ctes || [] : []).filter(c => sqlParameters(c.sql).some(hit)).map(c => `CTE ${c.name}`),
+    ...(Object.values(r.scripts || {}).some(has) || (r.fields || []).some(f => has(f.script)) ? ["סקריפט"] : [])];
+  return [...inside(report), ...(report.combine?.parts || []).flatMap(q => inside(q.report).map(t => `${q.name}: ${t}`))];
+}
+/** מוסיף תנאי לשאילתה ערוכה, יחד עם התנאים שכבר בה. null כשהמבנה שלה לא מאפשר לדעת איפה. */
+function withCondition(sql, condition) {
+  const s = sql.trimEnd().replace(/;$/, "").trimEnd(), at = clauses(s);
+  if (at.FROM === undefined || at.UNION !== undefined || Object.entries(at).some(([k, i]) => k !== "SELECT" && i < at.FROM) || /\b(INTERSECT|EXCEPT|OPTION\s*\(|FOR\s+(XML|JSON|BROWSE))/i.test(s)) return null;
+  const end = Math.min(...["GROUP", "HAVING", "ORDER"].map(k => at[k] ?? s.length)), rest = end < s.length ? "\n" + s.slice(end) : "";
+  if (at.WHERE === undefined) return `${s.slice(0, end).trimEnd()}\nWHERE ${condition}${rest}`;
+  const old = s.slice(at.WHERE + 5, end).trim();
+  let outside = old.replace(/--[^\n]*|\/\*[\s\S]*?\*\/|'(?:[^']|'')*'|"(?:[^"]|"")*"|\[(?:[^\]]|\]\])*\]/g, " "); for (let before; before !== outside;) { before = outside; outside = outside.replace(/\([^()]*\)/g, " "); } // רק OR שמחוץ לסוגריים משנה את המשמעות
+  return `${s.slice(0, at.WHERE)}WHERE ${/\bOR\b/i.test(outside) ? `(${old}\n)` : old}\n  AND ${condition}${rest}`;
+}
+/** הטבלאות שאפשר לסנן לפיהן: של שדות הדוח, או אלה שכתובות בשאילתה הערוכה, עם הכינוי שלהן */
+function linkTables() {
+  if (report.sql === null) return [...new Set([...report.fields.filter(f => f.table && !f.calc && !f.script && !f.formula), ...report.filters].map(f => f.table))].map(t => [table(t), null]).filter(([t]) => t);
+  const at = clauses(report.sql); if (at.FROM === undefined) return [];
+  const from = report.sql.slice(at.FROM, Math.min(...["WHERE", "GROUP", "HAVING", "ORDER"].map(k => at[k] ?? report.sql.length)));
+  return databaseTables().map(t => [t, aliasIn(from, t)]).filter(([, a]) => a);
+}
+const canLink = () => !report.combine && !report.batch && (report.procedure ? report.procedure.arguments.length > 0 : linkTables().length > 0);
+/** תנאי חדש שחייב להתקיים. כשהתנאים הקיימים מחוברים ב"או", הם עוברים יחד לקבוצה משלהם. */
+function addRequired(conditions) {
+  if (groupMode(0) !== "all" && report.filters.length) {
+    const id = Math.max(0, ...report.filterGroups.map(g => g.id)) + 1, mode = groupMode(0);
+    for (const x of report.filters) x.group ||= id; for (const g of report.filterGroups) if (g.id !== 0 && !g.parent) g.parent = id;
+    report.filterGroups = report.filterGroups.filter(g => g.id !== 0); report.filterGroups.push({ id, parent: 0, mode });
+  }
+  report.filters.push(...conditions.map(c => ({ value: "", group: 0, ...c })));
+}
+function linkDialog(p) {
+  if (p.rangeStart) p = report.parameters.find(q => q.name === p.rangeStart) || p;
+  const end = report.parameters.find(q => q.rangeStart === p.name), caption = p.label || p.name, heading = `קישור הפרמטר ${caption}`;
+  const dates = k => k === "date" || k === "month", fits = k => k === p.kind || numeric(k) && numeric(p.kind) || dates(k) && dates(p.kind);
+  if (report.procedure) {
+    const free = report.procedure.arguments; let chosen = free.find(a => sameText(a.name.replace(/^@/, ""), p.name))?.name || free[0].name;
+    return dialog(heading, "קישור", [labeled("הערך של הפרוצדורה", select(free.map(a => [a.name, a.name + (a.parameter ? ` (עכשיו: ${a.parameter})` : "")]), chosen, v => chosen = v))], () => { const a = free.find(x => x.name === chosen); a.mode = "value"; a.parameter = p.name; changed(); });
+  }
+  const wanted = `${p.name} ${caption}`.toLowerCase(), near = (t, c) => [c.name, describe(t.id, c.name)].some(x => x && wanted.includes(x.toLowerCase()));
+  const all = linkTables().flatMap(([t, alias]) => t.columns.map(c => ({ t, c, alias, kind: inputKind({ table: t.id, column: c.name }) }))).map(x => ({ ...x, fit: fits(x.kind), near: near(x.t, x.c) }));
+  const list = (all.some(x => x.fit) ? all.filter(x => x.fit) : all).sort((a, b) => b.near - a.near); let at = 0, operator = "equal";
+  const which = el("div", { className: "form" });
+  const draw = () => {
+    const ops = Object.entries(OPERATORS).filter(([k]) => !/empty/i.test(k) && (p.multiple ? /equal$/i.test(k) && !/less|greater/i.test(k) : (p.kind === "text" || !["contains", "startsWith"].includes(k)) && (p.kind !== "boolean" || !/greater|less/i.test(k))));
+    which.replaceChildren(end ? hint("הטווח נבדק משני הצדדים: מהערך הראשון ועד הערך השני, כולל שניהם.") : labeled("התנאי: השדה", select(ops, operator, v => operator = v)));
+  };
+  draw();
+  dialog(heading, "קישור", [labeled("השדה שהפרמטר מסנן", select(list.map((x, i) => [String(i), `${describe(x.t.id, x.c.name) ? `${describe(x.t.id, x.c.name)} (${short(x.t.id)}.${x.c.name})` : `${short(x.t.id)}.${x.c.name}`}`]), "0", v => at = Number(v))), which, hint("כשהערך ריק בהרצה, התנאי לא מופעל.")], async () => {
+    const { t, c, alias } = list[at], conditions = (end ? [[p, "greaterOrEqual"], [end, "lessOrEqual"]] : [[p, operator]]).map(([q, op]) => ({ table: t.id, column: c.name, operator: op, parameter: q.name }));
+    if (report.sql === null) { addRequired(conditions); return changed({ replan: true }); }
+    // השרת כותב את התנאי, כדי שתאריכים וחודשים ייבדקו בדיוק כמו בסינון הרגיל
+    const made = (await json("/api/sql", { database, parameters: report.parameters, fields: [{ table: t.id, column: c.name }], filters: conditions.map(f => ({ ...f, value: null })) })).sql;
+    const condition = made.slice(clauses(made).WHERE + 5).trim().replaceAll(`t0.${quote(c.name)}`, () => `${alias}.${quote(c.name)}`), sql = withCondition(report.sql, condition);
+    if (sql === null) throw new Error(`אי אפשר לדעת איפה להוסיף את התנאי בשאילתה הזו. מוסיפים אותו ידנית ל-WHERE: ${condition}`);
+    await call("/api/sql/check", { ...toServer(), sql }); report.sql = sql; if (last) $("stale").hidden = false; changed();
+  }, "לא עכשיו");
+}
+/** אחרי יצירה של פרמטר: מציע מיד לקשר אותו. הדיאלוג הקודם נסגר קודם. */
+const offerLink = p => { if (canLink() && !linksOf(p).length) setTimeout(() => linkDialog(p)); };
+/** שינוי שם של פרמטר מעדכן גם את מה שכתוב ב-SQL, מחוץ למחרוזות ולהערות */
+const renameInSql = (sql, from, to) => sql?.replace(/--[^\n]*|\/\*[\s\S]*?\*\/|'(?:[^']|'')*'|"(?:[^"]|"")*"|\[(?:[^\]]|\]\])*\]|(?<![@\p{L}\p{N}_])@[\p{L}_][\p{L}\p{N}_]*/gu, m => sameText(m, `@${from}`) ? `@${to}` : m);
 const NO_CATEGORY = "כללי";
 /** מחזיר [קטגוריה, פרמטרים] לפי סדר ההופעה */
 function byCategory(list) { const m = new Map(); for (const p of list) { const c = p.category || NO_CATEGORY; m.set(c, [...(m.get(c) || []), p]); } return [...m]; }
 const choiceKind = p => p.choice?.options?.length ? "options" : p.choice?.table ? "table" : p.choice?.sql ? "sql" : "";
 function parametersPanel() {
   const groups = byCategory(report.parameters);
-  return [hint("ערכים שהדוח מבקש בכל הרצה, למשל מתאריך ועד תאריך. משתמשים בהם בסינון, בפרוצדורה, בשאילתה וב-API."),
+  return [hint("ערכים שהדוח מבקש בכל הרצה, למשל מתאריך ועד תאריך. הכפתור קישור מחבר פרמטר לשדה, וכך הערך מסנן את הדוח."),
+    !report.parameters.length || canLink() || report.combine || report.batch ? "" : hint("כדי לקשר פרמטר צריך קודם לבחור שדות לדוח."),
     ...groups.flatMap(([category, list]) => [groups.length > 1 || category !== NO_CATEGORY ? el("h3", { className: "category", textContent: category }) : "", ...list.map(p => {
-      const i = report.parameters.indexOf(p), about = [KINDS[p.kind], p.multiple && "כמה ערכים", p.required && "חובה", { options: `רשימה קבועה (${p.choice?.options?.length})`, table: `רשימה מתוך ${p.choice?.table ? tableName(p.choice.table) : ""}`, sql: "רשימה לפי שאילתה" }[choiceKind(p)], p.min && `מ-${name(RELATIVE, p.min) || p.min}`, p.max && `עד ${name(RELATIVE, p.max) || p.max}`, p.rangeStart && "סוף טווח", report.parameters.some(q => q.rangeStart === p.name) && "תחילת טווח", p.default && `ברירת מחדל: ${name(RELATIVE, p.default) || p.default}`].filter(Boolean);
-      return el("div", { className: "item" }, el("span", { className: "grow" }, el("strong", { textContent: p.label || p.name }), " ", el("span", { className: "type", textContent: `${p.label ? p.name + ", " : ""}${about.join(", ")}` })),
-        el("span", { className: "icons" }, button("מאפיינים", () => parameterDialog(p)), ...arrows(report.parameters, i), button("✕", () => {
+      const i = report.parameters.indexOf(p), uses = linksOf(p), about = [KINDS[p.kind], p.multiple && "כמה ערכים", p.required && "חובה", { options: `רשימה קבועה (${p.choice?.options?.length})`, table: `רשימה מתוך ${p.choice?.table ? tableName(p.choice.table) : ""}`, sql: "רשימה לפי שאילתה" }[choiceKind(p)], p.min && `מ-${name(RELATIVE, p.min) || p.min}`, p.max && `עד ${name(RELATIVE, p.max) || p.max}`, p.rangeStart && "סוף טווח", report.parameters.some(q => q.rangeStart === p.name) && "תחילת טווח", p.default && `ברירת מחדל: ${name(RELATIVE, p.default) || p.default}`].filter(Boolean);
+      return el("div", { className: "item" }, el("span", { className: "grow" }, el("strong", { textContent: p.label || p.name }), " ", el("span", { className: "type", textContent: `${p.label ? p.name + ", " : ""}${about.join(", ")}` }),
+          uses.length ? el("span", { className: "type uses", textContent: `מקושר: ${uses.join("  |  ")}` }) : el("span", { className: "uses missing", textContent: "לא מקושר לשאילתה. הערך שלו לא ישפיע על הדוח." })),
+        el("span", { className: "icons" }, report.batch ? button("קישור…", () => { tab = "query"; changed(); }) : canLink() ? button("קישור…", () => linkDialog(p), uses.length ? {} : { className: "main" }) : null, button("מאפיינים", () => parameterDialog(p)), ...arrows(report.parameters, i), button("✕", () => {
           report.parameters.splice(i, 1); for (const q of report.parameters) if (q.rangeStart === p.name) q.rangeStart = null;
           report.filters.forEach(f => { if (f.parameter === p.name) f.parameter = null; });
           report.procedure?.arguments.forEach(a => { if (a.parameter === p.name) a.parameter = null; });
@@ -940,7 +1013,7 @@ function newRange(name, label, kind, category = null) {
 const plainName = t => t.replace(/[^\p{L}\p{N}_]+/gu, "_").replace(/^_+|_+$/g, "") || "ערך";
 function rangeDialog() {
   const label = el("input", { required: true, placeholder: "למשל: תאריך הזמנה", maxLength: 80 }), category = el("input", { placeholder: NO_CATEGORY, maxLength: 60 }); let kind = "date";
-  dialog("טווח מ-עד", "אישור", [labeled("כיתוב", label), labeled("סוג הערך", select([["date", "תאריך מלא"], ["month", "חודש ושנה"], ["integer", "מספר שלם"], ["decimal", "מספר עשרוני"], ["text", "טקסט"]], kind, v => kind = v)), labeled("קטגוריה", category), hint("נוצרים שני פרמטרים שמוצגים יחד. מחברים אותם לתנאי במסך הסינון, או כותבים אותם בשאילתה.")], () => { newRange(plainName(label.value.trim()), label.value.trim(), kind, category.value.trim() || null); changed(); });
+  dialog("טווח מ-עד", "אישור", [labeled("כיתוב", label), labeled("סוג הערך", select([["date", "תאריך מלא"], ["month", "חודש ושנה"], ["integer", "מספר שלם"], ["decimal", "מספר עשרוני"], ["text", "טקסט"]], kind, v => kind = v)), labeled("קטגוריה", category), hint("נוצרים שני פרמטרים שמוצגים יחד. אחרי האישור בוחרים את השדה שהם מסננים.")], () => { const [from] = newRange(plainName(label.value.trim()), label.value.trim(), kind, category.value.trim() || null); changed(); offerLink(report.parameters.find(q => q.name === from)); });
 }
 const choiceLabels = new Map(); // התיאורים של הערכים, להצגה מעל הדוח
 /** פרמטר עם כמה ערכים נשמר כמערך JSON */
@@ -1036,7 +1109,10 @@ function queryPanel() {
   return [el("div", { className: "row" }, kind, button("קובץ SQL…", sqlFilePick)), hint(say2 || "אפשר לכתוב פקודת SELECT אחת. לחיצה על שדה ברשימת הטבלאות, או גרירה שלו לכאן, מצרפת אותו לשאילתה, יחד עם הקישור לטבלה שלו. פרמטרים של הדוח כותבים עם @ לפני השם, ופרמטר עם כמה ערכים כך: IN (SELECT value FROM OPENJSON(@שם)). השאילתה נבדקת מול המסד גם לפני כל הרצה."), area,
     el("div", { className: "row" }, check, button("הרצה", () => startRun(), { className: "main", title: "Ctrl+Enter" }),
       built && built.sql === null ? button("חזרה לבנייה האוטומטית", () => { if (!confirm("השינויים בשאילתה יאבדו. לחזור?")) return; report = { ...built, id: report.id, name: report.name, database: report.database }; built = null; clearResult(); changed({ replan: true }); }) : null,
-      ...used.map(n => button(`הגדרת הפרמטר ${n}`, () => parameterDialog(null, n)))), message];
+      ...used.map(n => button(`הגדרת הפרמטר ${n}`, () => parameterDialog(null, n)))),
+    report.parameters.length ? el("div", { className: "row" }, el("span", { className: "type", textContent: "הוספת פרמטר במקום של הסמן:" }), ...report.parameters.map(p => button(p.label || p.name, () => {
+      area.setRangeText(p.multiple ? `(SELECT value FROM OPENJSON(@${p.name}))` : `@${p.name}`, area.selectionStart, area.selectionEnd, "end"); area.oninput(); area.focus();
+    }, { className: "small", title: `@${p.name}` }))) : "", message];
 }
 
 // מוצא את מילות המפתח של הפקודה הראשית, בלי אלה שבתוך סוגריים, מחרוזות, שמות והערות
@@ -1343,8 +1419,8 @@ function parameterDialog(p, suggested = "") {
     if (report.parameters.some(q => q !== p && q.name.toLowerCase() === n.toLowerCase())) throw new Error("כבר יש פרמטר בשם הזה.");
     const v = { name: n, label: x.label.value.trim() || null, category: x.category.value.trim() || null, hint: x.hint.value.trim() || null, kind, default: x.multiple.checked ? null : d.default || null, min: d.min || null, max: d.max || null, maxLength: kind === "text" && d.maxLength ? Number(d.maxLength) : null, choice: build(), required: x.required.checked, multiple: x.multiple.checked, rangeStart: p?.rangeStart || null };
     if (p) for (const q of report.parameters) if (q.rangeStart === p.name) q.rangeStart = n;
-    if (p) { for (const f of [...report.filters, ...(report.procedure?.arguments || [])]) if (f.parameter === p.name) f.parameter = n; for (const { calc: c } of report.fields.filter(f => f.calc)) { if (c.period?.baseParameter === p.name) c.period.baseParameter = n; for (const x of c.conditions || []) if (x.parameter === p.name) x.parameter = n; } if (p.name !== n) { values[n] = values[p.name]; } if (p.default !== v.default || p.multiple !== v.multiple) delete values[n]; Object.assign(p, v); } else report.parameters.push(v);
-    changed();
+    if (p) { for (const f of [...report.filters, ...(report.procedure?.arguments || [])]) if (f.parameter === p.name) f.parameter = n; for (const { calc: c } of report.fields.filter(f => f.calc)) { if (c.period?.baseParameter === p.name) c.period.baseParameter = n; for (const x of c.conditions || []) if (x.parameter === p.name) x.parameter = n; } if (p.name !== n) { values[n] = values[p.name]; report.sql = renameInSql(report.sql, p.name, n) ?? null; for (const c of report.ctes) c.sql = renameInSql(c.sql, p.name, n); } if (p.default !== v.default || p.multiple !== v.multiple) delete values[n]; Object.assign(p, v); } else report.parameters.push(v);
+    changed(); if (!p && !suggested) offerLink(v);
   });
 }
 
@@ -1393,7 +1469,7 @@ function startRun(choose = false) {
     if (p.rangeStart && wanted.some(q => q.name === p.rangeStart && range(q) === p)) return null; // מוצג יחד עם ההתחלה
     const end = range(p); if (!end) return single(p);
     return el("div", { className: "f" }, el("span", { textContent: `${p.label || p.name}${p.required || end.required ? " *" : ""}` }), el("div", { className: "row range" }, "מ", parameterInput({ ...p, label: `${p.label || p.name} מ` }, valueOf(p), v => values[p.name] = v), "עד", parameterInput(end, valueOf(end), v => values[end.name] = v)), p.hint ? el("span", { className: "type", textContent: p.hint }) : null);
-  }, single = p => el("div", { className: "f" }, el("span", { textContent: `${p.label || p.name}${p.required ? " *" : ""}${found.includes(p.name) ? ` (פרמטר חדש, ${KINDS[p.kind]})` : ""}` }), parameterInput(p, valueOf(p), v => values[p.name] = v), p.hint ? el("span", { className: "type", textContent: p.hint }) : null);
+  }, single = p => el("div", { className: "f" }, el("span", { textContent: `${p.label || p.name}${p.required ? " *" : ""}${found.includes(p.name) ? ` (פרמטר חדש, ${KINDS[p.kind]})` : ""}` }), parameterInput(p, valueOf(p), v => values[p.name] = v), linksOf(p).length ? null : el("span", { className: "uses missing", textContent: "לא מקושר לשאילתה. הערך לא ישפיע." }), p.hint ? el("span", { className: "type", textContent: p.hint }) : null);
   const inputs = groups.map(([category, list]) => groups.length > 1 || category !== NO_CATEGORY ? el("fieldset", {}, el("legend", { textContent: category }), ...list.map(one).filter(Boolean)) : el("div", { className: "form" }, ...list.map(one).filter(Boolean)));
   dialog("הרצת הדוח", report.procedure ? "הרצת הפרוצדורה" : "הרצה", [wanted.length && !procs.length ? hint("ערך ריק: התנאי שלו לא מופעל.") : null, ...inputs, rememberRow(wanted), ...outputs, procs.length ? el("p", { className: "notice", textContent: `${procs.length > 1 ? "ירוצו הפרוצדורות" : "תורץ הפרוצדורה"} ${procs.join(", ")}. רצות רק פרוצדורות שקוראות נתונים.` }) : null], () => {
     const missing = wanted.find(p => p.required && !valueOf(p)); if (missing && !report.scripts.parameters.trim()) throw new Error(`יש להזין ערך עבור ${missing.label || missing.name}.`);
