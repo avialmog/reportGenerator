@@ -2,8 +2,9 @@
 // נטען לפני שהדף מצויר, כדי שמסך כהה לא יהבהב בלבן.
 // הבחירה נשמרת בעוגייה ולא ב-localStorage, כי תוכנת Windows נפתחת בכל פעם בפורט אחר, ועוגייה לא תלויה בפורט.
 const systemDark = matchMedia("(prefers-color-scheme: dark)");
-/** שם המראה: [כיתוב, כהה]. הצבעים עצמם ב-app.css. */
-const THEMES = { light: ["בהיר", false], sky: ["תכלת", false], forest: ["ירוק", false], sand: ["חול", false], lilac: ["סגול", false], carmine: ["אדום כרמין", false], mist: ["ירוק ערפל", false], win: ["סגנון Windows 11", false], dark: ["כהה", true], night: ["כחול לילה", true], coffee: ["חום כהה", true], moon: ["ירח כהה", true], violet: ["סגול כהה", true], windark: ["סגנון Windows 11 כהה", true], contrast: ["ניגודיות גבוהה", true] };
+/** שם המראה: [כיתוב, כהה, ערכה מוכרת]. הצבעים עצמם ב-app.css. */
+const THEMES = { light: ["בהיר", false], sky: ["תכלת", false], forest: ["ירוק", false], sand: ["חול", false], lilac: ["סגול", false], carmine: ["אדום כרמין", false], mist: ["ירוק ערפל", false], win: ["סגנון Windows 11", false], dark: ["כהה", true], night: ["כחול לילה", true], coffee: ["חום כהה", true], moon: ["ירח כהה", true], violet: ["סגול כהה", true], windark: ["סגנון Windows 11 כהה", true], contrast: ["ניגודיות גבוהה", true],
+  solarlight: ["Solarized Light", false, true], latte: ["Catppuccin Latte", false, true], dawn: ["Rosé Pine Dawn", false, true], grovelight: ["Gruvbox Light", false, true], dracula: ["Dracula", true, true], nord: ["Nord", true, true], solardark: ["Solarized Dark", true, true], grovedark: ["Gruvbox Dark", true, true], mocha: ["Catppuccin Mocha", true, true], tokyo: ["Tokyo Night", true, true], onedark: ["One Dark", true, true] };
 const themeChoice = () => { const c = /(?:^|; )theme=(\w+)/.exec(document.cookie)?.[1]; return Object.hasOwn(THEMES, c || "") ? c : "system"; };
 const applyTheme = () => {
   const choice = themeChoice(), root = document.documentElement.dataset; root.theme = (choice === "system" ? systemDark.matches : THEMES[choice][1]) ? "dark" : "light"; root.palette = choice;
@@ -15,7 +16,10 @@ window.applyTheme = applyTheme; // הבחירה חלה על כל הלשוניו�
 systemDark.addEventListener("change", applyTheme);
 applyTheme();
 addEventListener("DOMContentLoaded", () => {
-  const s = document.getElementById("theme"); if (s) { s.append(...[["system", "לפי המערכת"], ...Object.entries(THEMES).map(([k, [t]]) => [k, t])].map(([k, t]) => new Option(`מראה: ${t}`, k))); s.onchange = e => setTheme(e.target.value); }
+  const s = document.getElementById("theme"); if (s) { 
+    const part = (label, test) => { const g = document.createElement("optgroup"); g.label = label; g.append(...Object.entries(THEMES).filter(([, t]) => test(t)).map(([k, [t]]) => new Option(`מראה: ${t}`, k))); return g; };
+    s.append(new Option("מראה: לפי המערכת", "system"), part("בהירים", t => !t[1] && !t[2]), part("כהים", t => t[1] && !t[2]), part("ערכות מוכרות, בהירות", t => !t[1] && t[2]), part("ערכות מוכרות, כהות", t => t[1] && t[2]));
+    s.onchange = e => setTheme(e.target.value); }
   applyTheme();
 });
 // בתוכנת Windows הפקודות והמראה נמצאים בתפריט של החלון
