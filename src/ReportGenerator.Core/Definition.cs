@@ -35,10 +35,11 @@ public sealed record ReportFilter(string Table, string Column, FilterOperator Op
 /// <summary>
 /// פרמטר של הדוח: ערך שמתבקש בכל הרצה, ומשמש בסינון או כארגומנט של פרוצדורה.
 /// Multiple: אפשר לבחור כמה ערכים, והם נשלחים כמערך JSON, למשל ["1","2"].
+/// Shared: פרמטר קבוע, שההגדרה שלו משותפת לכל הדוחות.
 /// RangeStart נמצא בפרמטר ה"עד" של טווח, והוא שם הפרמטר ה"מ" שלו.
 /// </summary>
 public sealed record ReportParameter(string Name, string? Label = null, FieldKind Kind = FieldKind.Text, string? Default = null, bool Required = false,
-    string? Category = null, string? Hint = null, string? Min = null, string? Max = null, int? MaxLength = null, ParameterChoice? Choice = null, string? RangeStart = null, bool Multiple = false);
+    string? Category = null, string? Hint = null, string? Min = null, string? Max = null, int? MaxLength = null, ParameterChoice? Choice = null, string? RangeStart = null, bool Multiple = false, bool Shared = false);
 
 public sealed record ChoiceOption(string Value, string? Label = null);
 

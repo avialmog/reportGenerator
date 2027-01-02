@@ -279,6 +279,7 @@ SELECT EmployeeId FROM dbo.UserEmployees WHERE UserName = @user
 | `ExportRows` | 1000000 | שורות בייצוא וב-API |
 | `TimeoutSeconds` | 60 | זמן מרבי לשאילתה |
 | `Users` | `App_Data/users.json` | המשתמשים והפרופילים. סיסמאות נשמרות מגובבות |
+| `Parameters` | `App_Data/parameters.json` | הפרמטרים הקבועים, שאפשר לסמן בכל דוח |
 | `Dictionary` | `App_Data/dictionary.json` | קובץ המילון |
 | `Folder` | `App_Data/reports` | תיקיית הדוחות השמורים |
 

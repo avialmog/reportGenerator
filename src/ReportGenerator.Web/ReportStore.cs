@@ -17,11 +17,12 @@ public sealed class ReportStore
     /// <summary>התיקייה נוצרת מחדש גם אם נמחקה בזמן שהתוכנה פועלת.</summary>
     private string Folder => Directory.CreateDirectory(_path).FullName;
     private readonly ILogger<ReportStore> _log;
+    private readonly SharedParameters? _shared;
     private readonly SemaphoreSlim _write = new(1, 1);
 
-    public ReportStore(IConfiguration config, IWebHostEnvironment env, ILogger<ReportStore> log)
+    public ReportStore(IConfiguration config, IWebHostEnvironment env, ILogger<ReportStore> log, SharedParameters? shared = null)
     {
-        _log = log;
+        (_log, _shared) = (log, shared);
         _path = Path.Combine(env.ContentRootPath, config["Reports:Folder"] ?? "App_Data/reports");
     }
 
@@ -133,11 +134,11 @@ public sealed class ReportStore
         return name.Length >= 32 && Guid.TryParseExact(name[^32..], "N", out var id) ? id : null;
     }
 
-    private static async Task<SavedReport> ReadAsync(string file, CancellationToken ct)
+    private async Task<SavedReport> ReadAsync(string file, CancellationToken ct)
     {
         var saved = JsonSerializer.Deserialize<SavedReport>(await File.ReadAllTextAsync(file, ct), Json.Options);
         if (saved?.Definition is null || !IsComplete(saved.Definition)) throw new JsonException("חסרה הגדרת דוח");
-        return saved with { Id = IdOf(file) ?? saved.Id };
+        return saved with { Id = IdOf(file) ?? saved.Id, Definition = _shared?.Apply(saved.Definition) ?? saved.Definition };
     }
 
     /// <summary>קובץ שנערך ביד יכול להיות JSON תקין ועדיין לחסור ערכים שהקוד מסתמך עליהם.</summary>

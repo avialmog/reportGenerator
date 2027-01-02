@@ -530,6 +530,15 @@ await Test("דוחות נשמרים בדיסק כ-JSON ונקלטים מקובץ
     try
     {
         var store = new ReportStore(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Reports:Folder"] = folder }).Build(), new FakeEnvironment(), Microsoft.Extensions.Logging.Abstractions.NullLogger<ReportStore>.Instance);
+        // פרמטר קבוע: ההגדרה המעודכנת מחליפה את העותק שבדוח, ומחיקה משאירה אותו
+        var shared = new SharedParameters(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Reports:Parameters"] = Path.Combine(folder, "shared", "parameters.json") }).Build(), new FakeEnvironment()); Equal(0, shared.All.Count);
+        shared.Save([new("חברה", Default: "1"), new("מ", Kind: FieldKind.Date), new("עד", Kind: FieldKind.Date, RangeStart: "מ")]);
+        var linked = new ReportStore(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Reports:Folder"] = Path.Combine(folder, "shared", "reports") }).Build(), new FakeEnvironment(), Microsoft.Extensions.Logging.Abstractions.NullLogger<ReportStore>.Instance, shared);
+        ReportDefinition own = new(null, [F("Orders", "OrderId")], Parameters: [new("חברה", Default: "7")]), uses = new("א", [F("Orders", "OrderId")], Parameters: [new("חברה", Shared: true), new("אחר", Default: "9")], Combine: new(CombineMode.Separate, [new("חלק", own with { Parameters = [new("חברה", Shared: true)] }), new("רגיל", own)]));
+        var shares = await linked.SaveAsync(null, uses, default); shared.Save([new("חברה", Default: "2")]);
+        async Task<string> Defaults() { var d = (await linked.GetAsync(shares.Id, default)).Definition; return string.Join(",", d.Parameters!.Concat(d.Combine!.Parts.SelectMany(p => p.Report.Parameters!)).Select(p => p.Default ?? "-")); }
+        Equal("2,9,2,7", await Defaults()); Equal(3, shared.All.Count); Equal(1, shared.Delete("עד").Count); Equal(0, shared.Delete("חברה").Count); Equal("-,9,-,7", await Defaults());
+        Throws("לא תקין", () => shared.Save([new("שם עם רווח")])); Throws("ההתחלה", () => shared.Save([new("ב", RangeStart: "א")])); Equal(0, shared.All.Count); Directory.Delete(Path.Combine(folder, "shared"), true);
         var saved = await store.SaveAsync(null, new("מכירות/2026", [F("Orders", "OrderId")], Database: "Archive"), default);
         Equal($"מכירות2026_{saved.Id:N}.rson", Path.GetFileName(Directory.GetFiles(folder).Single()));
         await store.SaveAsync(saved.Id, saved.Definition with { Name = "שם חדש" }, default);
