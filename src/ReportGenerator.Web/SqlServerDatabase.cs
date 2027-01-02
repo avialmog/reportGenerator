@@ -116,15 +116,20 @@ public sealed partial class SqlServerDatabase(IConfiguration config, DictionaryS
         try
         {
             if (!refresh && entry.Schema is { } other) return other;
+            RunProgress.Stage("schema-connect");
             await using var db = await OpenAsync(name, ct);
+            var count = await ReadAsync(db, "SELECT COUNT(*) FROM sys.columns AS c JOIN sys.objects AS o ON o.object_id = c.object_id WHERE o.type IN ('U', 'V') AND o.is_ms_shipped = 0", ct);
+            RunProgress.Stage("schema-tables", count is [[int all, ..], ..] ? all : 0);
             var tables = await AliasesAsync(db, await ReadTablesAsync(db, ct), ct);
             tables = tables.Where(t => t.Id != $"dbo.{ValuesTable}").ToList(); // הערכים של כל המשתמשים לא מוצגים בדוחות
             var ids = tables.Select(t => t.Id).ToHashSet();
+            RunProgress.Stage("schema-links");
             var keys = (await ReadKeysAsync(db, ct)).Where(k => ids.Contains(k.Child) && ids.Contains(k.Parent)).ToList();
+            RunProgress.Stage("schema-procedures");
             var procedures = config.GetValue("Reports:AllowProcedures", true) ? await ReadProceduresAsync(db, ct) : [];
             return entry.Schema = new DatabaseSchema(tables, keys, procedures);
         }
-        finally { entry.Lock.Release(); }
+        finally { RunProgress.Stage("query"); entry.Lock.Release(); } // אחרי המבנה, אותה בקשה יכולה להריץ דוח
     }
 
     public const string AliasTables = "Table_dt", AliasColumns = "Table_columns";
@@ -492,7 +497,7 @@ public sealed partial class SqlServerDatabase(IConfiguration config, DictionaryS
         await using var cmd = Command(db, sql);
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         var rows = new List<object?[]>();
-        while (await reader.ReadAsync(ct)) rows.Add(ReadRow(reader));
+        while (await reader.ReadAsync(ct)) { rows.Add(ReadRow(reader)); RunProgress.Step(); }
         return rows;
     }
 }

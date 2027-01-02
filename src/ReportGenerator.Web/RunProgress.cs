@@ -12,7 +12,7 @@ public sealed class RunProgress
     private static readonly ConcurrentDictionary<string, RunProgress> Active = new();
     private long _rows; private int _done; private volatile int _total; private volatile string _stage = "query";
 
-    /// <summary>query: מחכים למסד, או קוראים שורות. file: כותבים קובץ. letters: יוצרים מכתבים, Done מתוך Total. convert: המרה ל-PDF.</summary>
+    /// <summary>query: מחכים למסד, או קוראים שורות. file: כותבים קובץ. letters: יוצרים מכתבים, Done מתוך Total. convert: המרה ל-PDF. schema-*: קוראים את מבנה המסד, Done שורות מתוך Total אם ידוע.</summary>
     public object View => new { Stage = _stage, Rows = Interlocked.Read(ref _rows), Done = _done, Total = _total };
 
     public static RunProgress? Find(string id) => Active.GetValueOrDefault(id);

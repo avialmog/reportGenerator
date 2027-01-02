@@ -266,6 +266,8 @@ SELECT EmployeeId FROM dbo.UserEmployees WHERE UserName = @user
 
 דוח שמשלב כמה שאילתות לחוד מחזיר ב-JSON מערך `results`, עם שם ותוצאה לכל שאילתה. בשילוב עם UNION התשובה כמו של דוח רגיל.
 
+דוגמה מלאה ב-C#, עם לקוח שאפשר להעתיק: [`samples/ApiExample`](samples/ApiExample/Program.cs).
+
 ## הגדרות (`Reports`)
 
 | הגדרה | ברירת מחדל | |
