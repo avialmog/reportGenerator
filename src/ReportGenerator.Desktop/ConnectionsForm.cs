@@ -133,7 +133,7 @@ internal sealed class ConnectionsForm : Form
     {
         Store();
         _test.Enabled = false;
-        _status.ForeColor = SystemColors.ControlText;
+        _status.ForeColor = Theme.Current.Muted;
         _status.Text = "מתחבר…";
         try
         {
@@ -144,13 +144,13 @@ internal sealed class ConnectionsForm : Form
             _database.Items.Clear();
             _database.Items.AddRange(names.Select(n => (object)n).ToArray());
             _database.Text = chosen;
-            _status.ForeColor = Color.DarkGreen;
+            _status.ForeColor = Theme.Current.Main;
             _status.Text = chosen.Length > 0 ? "החיבור תקין." : "החיבור תקין. עכשיו אפשר לבחור מסד נתונים מהרשימה.";
         }
         catch (Exception e)
         {
             if (IsDisposed) return;
-            _status.ForeColor = Color.Firebrick;
+            _status.ForeColor = Theme.Current.Bad;
             _status.Text = e.Message;
         }
         finally { if (!IsDisposed) _test.Enabled = true; }
