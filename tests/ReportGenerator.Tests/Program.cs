@@ -531,7 +531,7 @@ await Test("דוחות נשמרים בדיסק כ-JSON ונקלטים מקובץ
     {
         var store = new ReportStore(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Reports:Folder"] = folder }).Build(), new FakeEnvironment(), Microsoft.Extensions.Logging.Abstractions.NullLogger<ReportStore>.Instance);
         var saved = await store.SaveAsync(null, new("מכירות/2026", [F("Orders", "OrderId")], Database: "Archive"), default);
-        Equal($"מכירות2026_{saved.Id:N}.json", Path.GetFileName(Directory.GetFiles(folder).Single()));
+        Equal($"מכירות2026_{saved.Id:N}.rson", Path.GetFileName(Directory.GetFiles(folder).Single()));
         await store.SaveAsync(saved.Id, saved.Definition with { Name = "שם חדש" }, default);
         var file = Directory.GetFiles(folder).Single(); Contains("שם חדש_", file); Contains("\"name\": \"שם חדש\"", File.ReadAllText(file));
         var json = JsonDocument.Parse(File.ReadAllText(file)).RootElement;
@@ -545,6 +545,10 @@ await Test("דוחות נשמרים בדיסק כ-JSON ונקלטים מקובץ
             if (!refused) throw new Exception("נקלט קובץ לא תקין: " + bad);
         }
         File.WriteAllText(Path.Combine(folder, $"x_{Guid.NewGuid():N}.json"), "{ broken"); Equal(3, (await store.ListAsync(default)).Count);
+        // דוח מגרסה קודמת, עם הסיומת json: נקרא, והופך ל-rson בשמירה
+        var older = Path.ChangeExtension(file, ".json"); File.Move(file, older); Equal("שם חדש", (await store.GetAsync(saved.Id, default)).Definition.Name); Equal(3, (await store.ListAsync(default)).Count);
+        await store.SaveAsync(saved.Id, saved.Definition with { Name = "שם חדש" }, default); Equal("True,False", $"{File.Exists(file)},{File.Exists(older)}");
+        File.Copy(file, older); Equal(3, (await store.ListAsync(default)).Count); await store.DeleteAsync(saved.Id, default); Equal(2, (await store.ListAsync(default)).Count);
     }
     finally { Directory.Delete(folder, true); }
 });

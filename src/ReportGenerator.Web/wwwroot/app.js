@@ -2065,7 +2065,7 @@ const load = (r, fresh = true) => { built = null; outer = null; beforeCombine = 
 $("new").onclick = guard(() => { if (shell && !blank()) return shell.open({ database }); if (!unsaved() || confirm("לפתוח דוח חדש? שינויים שלא נשמרו יאבדו.")) load(empty()); });
 $("open").onclick = guard(async () => {
   const list = await json("/api/reports"), body = el("div"), notes = el("div");
-  const files = el("input", { type: "file", accept: ".json,application/json", multiple: true, hidden: true });
+  const files = el("input", { type: "file", accept: ".rson,.json,application/json", multiple: true, hidden: true });
   files.onchange = async () => {
     const messages = [];
     for (const f of files.files) {
@@ -2083,7 +2083,7 @@ $("open").onclick = guard(async () => {
     button("פתיחה", guard(async () => { $("dialog").close(); await openReports([r.id]); })),
     el("a", { className: "button", href: `/api/reports/${r.id}/file`, download: "", textContent: "הורדה" }),
     button("מחיקה", guard(async () => { if (!confirm(`למחוק את הדוח ${r.name}?`)) return; await call(`/api/reports/${r.id}`, undefined, { method: "DELETE" }); if (report.id === r.id) report.id = null; list.splice(list.indexOf(r), 1); chosen.delete(r.id); count(); draw(); })))) : [hint("עדיין אין דוחות שמורים.")]));
-  draw(); count(); dialog("דוחות שמורים", null, [shell && list.length > 1 ? hint("כל דוח נפתח בלשונית משלו. כדי לפתוח כמה יחד, מסמנים אותם.") : null, el("div", { className: "row" }, many, me.allowSql ? button("קובץ SQL…", () => { $("dialog").close(); sqlFilePick(); }) : "", button("דוגמאות…", guard(samplesDialog)), button("העלאת קובצי JSON…", () => files.click()), files), notes, body], null, "סגירה");
+  draw(); count(); dialog("דוחות שמורים", null, [shell && list.length > 1 ? hint("כל דוח נפתח בלשונית משלו. כדי לפתוח כמה יחד, מסמנים אותם.") : null, el("div", { className: "row" }, many, me.allowSql ? button("קובץ SQL…", () => { $("dialog").close(); sqlFilePick(); }) : "", button("דוגמאות…", guard(samplesDialog)), button("העלאת קובצי דוח…", () => files.click()), files), notes, body], null, "סגירה");
 });
 // ---- CTE ----
 /** בודק את השאילתה מול המסד ומקבל את העמודות שלה. לא מצייר את המסך מחדש, כדי לא להפריע למי שכבר כותב בשדה אחר. */
