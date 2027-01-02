@@ -822,7 +822,7 @@ function filtersPanel() {
   const row = f => {
     const i = report.filters.indexOf(f), kind = inputKind(f), none = f.operator === "isEmpty" || f.operator === "isNotEmpty";
     const ops = Object.entries(OPERATORS).filter(([k]) => kind === "text" || (k !== "contains" && k !== "startsWith")).filter(([k]) => kind !== "boolean" || !/greater|less/i.test(k));
-    const from = select([["", "ערך קבוע"], ...report.parameters.map(p => [p.name, `פרמטר: ${p.label || p.name}`]), ["+", "פרמטר חדש…"]], f.parameter || "", v => { f.parameter = v === "+" ? newParameterFor(f) : v || null; changed(); }, "מקור הערך");
+    const from = select([["", "ערך קבוע"], ...report.parameters.map(p => [p.name, `פרמטר: ${p.label || p.name}`]), ...sharedList.filter(s => !report.parameters.some(p => sameText(p.name, s.name))).map(s => ["s:" + s.name, `פרמטר קבוע: ${s.label || s.name}`]), ["+", "פרמטר חדש…"]], f.parameter || "", v => { f.parameter = v === "+" ? newParameterFor(f) : v.startsWith("s:") ? addShared(v.slice(2)).name : v || null; changed(); }, "מקור הערך");
     // טווח הוא שני תנאים שחייבים להתקיים יחד, ולכן בתוך "או" הם מקבלים קבוצה משלהם
     const range = () => {
       const about = describe(f.table, f.column) || f.column, [a, b] = newRange(plainName(about), about, kind); let group = f.group || 0;
@@ -903,7 +903,7 @@ function scriptParameters(sql) {
 }
 const writtenParameters = () => report.sql !== null ? report.batch ? scriptParameters(report.sql) : sqlParameters(report.sql) : sentCtes().flatMap(c => sqlParameters(c.sql)).filter((n, i, all) => all.findIndex(x => x.toLowerCase() === n.toLowerCase()) === i);
 const undefinedParameters = () => writtenParameters().filter(n => !report.parameters.some(p => p.name.toLowerCase() === n.toLowerCase()));
-const defineParameters = names => { for (const n of names) report.parameters.push({ name: n, label: null, kind: guessKind(n), default: null, required: false }); };
+const defineParameters = names => { for (const n of names) if (sharedOf(n)) addShared(n); else report.parameters.push({ name: n, label: null, kind: guessKind(n), default: null, required: false }); };
 /** ניחוש סוג לפי השם. אפשר לשנות אותו במסך הפרמטרים. */
 const guessKind = n => /month|period|חודש|תקופה/i.test(n) ? "month" : /date|from|until|תאריך|^מ?עד|^to$/i.test(n) ? "date" : /(id|count|year|number|qty|quantity)$|^(מספר|שנה|כמות)/i.test(n) ? "integer" : /amount|total|price|sum|סכום|מחיר/i.test(n) ? "decimal" : "text";
 function newParameterFor(f) {
@@ -913,8 +913,43 @@ function newParameterFor(f) {
   report.parameters.push({ name: n, label: op === "מ" ? `${base} מ-` : op + base, kind: inputKind(f), default: f.value || null, required: false });
   return n;
 }
-// ---- הקישור בין פרמטר לשאילתה ----
 const sameText = (a, b) => a?.toLowerCase() === b?.toLowerCase();
+
+// ---- פרמטרים קבועים: מוגדרים פעם אחת, ומסמנים אותם בכל דוח ----
+let sharedList = [];
+const sharedOf = name => sharedList.find(p => sameText(p.name, name));
+const isShared = p => !!p?.shared && !!sharedOf(p.name);
+/** הפרמטר יחד עם הצד השני שלו, אם הוא חלק מטווח */
+const withPair = (p, list) => p.rangeStart ? [list.find(q => sameText(q.name, p.rangeStart)), p].filter(Boolean) : [p, ...list.filter(q => sameText(q.rangeStart, p.name))];
+function setShared(list) { sharedList = list; for (const p of report?.parameters || []) if (isShared(p)) Object.assign(p, structuredClone(sharedOf(p.name))); }
+const saveShared = async list => { setShared(await json("/api/parameters", list.map(p => ({ ...p, shared: true })), { method: "PUT" })); shell?.refreshOthers(window); };
+const deleteShared = async name => { setShared(await json(`/api/parameters/${encodeURIComponent(name)}`, undefined, { method: "DELETE" })); shell?.refreshOthers(window); };
+/** מסמן פרמטר קבוע בדוח. פרמטר רגיל באותו שם מקבל את ההגדרה הקבועה, והקישורים שלו נשארים. */
+function addShared(name) {
+  for (const s of withPair(sharedOf(name), sharedList)) { const copy = structuredClone(s), old = report.parameters.find(p => sameText(p.name, s.name)); if (old) Object.assign(old, copy, { name: old.name }); else report.parameters.push(copy); }
+  return report.parameters.find(p => sameText(p.name, name));
+}
+function removeParameter(p) {
+  report.parameters = report.parameters.filter(q => q !== p); for (const q of report.parameters) if (q.rangeStart === p.name) q.rangeStart = null;
+  report.filters.forEach(f => { if (f.parameter === p.name) f.parameter = null; });
+  report.procedure?.arguments.forEach(a => { if (a.parameter === p.name) a.parameter = null; });
+}
+function sharedSection() {
+  if (!sharedList.length) return me.isAdmin ? [hint("פרמטר שמשתמשים בו בהרבה דוחות, למשל חברה או חודש, אפשר לסמן במאפיינים שלו כפרמטר קבוע. הוא יופיע כאן בכל הדוחות.")] : [];
+  return [el("h3", { className: "category", textContent: "פרמטרים קבועים" }), hint("קיימים בכל הדוחות. מסמנים את אלה שהדוח הזה צריך."), ...sharedList.filter(s => !s.rangeStart).map(s => {
+    const mine = report.parameters.find(p => p.shared && sameText(p.name, s.name)), range = sharedList.some(q => sameText(q.rangeStart, s.name));
+    const box = el("input", { type: "checkbox", checked: !!mine }); box.onchange = () => {
+      if (box.checked) { const p = addShared(s.name); changed(); return offerLink(p); }
+      const pair = withPair(mine, report.parameters);
+      if (pair.some(p => linksOf(p).length) && !confirm(`הפרמטר ${s.label || s.name} מקושר. להוריד אותו מהדוח, יחד עם הקישור?`)) { box.checked = true; return; }
+      for (const p of pair) { report.filters = report.filters.filter(f => !sameText(f.parameter, p.name)); removeParameter(p); } changed({ replan: true });
+    };
+    return el("div", { className: "item" }, el("label", { className: "c grow" }, box, el("strong", { textContent: s.label || s.name }), " ", el("span", { className: "type", textContent: [s.label && s.name, KINDS[s.kind], range && "טווח מ-עד", s.multiple && "כמה ערכים"].filter(Boolean).join(", ") })),
+      me.isAdmin ? button("✕", guard(async () => { if (!confirm(`למחוק את הפרמטר הקבוע ${s.label || s.name} מהרשימה של כולם? דוחות שכבר משתמשים בו ימשיכו לעבוד, והוא יהיה בהם פרמטר רגיל.`)) return; await deleteShared(s.name); changed(); }), { className: "quiet", ariaLabel: `מחיקת הפרמטר הקבוע ${s.name}` }) : null);
+  })];
+}
+
+// ---- הקישור בין פרמטר לשאילתה ----
 /** איפה הפרמטר משפיע על הדוח. רשימה ריקה: הערך מתבקש בהרצה ולא עושה דבר. */
 function linksOf(p) {
   const hit = n => sameText(n, p.name), inScript = new RegExp(`params(\\??\\.${p.name}(?![\\p{L}\\p{N}_])|\\s*(\\?\\.)?\\[\\s*["'\`]${p.name}["'\`])`, "iu"), has = x => inScript.test(x || "");
@@ -993,15 +1028,11 @@ function parametersPanel() {
   return [hint("ערכים שהדוח מבקש בכל הרצה, למשל מתאריך ועד תאריך. הכפתור קישור מחבר פרמטר לשדה, וכך הערך מסנן את הדוח."),
     !report.parameters.length || canLink() || report.combine || report.batch ? "" : hint("כדי לקשר פרמטר צריך קודם לבחור שדות לדוח."),
     ...groups.flatMap(([category, list]) => [groups.length > 1 || category !== NO_CATEGORY ? el("h3", { className: "category", textContent: category }) : "", ...list.map(p => {
-      const i = report.parameters.indexOf(p), uses = linksOf(p), about = [KINDS[p.kind], p.multiple && "כמה ערכים", p.required && "חובה", { options: `רשימה קבועה (${p.choice?.options?.length})`, table: `רשימה מתוך ${p.choice?.table ? tableName(p.choice.table) : ""}`, sql: "רשימה לפי שאילתה" }[choiceKind(p)], p.min && `מ-${name(RELATIVE, p.min) || p.min}`, p.max && `עד ${name(RELATIVE, p.max) || p.max}`, p.rangeStart && "סוף טווח", report.parameters.some(q => q.rangeStart === p.name) && "תחילת טווח", p.default && `ברירת מחדל: ${name(RELATIVE, p.default) || p.default}`].filter(Boolean);
+      const i = report.parameters.indexOf(p), uses = linksOf(p), about = [KINDS[p.kind], isShared(p) && "קבוע", p.multiple && "כמה ערכים", p.required && "חובה", { options: `רשימה קבועה (${p.choice?.options?.length})`, table: `רשימה מתוך ${p.choice?.table ? tableName(p.choice.table) : ""}`, sql: "רשימה לפי שאילתה" }[choiceKind(p)], p.min && `מ-${name(RELATIVE, p.min) || p.min}`, p.max && `עד ${name(RELATIVE, p.max) || p.max}`, p.rangeStart && "סוף טווח", report.parameters.some(q => q.rangeStart === p.name) && "תחילת טווח", p.default && `ברירת מחדל: ${name(RELATIVE, p.default) || p.default}`].filter(Boolean);
       return el("div", { className: "item" }, el("span", { className: "grow" }, el("strong", { textContent: p.label || p.name }), " ", el("span", { className: "type", textContent: `${p.label ? p.name + ", " : ""}${about.join(", ")}` }),
           uses.length ? el("span", { className: "type uses", textContent: `מקושר: ${uses.join("  |  ")}` }) : el("span", { className: "uses missing", textContent: "לא מקושר לשאילתה. הערך שלו לא ישפיע על הדוח." })),
-        el("span", { className: "icons" }, report.batch ? button("קישור…", () => { tab = "query"; changed(); }) : canLink() ? button("קישור…", () => linkDialog(p), uses.length ? {} : { className: "main" }) : null, button("מאפיינים", () => parameterDialog(p)), ...arrows(report.parameters, i), button("✕", () => {
-          report.parameters.splice(i, 1); for (const q of report.parameters) if (q.rangeStart === p.name) q.rangeStart = null;
-          report.filters.forEach(f => { if (f.parameter === p.name) f.parameter = null; });
-          report.procedure?.arguments.forEach(a => { if (a.parameter === p.name) a.parameter = null; });
-          changed(); }, { className: "quiet", ariaLabel: `הסרת ${p.name}` })));
-    })]), el("div", { className: "row" }, button("הוספת פרמטר", () => parameterDialog(null)), button("הוספת טווח מ-עד", rangeDialog))];
+        el("span", { className: "icons" }, report.batch ? button("קישור…", () => { tab = "query"; changed(); }) : canLink() ? button("קישור…", () => linkDialog(p), uses.length ? {} : { className: "main" }) : null, isShared(p) && !me.isAdmin ? null : button("מאפיינים", () => parameterDialog(p)), ...arrows(report.parameters, i), button("✕", () => { removeParameter(p); changed(); }, { className: "quiet", ariaLabel: `הסרת ${p.name}` })));
+    })]), el("div", { className: "row" }, button("הוספת פרמטר", () => parameterDialog(null)), button("הוספת טווח מ-עד", rangeDialog)), ...sharedSection()];
 }
 /** זוג פרמטרים מ ועד. שניהם מוצגים בהרצה בשורה אחת. */
 function newRange(name, label, kind, category = null) {
@@ -1012,8 +1043,10 @@ function newRange(name, label, kind, category = null) {
 }
 const plainName = t => t.replace(/[^\p{L}\p{N}_]+/gu, "_").replace(/^_+|_+$/g, "") || "ערך";
 function rangeDialog() {
-  const label = el("input", { required: true, placeholder: "למשל: תאריך הזמנה", maxLength: 80 }), category = el("input", { placeholder: NO_CATEGORY, maxLength: 60 }); let kind = "date";
-  dialog("טווח מ-עד", "אישור", [labeled("כיתוב", label), labeled("סוג הערך", select([["date", "תאריך מלא"], ["month", "חודש ושנה"], ["integer", "מספר שלם"], ["decimal", "מספר עשרוני"], ["text", "טקסט"]], kind, v => kind = v)), labeled("קטגוריה", category), hint("נוצרים שני פרמטרים שמוצגים יחד. אחרי האישור בוחרים את השדה שהם מסננים.")], () => { const [from] = newRange(plainName(label.value.trim()), label.value.trim(), kind, category.value.trim() || null); changed(); offerLink(report.parameters.find(q => q.name === from)); });
+  const label = el("input", { required: true, placeholder: "למשל: תאריך הזמנה", maxLength: 80 }), category = el("input", { placeholder: NO_CATEGORY, maxLength: 60 }), shared = el("input", { type: "checkbox" }); let kind = "date";
+  dialog("טווח מ-עד", "אישור", [labeled("כיתוב", label), labeled("סוג הערך", select([["date", "תאריך מלא"], ["month", "חודש ושנה"], ["integer", "מספר שלם"], ["decimal", "מספר עשרוני"], ["text", "טקסט"]], kind, v => kind = v)), labeled("קטגוריה", category), me.isAdmin ? check("פרמטר קבוע: קיים בכל הדוחות, ומסמנים אותו לפי הצורך", shared) : null, hint("נוצרים שני פרמטרים שמוצגים יחד. אחרי האישור בוחרים את השדה שהם מסננים.")], async () => { const [from, to] = newRange(plainName(label.value.trim()), label.value.trim(), kind, category.value.trim() || null);
+    if (shared.checked) { const pair = report.parameters.filter(q => q.name === from || q.name === to); try { if (pair.some(q => sharedOf(q.name))) throw new Error("כבר יש פרמטר קבוע בשם הזה. אפשר לסמן אותו ברשימה, או לבחור כיתוב אחר."); await saveShared(pair); for (const q of pair) q.shared = true; } catch (e) { report.parameters = report.parameters.filter(q => !pair.includes(q)); throw e; } }
+    changed(); offerLink(report.parameters.find(q => q.name === from)); });
 }
 const choiceLabels = new Map(); // התיאורים של הערכים, להצגה מעל הדוח
 /** פרמטר עם כמה ערכים נשמר כמערך JSON */
@@ -1109,7 +1142,7 @@ function queryPanel() {
   return [el("div", { className: "row" }, kind, button("קובץ SQL…", sqlFilePick)), hint(say2 || "אפשר לכתוב פקודת SELECT אחת. לחיצה על שדה ברשימת הטבלאות, או גרירה שלו לכאן, מצרפת אותו לשאילתה, יחד עם הקישור לטבלה שלו. פרמטרים של הדוח כותבים עם @ לפני השם, ופרמטר עם כמה ערכים כך: IN (SELECT value FROM OPENJSON(@שם)). השאילתה נבדקת מול המסד גם לפני כל הרצה."), area,
     el("div", { className: "row" }, check, button("הרצה", () => startRun(), { className: "main", title: "Ctrl+Enter" }),
       built && built.sql === null ? button("חזרה לבנייה האוטומטית", () => { if (!confirm("השינויים בשאילתה יאבדו. לחזור?")) return; report = { ...built, id: report.id, name: report.name, database: report.database }; built = null; clearResult(); changed({ replan: true }); }) : null,
-      ...used.map(n => button(`הגדרת הפרמטר ${n}`, () => parameterDialog(null, n)))),
+      ...used.map(n => button(`הגדרת הפרמטר ${n}`, () => { if (sharedOf(n)) { addShared(n); changed(); } else parameterDialog(null, n); }))),
     report.parameters.length ? el("div", { className: "row" }, el("span", { className: "type", textContent: "הוספת פרמטר במקום של הסמן:" }), ...report.parameters.map(p => button(p.label || p.name, () => {
       area.setRangeText(p.multiple ? `(SELECT value FROM OPENJSON(@${p.name}))` : `@${p.name}`, area.selectionStart, area.selectionEnd, "end"); area.oninput(); area.focus();
     }, { className: "small", title: `@${p.name}` }))) : "", message];
@@ -1373,7 +1406,7 @@ function fieldDialog(original, target = original) {
   });
 }
 function parameterDialog(p, suggested = "") {
-  const x = { name: el("input", { value: p?.name || suggested, required: true, readOnly: !!report.combine && !!p, pattern: "[\\p{L}_][\\p{L}\\p{N}_]*", title: "אותיות, ספרות וקו תחתון, בלי רווחים" }), label: el("input", { value: p?.label || "", maxLength: 100 }), category: el("input", { value: p?.category || "", placeholder: NO_CATEGORY, maxLength: 60 }), hint: el("input", { value: p?.hint || "", maxLength: 200 }), required: el("input", { type: "checkbox", checked: !!p?.required }), multiple: el("input", { type: "checkbox", checked: !!p?.multiple }) };
+  const x = { name: el("input", { value: p?.name || suggested, required: true, readOnly: !!p && (!!report.combine || isShared(p)), pattern: "[\\p{L}_][\\p{L}\\p{N}_]*", title: "אותיות, ספרות וקו תחתון, בלי רווחים" }), label: el("input", { value: p?.label || "", maxLength: 100 }), category: el("input", { value: p?.category || "", placeholder: NO_CATEGORY, maxLength: 60 }), hint: el("input", { value: p?.hint || "", maxLength: 200 }), required: el("input", { type: "checkbox", checked: !!p?.required }), multiple: el("input", { type: "checkbox", checked: !!p?.multiple }), shared: el("input", { type: "checkbox", checked: isShared(p) }) };
   x.multiple.onchange = () => { drawLimits(); };
   x.category.setAttribute("list", "categories");
   const categories = el("datalist", { id: "categories" }, ...[...new Set(report.parameters.map(q => q.category).filter(Boolean))].map(value => el("option", { value })));
@@ -1414,12 +1447,16 @@ function parameterDialog(p, suggested = "") {
   };
   drawLimits(); drawSource();
   dialog(p ? `מאפייני הפרמטר ${p.name}` : "פרמטר חדש", "אישור", [labeled("שם (משמש גם בשאילתה וב-API)", x.name), labeled("כיתוב שיוצג בהרצה", x.label), labeled("קטגוריה", x.category), categories,
-    labeled("סוג הערך", select(Object.entries(KINDS), kind, v => { kind = v; Object.assign(d, { default: "", min: "", max: "", maxLength: "" }); drawLimits(); })), source, p?.rangeStart ? null : check("אפשר לבחור כמה ערכים, ברשימה דואלית. בסינון משתמשים ב\"שווה\" או ב\"שונה\"", x.multiple), limits, labeled("הסבר למי שמריץ", x.hint), check("חובה להזין ערך", x.required)], () => {
+    labeled("סוג הערך", select(Object.entries(KINDS), kind, v => { kind = v; Object.assign(d, { default: "", min: "", max: "", maxLength: "" }); drawLimits(); })), source, p?.rangeStart ? null : check("אפשר לבחור כמה ערכים, ברשימה דואלית. בסינון משתמשים ב\"שווה\" או ב\"שונה\"", x.multiple), limits, labeled("הסבר למי שמריץ", x.hint), check("חובה להזין ערך", x.required), me.isAdmin ? check("פרמטר קבוע: קיים בכל הדוחות, ומסמנים אותו לפי הצורך", x.shared) : null, isShared(p) ? hint("שינוי כאן חל על כל הדוחות שמשתמשים בפרמטר.") : null], async () => {
     const n = x.name.value.trim();
     if (report.parameters.some(q => q !== p && q.name.toLowerCase() === n.toLowerCase())) throw new Error("כבר יש פרמטר בשם הזה.");
-    const v = { name: n, label: x.label.value.trim() || null, category: x.category.value.trim() || null, hint: x.hint.value.trim() || null, kind, default: x.multiple.checked ? null : d.default || null, min: d.min || null, max: d.max || null, maxLength: kind === "text" && d.maxLength ? Number(d.maxLength) : null, choice: build(), required: x.required.checked, multiple: x.multiple.checked, rangeStart: p?.rangeStart || null };
+    const v = { name: n, label: x.label.value.trim() || null, category: x.category.value.trim() || null, hint: x.hint.value.trim() || null, kind, default: x.multiple.checked ? null : d.default || null, min: d.min || null, max: d.max || null, maxLength: kind === "text" && d.maxLength ? Number(d.maxLength) : null, choice: build(), required: x.required.checked, multiple: x.multiple.checked, rangeStart: p?.rangeStart || null, shared: me.isAdmin ? x.shared.checked : !!p?.shared };
+    if (!isShared(p) && sharedOf(n) && (!p || v.shared)) throw new Error("כבר יש פרמטר קבוע בשם הזה. אפשר לסמן אותו ברשימת הפרמטרים הקבועים, או לבחור שם אחר.");
+    const reset = p && (p.default !== v.default || p.multiple !== v.multiple), others = p ? withPair(p, report.parameters).filter(q => q !== p) : [];
+    if (me.isAdmin && v.shared) { await saveShared(others.map(q => q.rangeStart ? { ...q, rangeStart: n } : q).concat(v)); for (const q of others) q.shared = true; }
+    else if (me.isAdmin && isShared(p)) { await deleteShared(p.name); for (const q of others) q.shared = false; }
     if (p) for (const q of report.parameters) if (q.rangeStart === p.name) q.rangeStart = n;
-    if (p) { for (const f of [...report.filters, ...(report.procedure?.arguments || [])]) if (f.parameter === p.name) f.parameter = n; for (const { calc: c } of report.fields.filter(f => f.calc)) { if (c.period?.baseParameter === p.name) c.period.baseParameter = n; for (const x of c.conditions || []) if (x.parameter === p.name) x.parameter = n; } if (p.name !== n) { values[n] = values[p.name]; report.sql = renameInSql(report.sql, p.name, n) ?? null; for (const c of report.ctes) c.sql = renameInSql(c.sql, p.name, n); } if (p.default !== v.default || p.multiple !== v.multiple) delete values[n]; Object.assign(p, v); } else report.parameters.push(v);
+    if (p) { for (const f of [...report.filters, ...(report.procedure?.arguments || [])]) if (f.parameter === p.name) f.parameter = n; for (const { calc: c } of report.fields.filter(f => f.calc)) { if (c.period?.baseParameter === p.name) c.period.baseParameter = n; for (const x of c.conditions || []) if (x.parameter === p.name) x.parameter = n; } if (p.name !== n) { values[n] = values[p.name]; report.sql = renameInSql(report.sql, p.name, n) ?? null; for (const c of report.ctes) c.sql = renameInSql(c.sql, p.name, n); } if (reset) delete values[n]; Object.assign(p, v); } else report.parameters.push(v);
     changed(); if (!p && !suggested) offerLink(v);
   });
 }
@@ -2348,7 +2385,7 @@ function schemaProgress(id) {
   const timer = setInterval(async () => { if (asking) return; asking = true; try { const r = await fetch(`/api/progress/${id}`); if (!stopped && r.status === 200) draw(await r.json()); } catch { } finally { asking = false; } }, 300);
   return () => { stopped = true; clearInterval(timer); };
 }
-const loadSchema = guard(async refresh => { const id = newId(), stop = schemaProgress(id), wanted = database; try { const s = await json(`/api/schema?database=${encodeURIComponent(wanted)}&refresh=${!!refresh}`, undefined, { headers: { "X-Progress-Id": id } }); if (wanted !== database) return; schema = s; setWords(await json(`/api/dictionary?database=${encodeURIComponent(wanted)}`)); }
+const loadSchema = guard(async refresh => { const id = newId(), stop = schemaProgress(id), wanted = database; try { setShared(await json("/api/parameters")); const s = await json(`/api/schema?database=${encodeURIComponent(wanted)}&refresh=${!!refresh}`, undefined, { headers: { "X-Progress-Id": id } }); if (wanted !== database) return; schema = s; setWords(await json(`/api/dictionary?database=${encodeURIComponent(wanted)}`)); }
   catch (e) { schema = { ...schema, tables: [], foreignKeys: [], procedures: [] }; throw e; } finally { stop(); if (wanted === database) drawTree(); } changed({ replan: true }); });
 // גם רשימת המסדים נקראת מחדש, אחרי שינוי בקובץ ההגדרות
 $("refresh").onclick = guard(async () => { const before = databases.join("\n"); await loadDatabases(); if (databases.join("\n") !== before) useDatabase(databases.includes(database) ? database : databases[0] || ""); else await loadSchema(true); });

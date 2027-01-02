@@ -30,7 +30,7 @@ public static class ReportServer
         builder.Configuration["SettingsFile"] = settingsFile;
         builder.Configuration["Desktop"] = windowKey is null ? "false" : "true";
         builder.Services.AddMemoryCache(o => o.SizeLimit = 1_500_000); // סך השורות השמורות
-        builder.Services.AddSingleton<SqlServerDatabase>().AddSingleton<ReportStore>().AddSingleton<DictionaryStore>().AddSingleton<UserStore>().AddSingleton<TemplateStore>().AddSingleton<FileStore>().AddSingleton<PdfConverter>().AddSingleton<LetterMaker>().AddSingleton<V8Engine>().AddSingleton<IScriptEngine>(s => s.GetRequiredService<V8Engine>()).AddSingleton<ReportRunner>().AddSingleton<ScheduleStore>().AddSingleton<Scheduler>().AddSingleton<Mailer>();
+        builder.Services.AddSingleton<SqlServerDatabase>().AddSingleton<SharedParameters>().AddSingleton<ReportStore>().AddSingleton<DictionaryStore>().AddSingleton<UserStore>().AddSingleton<TemplateStore>().AddSingleton<FileStore>().AddSingleton<PdfConverter>().AddSingleton<LetterMaker>().AddSingleton<V8Engine>().AddSingleton<IScriptEngine>(s => s.GetRequiredService<V8Engine>()).AddSingleton<ReportRunner>().AddSingleton<ScheduleStore>().AddSingleton<Scheduler>().AddSingleton<Mailer>();
         builder.Services.AddHostedService(s => s.GetRequiredService<Scheduler>());
         builder.Services.ConfigureHttpJsonOptions(o => Json.Configure(o.SerializerOptions));
 
@@ -304,6 +304,10 @@ public static class ReportServer
 
         app.MapGet("/api/reports", async (ReportStore store, CancellationToken ct) =>
             (await store.ListAsync(ct)).Select(r => new { r.Id, r.Definition.Name, r.Definition.Database, r.SavedAt, r.Owner }));
+        // פרמטרים קבועים: כולם רואים ומסמנים, ורק מנהל משנה
+        app.MapGet("/api/parameters", (SharedParameters shared) => shared.All);
+        app.MapPut("/api/parameters", (List<ReportParameter> changed, HttpContext c, SharedParameters shared) => { DemandAdmin(c); return shared.Save(changed); });
+        app.MapDelete("/api/parameters/{name}", (string name, HttpContext c, SharedParameters shared) => { DemandAdmin(c); return shared.Delete(name); });
         app.MapGet("/api/reports/{id:guid}", (Guid id, ReportStore store, CancellationToken ct) => store.GetAsync(id, ct));
         app.MapGet("/api/reports/{id:guid}/file", async (Guid id, ReportStore store, CancellationToken ct) =>
         {
