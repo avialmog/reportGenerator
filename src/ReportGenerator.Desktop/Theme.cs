@@ -4,20 +4,53 @@ using System.Runtime.InteropServices;
 namespace ReportGenerator.Desktop;
 
 /// <summary>הצבעים של התפריט. אותם צבעים כמו בממשק עצמו (app.css), כדי שהתפריט והדף ייראו כיחידה אחת.</summary>
-internal sealed record Theme(bool Dark, Color Ink, Color Muted, Color Line, Color Card, Color Hover, Color Main, Color Page)
+internal sealed record Theme(bool Dark, Color Ink, Color Muted, Color Line, Color Card, Color Hover, Color Main, Color Page, Color Bad)
 {
-    public static readonly Theme Light = new(false, Hex(0x1c2b33), Hex(0x5b6b74), Hex(0xd5dde1), Color.White, Hex(0xe2eeee), Hex(0x155e63), Hex(0xeef2f3));
-    public static readonly Theme Night = new(true, Hex(0xe4ecee), Hex(0x9fb0b7), Hex(0x3a4a52), Hex(0x1b262b), Hex(0x23393d), Hex(0x6fc7c7), Hex(0x11181b));
+    /// <summary>עד שהדף נטען, ובפעם הראשונה</summary>
+    public static readonly Theme Light = Parse("light|#1c2b33|#5b6b74|#d5dde1|#ffffff|#e2eeee|#155e63|#eef2f3|#8c2318")!;
+    /// <summary>קורא מהדף את הצבעים של המראה שנבחר, וכך ערכה חדשה ב-app.css חלה גם על החלון. עובד גם מול שרת משותף ישן.</summary>
+    public const string Read = "(() => { const s = getComputedStyle(document.documentElement); return [document.documentElement.dataset.theme, ...['ink', 'muted', 'line', 'card', 'soft', 'main', 'bg', 'badInk'].map(n => s.getPropertyValue('--' + n).trim())].join('|'); })()";
+    public static Theme Current { get; private set; } = Light;
 
-    private static Color Hex(int rgb) => Color.FromArgb(unchecked((int)0xff000000) | rgb);
+    /// <summary>null כשהטקסט אינו רשימה של צבעים</summary>
+    public static Theme? Parse(string text)
+    {
+        var parts = text.Trim().Split('|'); if (parts.Length != 9 || parts[0] is not ("light" or "dark")) return null;
+        var c = new Color[8];
+        for (var i = 0; i < 8; i++)
+        {
+            var hex = parts[i + 1].TrimStart('#'); if (hex.Length == 3) hex = string.Concat(hex.Select(x => $"{x}{x}"));
+            if (hex.Length != 6 || !int.TryParse(hex, System.Globalization.NumberStyles.HexNumber, null, out var rgb)) return null;
+            c[i] = Color.FromArgb(unchecked((int)0xff000000) | rgb);
+        }
+        return new(parts[0] == "dark", c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]);
+    }
 
     public void Apply(Form form, MenuStrip menu)
     {
-        form.BackColor = Page;
+        Current = this; form.BackColor = Page;
         (menu.Renderer, menu.BackColor, menu.ForeColor) = (new MenuRenderer(this), Card, Ink);
         menu.Invalidate(true);
-        var dark = Dark ? 1 : 0;
-        _ = DwmSetWindowAttribute(form.Handle, 20, ref dark, sizeof(int)); // שורת הכותרת של החלון. גרסאות ישנות של Windows מתעלמות מזה.
+        TitleBar(form);
+    }
+
+    /// <summary>שורת הכותרת של החלון. גרסאות ישנות של Windows מתעלמות מזה.</summary>
+    private void TitleBar(Form form) { var dark = Dark ? 1 : 0; _ = DwmSetWindowAttribute(form.Handle, 20, ref dark, sizeof(int)); }
+
+    /// <summary>חלון הגדרות שנפתח מעל התוכנה</summary>
+    public void Apply(Form dialog) { (dialog.BackColor, dialog.ForeColor) = (Card, Ink); foreach (Control c in dialog.Controls) Paint(c); TitleBar(dialog); }
+
+    private void Paint(Control c)
+    {
+        if (c is TextBoxBase or ListBox or ComboBox) (c.BackColor, c.ForeColor) = (Page, Ink);
+        switch (c)
+        {
+            case TextBox t: t.BorderStyle = BorderStyle.FixedSingle; break;
+            case ListBox l: l.BorderStyle = BorderStyle.FixedSingle; break;
+            case ComboBox b: b.FlatStyle = FlatStyle.Flat; break;
+            case Button b: (b.FlatStyle, b.BackColor, b.ForeColor, b.FlatAppearance.BorderColor, b.FlatAppearance.MouseOverBackColor) = (FlatStyle.Flat, Card, Ink, Line, Hover); break;
+        }
+        foreach (Control inside in c.Controls) Paint(inside);
     }
 
     [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);

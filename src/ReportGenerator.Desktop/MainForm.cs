@@ -47,10 +47,11 @@ internal sealed class MainForm : Form
         _menu.Items.Add(Menu("דוח", Item("הרצה", "F5", "run"), Item("הרצה עם בחירת פלט…", null, "runTo"), new ToolStripSeparator(), Item("שילוב שאילתות…", null, "combine"), Item("מכתבים…", null, "letters"),
             new ToolStripSeparator(), Item("תזמון…", null, "schedules"), Item("הפעלה מבחוץ…", null, "api"), new ToolStripSeparator(), Item("קריאה מחדש של מבנה המסד", null, "refresh")));
         _menu.Items.Add(Menu("חיבורים", Item("מסדי נתונים…", null, EditConnections), Item("שרת משותף…", null, EditServer), Item("משתמשים…", null, "users")));
-        _menu.Items.Add(Menu("תצוגה", Look("מראה בהיר", "light"), Look("מראה כהה", "dark"), Look("לפי Windows", "system")));
+        _menu.Items.Add(Menu("תצוגה", Look("בהיר", "light"), Look("תכלת", "sky"), Look("ירוק", "forest"), Look("חול", "sand"), Look("סגול", "lilac"), new ToolStripSeparator(),
+            Look("כהה", "dark"), Look("כחול לילה", "night"), Look("חום כהה", "coffee"), Look("ניגודיות גבוהה", "contrast"), new ToolStripSeparator(), Look("לפי Windows", "system")));
         _menu.Items.Add(Menu("עזרה", Item("מדריך למשתמש", "F1", "helpButton"), new ToolStripSeparator(), Item("פתיחת תיקיית הדוחות", null, OpenReportsFolder), Item("אודות", null, () => MessageBox.Show(this, $"{Program.Title}\n{Application.ProductVersion.Split('+')[0]}", Program.Title))));
         foreach (var top in _menu.Items.OfType<ToolStripMenuItem>()) top.DropDownOpening += async (_, _) => await UpdateAsync(top);
-        UseTheme(File.Exists(ThemeFile) && File.ReadAllText(ThemeFile) == "dark" ? Theme.Night : Theme.Light);
+        UseTheme((File.Exists(ThemeFile) ? Theme.Parse(File.ReadAllText(ThemeFile)) : null) ?? Theme.Light);
         Controls.Add(_view);
         Controls.Add(_menu);
         MainMenuStrip = _menu;
@@ -116,17 +117,17 @@ internal sealed class MainForm : Form
         core.Settings.AreBrowserAcceleratorKeysEnabled = false; // F5 מריץ את הדוח ולא טוען מחדש את הדף
         core.DownloadStarting += ChooseFile;
         core.DocumentTitleChanged += (_, _) => Text = core.DocumentTitle;
-        core.WebMessageReceived += (_, m) => { string text; try { text = m.TryGetWebMessageAsString(); } catch (ArgumentException) { return; } PageTheme(text); };
+        core.WebMessageReceived += (_, m) => { string text; try { text = m.TryGetWebMessageAsString(); } catch (ArgumentException) { return; } if (text.StartsWith("theme")) _ = PageThemeAsync(); };
         core.NavigationCompleted += async (_, n) =>
         {
-            if (n.IsSuccess) PageTheme("theme:" + (await core.ExecuteScriptAsync("document.documentElement.dataset.theme")).Trim('"')); // שרת משותף ישן לא שולח הודעה
+            if (n.IsSuccess) await PageThemeAsync(); // שרת משותף ישן לא שולח הודעה
             if (n.IsSuccess) _ready.TrySetResult(); else _ready.TrySetException(new InvalidOperationException($"הממשק לא נטען ({n.WebErrorStatus})."));
         };
     }
 
     private void EditServer()
     {
-        using var form = new ServerForm(_remote);
+        using var form = new ServerForm(_remote); Theme.Current.Apply(form);
         if (form.ShowDialog(this) != DialogResult.OK) return;
         File.WriteAllText(ServerFile, form.Address);
         Application.Restart();
@@ -136,7 +137,7 @@ internal sealed class MainForm : Form
     {
         if (_server is null) { Program.ShowError(this, "בשרת משותף מנהל השרת מגדיר את מסדי הנתונים."); return; }
         var before = _connections.Load().Select(c => c.Name).ToList();
-        using var form = new ConnectionsForm(_connections);
+        using var form = new ConnectionsForm(_connections); Theme.Current.Apply(form);
         if (form.ShowDialog(this) != DialogResult.OK) return;
         var problems = _connections.Apply(_server.Configuration, before.Except(_connections.Load().Select(c => c.Name), StringComparer.OrdinalIgnoreCase));
         if (problems.Count > 0) Program.ShowError(this, string.Join("\n", problems));
@@ -208,11 +209,11 @@ internal sealed class MainForm : Form
         if (_view.CoreWebView2 is { } core) await core.ExecuteScriptAsync($"setTheme('{choice}')");
     }
 
-    private void PageTheme(string message)
+    private async Task PageThemeAsync()
     {
-        if (message is not ("theme:dark" or "theme:light")) return;
-        var dark = message == "theme:dark"; UseTheme(dark ? Theme.Night : Theme.Light);
-        try { File.WriteAllText(ThemeFile, dark ? "dark" : "light"); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        if (_view.CoreWebView2 is not { } core || JsonSerializer.Deserialize<string>(await core.ExecuteScriptAsync(Theme.Read)) is not { } text || Theme.Parse(text) is not { } theme || IsDisposed) return;
+        UseTheme(theme);
+        try { File.WriteAllText(ThemeFile, text); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 
     private void UseTheme(Theme theme) { theme.Apply(this, _menu); _view.DefaultBackgroundColor = theme.Page; }

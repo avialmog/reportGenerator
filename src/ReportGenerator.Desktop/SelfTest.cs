@@ -69,6 +69,17 @@ internal static class SelfTest
         using (var strip = new Bitmap(form.MainMenu.Width, form.MainMenu.Height)) { form.MainMenu.DrawToBitmap(strip, new Rectangle(Point.Empty, strip.Size)); strip.Save(Path.Combine(output, "menu.png"), ImageFormat.Png); }
         using (var drop = new Bitmap(report.DropDown.Width, report.DropDown.Height)) { report.DropDown.DrawToBitmap(drop, new Rectangle(Point.Empty, drop.Size)); drop.Save(Path.Combine(output, "menu-open.png"), ImageFormat.Png); }
         report.HideDropDown();
+        // ערכת צבעים מגיעה מהדף עד לתפריט ולחלונות
+        foreach (var (name, card) in new[] { ("sand", 0xfffdf8), ("contrast", 0x0a0a0a), ("night", 0x14213b) })
+        {
+            await core.ExecuteScriptAsync($"setTheme('{name}')"); await Task.Delay(400);
+            if ((form.MainMenu.BackColor.ToArgb() & 0xffffff) != card) throw new InvalidOperationException($"The menu did not follow the theme {name}: {form.MainMenu.BackColor}");
+        }
+        using (var themed = new ConnectionsForm(store))
+        {
+            Theme.Current.Apply(themed); themed.Show(form); await Task.Delay(400);
+            using var shot = new Bitmap(themed.Width, themed.Height); themed.DrawToBitmap(shot, new Rectangle(Point.Empty, shot.Size)); shot.Save(Path.Combine(output, "connections-night.png"), ImageFormat.Png); themed.Close();
+        }
         await core.ExecuteScriptAsync("setTheme('light')"); await Task.Delay(300);
         if (form.MainMenu.BackColor.GetBrightness() < 0.9) throw new InvalidOperationException("The menu did not follow the light theme");
 
