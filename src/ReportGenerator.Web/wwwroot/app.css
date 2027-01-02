@@ -7,7 +7,7 @@
 [hidden]{display:none!important}
 body{margin:0;font:15px/1.5 "Segoe UI",Arial,"Open Sans",sans-serif;color:var(--ink);background:var(--bg)}
 button,input,select{font:inherit;color:inherit}
-button{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:5px 12px;cursor:pointer}
+button{background:var(--card);border:1px solid var(--line);border-radius:var(--round,6px);padding:5px 12px;cursor:pointer}
 .button{display:inline-block;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:5px 12px;color:inherit;text-decoration:none}
 .button:hover{border-color:var(--main)}
 button:hover:not(:disabled){border-color:var(--main)}
@@ -123,7 +123,7 @@ body.locked>*:not(#login){display:none!important}
 .form .f{display:grid;gap:3px}.choice{display:grid;gap:4px}
 fieldset{border:1px solid var(--line);border-radius:8px;padding:8px 12px 12px;display:grid;gap:10px;margin:0;min-width:0}legend{font-weight:600;color:var(--main);padding:0 6px}
 .category{margin:12px 0 4px;font-size:14px;color:var(--main)}
-textarea{font:inherit;border:1px solid var(--line);border-radius:6px;padding:6px 8px;width:100%}
+textarea{font:inherit;border:1px solid var(--line);border-radius:var(--round,6px);padding:6px 8px;width:100%}
 .in{white-space:nowrap;font-size:13px}.range{margin:0}.range input,.range select{flex:1 1 120px;min-width:0}
 dialog{max-width:calc(100vw - 24px)}
 .chips{display:flex;flex-wrap:wrap;gap:4px;max-height:150px;overflow:auto;padding:3px 0}
@@ -178,4 +178,4 @@ main:has(#stale:not([hidden])) #tabs :is([data-tab=result],[data-tab=charts])::a
 .uses{display:block;margin-top:2px}.uses.missing{color:var(--badInk);font-size:13px}
 .windowsMenu :is(.inMenu,.brand){display:none}html:not(.windowsMenu) #savedNote{display:none}
 .chart .ring{fill:none}.chart .web{fill-opacity:.14;stroke-width:2;stroke-linejoin:round}.chart .layer{stroke:var(--card);stroke-width:1.5}.chart .pale{fill-opacity:.22;stroke:none}.chart .hole{fill:var(--card)}.chart .big{font-size:16px;font-weight:600}.chart rect{print-color-adjust:exact;-webkit-print-color-adjust:exact}.month{display:inline-flex;gap:6px;align-items:center}
-@media screen{:root[data-palette^=win] :is(button,input:not([type=checkbox],[type=radio]),select,textarea){border-radius:8px}:root[data-palette^=win] :is(.panel,dialog,.chart){border-radius:12px}}
+@media screen{:root[data-palette^=win]{--round:9px}}
