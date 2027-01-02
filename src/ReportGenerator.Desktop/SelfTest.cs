@@ -70,11 +70,15 @@ internal static class SelfTest
         using (var drop = new Bitmap(report.DropDown.Width, report.DropDown.Height)) { report.DropDown.DrawToBitmap(drop, new Rectangle(Point.Empty, drop.Size)); drop.Save(Path.Combine(output, "menu-open.png"), ImageFormat.Png); }
         report.HideDropDown();
         // ערכת צבעים מגיעה מהדף עד לתפריט ולחלונות
-        foreach (var (name, card) in new[] { ("sand", 0xfffdf8), ("contrast", 0x0a0a0a), ("night", 0x14213b) })
+        foreach (var (name, card) in new[] { ("sand", 0xfffdf8), ("contrast", 0x0a0a0a), ("dracula", 0x282a36), ("night", 0x14213b) })
         {
             await core.ExecuteScriptAsync($"setTheme('{name}')"); await Task.Delay(400);
             if ((form.MainMenu.BackColor.ToArgb() & 0xffffff) != card) throw new InvalidOperationException($"The menu did not follow the theme {name}: {form.MainMenu.BackColor}");
         }
+        var known = form.MainMenu.Items.OfType<ToolStripMenuItem>().SelectMany(i => i.DropDownItems.OfType<ToolStripMenuItem>()).Single(i => i.HasDropDownItems);
+        await core.ExecuteScriptAsync("setTheme('nord')"); await form.UpdateAsync(known);
+        if (known.DropDownItems.OfType<ToolStripMenuItem>().Single(i => i.Checked).Text != "Nord") throw new InvalidOperationException("The chosen theme is not marked in the menu");
+        await core.ExecuteScriptAsync("setTheme('night')"); await Task.Delay(400);
         using (var themed = new ConnectionsForm(store))
         {
             Theme.Current.Apply(themed); themed.Show(form); await Task.Delay(400);
