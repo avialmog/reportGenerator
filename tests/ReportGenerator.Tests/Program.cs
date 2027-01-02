@@ -1020,7 +1020,7 @@ if (Environment.GetEnvironmentVariable("REPORT_TEST_CONNECTION") is { Length: > 
     var real = await database.GetSchemaAsync(null, false, UserAccess.Full, default);
     await Test("קריאת המבנה מדווחת על התקדמות", async () =>
     {
-        var c = new DefaultHttpContext(); var id = Guid.NewGuid().ToString(); c.Request.Headers["X-Progress-Id"] = id;
+        var c = new Microsoft.AspNetCore.Http.DefaultHttpContext(); var id = Guid.NewGuid().ToString(); c.Request.Headers["X-Progress-Id"] = id;
         await RunProgress.Track(c, async () =>
         {
             var seen = new HashSet<string>(); var reading = Task.Run(() => database.GetSchemaAsync(null, true, UserAccess.Full, default));
