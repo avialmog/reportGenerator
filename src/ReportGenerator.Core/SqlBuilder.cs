@@ -4,7 +4,11 @@ using System.Text;
 namespace ReportGenerator.Core;
 
 public sealed record OutputColumn(string Header, FieldKind Kind, FieldFormat Format);
-public sealed record ReportQuery(string Sql, IReadOnlyDictionary<string, object> Parameters, IReadOnlyList<OutputColumn> Columns);
+public sealed record ReportQuery(string Sql, IReadOnlyDictionary<string, object> Parameters, IReadOnlyList<OutputColumn> Columns)
+{
+    /// <summary>הטקסטים של שאילתות ה-CTE שנכנסו לשאילתה. הפרמטרים של הדוח שמופיעים בהם נשלחים בשמם.</summary>
+    public IReadOnlyList<string> Ctes { get; init; } = [];
+}
 
 /// <summary>
 /// בונה SELECT ל-SQL Server. שמות נלקחים רק מהסכמה שנקראה מהמסד ועטופים בסוגריים מרובעים,
@@ -12,7 +16,7 @@ public sealed record ReportQuery(string Sql, IReadOnlyDictionary<string, object>
 /// </summary>
 public static class SqlBuilder
 {
-    public static ReportQuery Build(DatabaseSchema schema, ReportDefinition report, JoinPlan plan, int limit, Dictionary<string, object>? shared = null) => Build(schema, report, plan, limit, shared, null, out _);
+    public static ReportQuery Build(DatabaseSchema schema, ReportDefinition report, JoinPlan plan, int limit, Dictionary<string, object>? shared = null) => Ctes.Attach(schema, Build(schema, report, plan, limit, shared, null, out _), []);
 
     /// <param name="editable">הפרמטרים של הדוח, כשהשאילתה מיועדת לעריכה ולכן הערכים נכתבים בתוכה.</param>
     private static ReportQuery Build(DatabaseSchema schema, ReportDefinition report, JoinPlan plan, int limit, Dictionary<string, object>? shared, IReadOnlyList<ReportParameter>? editable, out int applies)
@@ -115,7 +119,7 @@ public static class SqlBuilder
         foreach (var s in plan.Steps) alias[s.Right] = "t" + alias.Count;
         var where = FilterTree.Build(report, f => EditableCondition(f, schema.GetColumn(f.Table, f.Column), $"{alias[f.Table]}.{Quote(f.Column)}", report.Parameters?.FirstOrDefault(p => p.Name == f.Parameter)));
         if (where.Count > 0) lines.Insert(1 + names.Count + 1 + plan.Steps.Count + applies, "WHERE " + string.Join("\n  AND ", where));
-        return (string.Join("\n", lines), names);
+        return (Ctes.Attach(schema, query with { Sql = string.Join("\n", lines) }, null).Sql, names);
     }
 
     internal static string EditableCondition(ReportFilter f, Column c, string reference, ReportParameter? parameter)
@@ -222,7 +226,7 @@ public static class SqlBuilder
     /// <summary>הדוח כחלק משאילתה גדולה יותר, בלי מגבלת שורות ובלי מיון. הפרמטרים נוספים ל-shared, וכך לכל חלק יש שמות משלו.</summary>
     public static ReportQuery BuildPart(DatabaseSchema schema, ReportDefinition report, JoinPlan plan, Dictionary<string, object> shared)
     {
-        var query = Build(schema, report with { Sorts = null, Groups = null }, plan, 0, shared);
+        var query = Build(schema, report with { Sorts = null, Groups = null }, plan, 0, shared, null, out _);
         return query with { Sql = "SELECT" + query.Sql["SELECT TOP (@limit)".Length..] };
     }
 
@@ -230,8 +234,8 @@ public static class SqlBuilder
     public static ReportQuery BuildCount(DatabaseSchema schema, ReportDefinition report, JoinPlan plan)
     {
         var query = BuildPart(schema, report, plan, []);
-        return new ReportQuery($"SELECT COUNT_BIG(*) AS [c0]\nFROM (\n{query.Sql}\n) AS q", query.Parameters.Where(p => p.Key != "@limit").ToDictionary(p => p.Key, p => p.Value),
-            [new OutputColumn("count", FieldKind.Integer, new FieldFormat())]);
+        return Ctes.Attach(schema, new ReportQuery($"SELECT COUNT_BIG(*) AS [c0]\nFROM (\n{query.Sql}\n) AS q", query.Parameters.Where(p => p.Key != "@limit").ToDictionary(p => p.Key, p => p.Value),
+            [new OutputColumn("count", FieldKind.Integer, new FieldFormat())]), []);
     }
 
     public static string Quote(string name) => "[" + name.Replace("]", "]]") + "]";
@@ -240,6 +244,7 @@ public static class SqlBuilder
     internal static string TableName(DatabaseSchema schema, string id, Dictionary<string, object>? parameters)
     {
         var t = schema.GetTable(id);
+        if (t.Cte is not null) return Quote(t.Name);
         if (t.File is { } file && parameters is not null) { parameters[file.Parameter] = file.Json(); return file.Source; }
         var name = $"{Quote(t.Schema)}.{Quote(t.Name)}";
         // הסינון נמצא בתוך מקור הטבלה, ולכן שורה אסורה לא משפיעה גם על צירופים ועל סיכומים

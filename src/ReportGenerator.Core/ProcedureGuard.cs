@@ -14,7 +14,7 @@ public static class ProcedureGuard
         "GRANT", "REVOKE", "DENY", "BACKUP", "RESTORE", "SHUTDOWN", "RECONFIGURE", "DBCC", "KILL", "BULK", "OPENROWSET", "OPENQUERY", "OPENDATASOURCE",
         "WRITETEXT", "UPDATETEXT", "SETUSER", "REVERT", "RECEIVE", "CHECKPOINT", "USE",
     };
-    private static readonly HashSet<string> Starts = new(StringComparer.OrdinalIgnoreCase)
+    internal static readonly HashSet<string> Starts = new(StringComparer.OrdinalIgnoreCase)
     {
         "SELECT", "INSERT", "UPDATE", "DELETE", "MERGE", "SET", "DECLARE", "IF", "WHILE", "BEGIN", "END", "RETURN", "PRINT", "RAISERROR", "THROW", "EXEC", "EXECUTE", "CREATE", "ALTER", "DROP",
         "TRUNCATE", "OPEN", "FETCH", "CLOSE", "DEALLOCATE", "WITH", "WAITFOR", "GOTO", "BREAK", "CONTINUE", "ELSE",

@@ -41,7 +41,8 @@ public static partial class FileReader
     }
 
     // ---- טקסט ----
-    private static string Decode(byte[] file)
+    /// <summary>הטקסט של קובץ, לפי הקידוד שלו.</summary>
+    public static string Decode(byte[] file)
     {
         if (file is [0xFF, 0xFE, ..] or [0xFE, 0xFF, ..] or [0xEF, 0xBB, 0xBF, ..]) { using var r = new StreamReader(new MemoryStream(file), true); return r.ReadToEnd(); }
         try { return new UTF8Encoding(false, true).GetString(file); }

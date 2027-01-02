@@ -178,12 +178,20 @@ public static class ReportServer
         });
 
         app.MapPost("/api/plan", async (ReportDefinition report, HttpContext c, SqlServerDatabase db, CancellationToken ct) =>
-            JoinPlanner.Plan(await db.GetSchemaAsync(report.Database, false, Me(c), ct), report.Active()));
+            JoinPlanner.Plan((await db.GetSchemaAsync(report.Database, false, Me(c), ct)).WithCtes(report.Ctes), report.Active()));
+
+        // בדיקה של CTE, והעמודות שהוא מחזיר
+        app.MapPost("/api/cte", async (CteRequest r, HttpContext c, ReportRunner runner, CancellationToken ct) =>
+        {
+            if (r.Report is null || r.Name is null) throw new ReportException("חסרה הגדרה של ה-CTE.");
+            var (columns, skipped) = await runner.CteColumnsAsync(Me(c), r.Report, r.Name, ct);
+            return new { Columns = columns, Skipped = skipped };
+        });
 
         // השאילתה של הדוח בצורה שנוח לקרוא ולערוך
         app.MapPost("/api/sql", async (ReportDefinition report, HttpContext c, SqlServerDatabase db, CancellationToken ct) =>
         {
-            var schema = await db.GetSchemaAsync(report.Database, false, Me(c), ct); report = report.Active();
+            var schema = (await db.GetSchemaAsync(report.Database, false, Me(c), ct)).WithCtes(report.Ctes); report = report.Active();
             ParameterResolver.Resolve(report with { Parameters = (report.Parameters ?? []).Select(p => p with { Required = false }).ToList() }, null);
             var (sql, columns) = SqlBuilder.BuildEditable(schema, report, JoinPlanner.Plan(schema, report));
             return new { Sql = sql, Columns = columns };
@@ -196,13 +204,13 @@ public static class ReportServer
 
         app.MapPost("/api/formula", async (FormulaRequest r, HttpContext c, SqlServerDatabase db, CancellationToken ct) =>
         {
-            var f = Formula.Compile(await db.GetSchemaAsync(r.Database, false, Me(c), ct), r.Formula ?? "", (_, column) => SqlBuilder.Quote(column));
+            var f = Formula.Compile((await db.GetSchemaAsync(r.Database, false, Me(c), ct)).WithCtes(r.Ctes), r.Formula ?? "", (_, column) => SqlBuilder.Quote(column));
             return new { f.Kind, f.IsAggregate };
         });
         app.MapPost("/api/calc", async (CalcRequest r, HttpContext c, SqlServerDatabase db, CancellationToken ct) =>
         {
             if (r.Calc is null || !ReportStore.IsComplete(r.Calc)) throw new ReportException("ההגדרה של השדה לא שלמה.");
-            var (kind, sql) = CalcTables.Check(await db.GetSchemaAsync(r.Database, false, Me(c), ct), r.Calc, r.Parameters);
+            var (kind, sql) = CalcTables.Check((await db.GetSchemaAsync(r.Database, false, Me(c), ct)).WithCtes(r.Ctes), r.Calc, r.Parameters);
             return new { Kind = kind, Sql = sql };
         });
         app.MapPost("/api/script/check", (ScriptCheckRequest r, HttpContext c, IScriptEngine engine, CancellationToken ct) =>
@@ -224,7 +232,7 @@ public static class ReportServer
         {
             await store.DemandScriptsAsync(r.Report, Me(c), ct);
             var limit = r.ForPrint ? runner.PrintRows : Math.Clamp(r.Rows ?? runner.PreviewRows, 1, Math.Max(runner.ScreenRows, runner.PrintRows));
-            return View(await runner.RunAsync(Me(c), r.Report, r.Values, limit, r.RunId, r.CachedOnly, ct), limit, By(c));
+            return View(await runner.RunAsync(Me(c), r.Report, r.Values, limit, r.RunId, r.CachedOnly, ct, r.BatchId is { Length: > 0 and <= 64 } id ? id : null), limit, By(c));
         });
 
         app.MapPost("/api/export", async (ExportRequest r, HttpContext c, ReportRunner runner, ReportStore store, CancellationToken ct) =>
@@ -249,6 +257,13 @@ public static class ReportServer
             var (table, bad) = store.Save(bytes, file, name, part, header, kinds, shared, replace, Me(c));
             return Results.Ok(new { table.Id, table.Name, table.Rows, Bad = bad });
         }).WithMetadata(new Microsoft.AspNetCore.Mvc.RequestSizeLimitAttribute(25_000_000));
+        // קובץ ‎.sql: מה יש בו, ואיזה דוח אפשר לבנות ממנו
+        app.MapPost("/api/sql/import", async (string file, string? database, HttpContext c, ReportRunner runner, CancellationToken ct) =>
+        {
+            if (await Body(c, ct) is not { } bytes) return Results.StatusCode(415);
+            var (script, reports) = await runner.ImportAsync(Me(c), FileReader.Decode(bytes), database, Path.GetFileNameWithoutExtension(file), ct);
+            return Results.Ok(new { Reports = reports, script.Database, Batch = script.Batch is not null, Script = script.Batch is null ? new ReportDefinition(Path.GetFileNameWithoutExtension(file), [], Database: reports[0].Report.Database, Sql: script.Sql, Batch: new()) : null });
+        }).WithMetadata(new Microsoft.AspNetCore.Mvc.RequestSizeLimitAttribute(4_000_000));
         app.MapDelete("/api/files/{id:guid}", (Guid id, HttpContext c, FileStore store) => { store.Delete(id, Me(c)); return Results.NoContent(); });
         // הסוג הזה מונע מאתר אחר לשלוח לכאן קובץ מהדפדפן של המשתמש
         static async Task<byte[]?> Body(HttpContext c, CancellationToken ct) { if (c.Request.ContentType != "application/octet-stream") return null; var m = new MemoryStream(); await c.Request.Body.CopyToAsync(m, ct); return m.ToArray(); }
@@ -390,7 +405,7 @@ public static class ReportServer
                 // בפרוצדורה כל התוצאה נשמרת, והתצוגה מקבלת רק את תחילתה
                 Shortened = rows.Count > limit * 2 ? rows.Count : 0,
                 SourceColumns = run.SourceColumns.Select(c => new { c.Header, c.Kind, c.Format }),
-                run.Gauges, run.Values, Kinds = run.Raw.Columns.Select(c => c.Kind), // הסוג של שדה JavaScript ידוע רק אחרי ההרצה
+                run.Gauges, run.Sets, run.Values, Kinds = run.Raw.Columns.Select(c => c.Kind), // הסוג של שדה JavaScript ידוע רק אחרי ההרצה
                 // Field: המקום ברשימת השדות, כדי שאפשר יהיה לגרור כותרת של עמודה
                 Columns = run.Layout.Columns.Select(c => new { c.Header, c.Kind, c.Format.Align, c.Format.Width, Field = run.Raw.Columns.TakeWhile(x => !ReferenceEquals(x, c)).Count() }),
                 Rows = rows.Take(limit * 2).Select(r => new { r.Kind, r.Level, r.Text, r.PageBreakAfter, r.Styles, Cells = r.Cells.Select((c, i) => ValueFormatter.Format(c, run.Layout.Columns[i])) }),
@@ -420,10 +435,11 @@ public sealed class ForbiddenException() : Exception("רק מנהל יכול ל�
 public sealed record LoginRequest(string? Name, string? Password);
 public sealed record RowCheckRequest(RowRule Rule, string? User, string? Database = null);
 public sealed record ScriptCheckRequest(string Kind, string? Code);
-public sealed record CalcRequest(string? Database, CalcTable? Calc, IReadOnlyList<ReportParameter>? Parameters = null);
-public sealed record FormulaRequest(string? Database, string? Formula);
+public sealed record CalcRequest(string? Database, CalcTable? Calc, IReadOnlyList<ReportParameter>? Parameters = null, IReadOnlyList<Cte>? Ctes = null);
+public sealed record CteRequest(ReportDefinition? Report, string? Name);
+public sealed record FormulaRequest(string? Database, string? Formula, IReadOnlyList<Cte>? Ctes = null);
 public sealed record ChoicesRequest(ReportDefinition Report, string Parameter);
-public sealed record RunRequest(ReportDefinition Report, Dictionary<string, string?>? Values = null, string? RunId = null, bool CachedOnly = false, bool ForPrint = false, int? Rows = null);
+public sealed record RunRequest(ReportDefinition Report, Dictionary<string, string?>? Values = null, string? RunId = null, bool CachedOnly = false, bool ForPrint = false, int? Rows = null, string? BatchId = null);
 public sealed record ExportRequest(ReportDefinition Report, string Format, Dictionary<string, string?>? Values = null, string? RunId = null,
     string? FileName = null, bool Headers = true, bool Totals = true, bool PreviewOnly = false, string? Separator = null, int? Rows = null, IReadOnlyList<string?>? RunIds = null, bool Heading = true, bool Charts = true);
 public sealed record BuildTemplateRequest(string? Name, LetterDraft Draft);

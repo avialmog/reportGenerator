@@ -41,7 +41,7 @@ public static class ActiveParts
         var list = users.Append(report).Distinct().ToList();
         bool Same(string? a, string b) => b.Equals(a, StringComparison.OrdinalIgnoreCase);
         bool By(ReportDefinition r, string p, bool disabled) => r.Filters?.Any(f => f.Disabled == disabled && Same(f.Parameter, p)) == true || r.Fields?.Any(f => f.Disabled == disabled && f.Calc?.Uses(p) == true) == true;
-        bool Elsewhere(ReportDefinition r, string p) => r.Procedure?.Arguments?.Any(a => Same(a.Parameter, p)) == true || r.Sql?.Contains("@" + p, StringComparison.OrdinalIgnoreCase) == true || ReportScripts.Of(r).Any(s => s.Contains(p, StringComparison.OrdinalIgnoreCase));
+        bool Elsewhere(ReportDefinition r, string p) => r.Procedure?.Arguments?.Any(a => Same(a.Parameter, p)) == true || r.Sql?.Contains("@" + p, StringComparison.OrdinalIgnoreCase) == true || r.Ctes?.Any(c => c.Sql?.Contains("@" + p, StringComparison.OrdinalIgnoreCase) == true) == true || ReportScripts.Of(r).Any(s => s.Contains(p, StringComparison.OrdinalIgnoreCase));
         bool Idle(string p) => list.Any(r => By(r, p, true)) && !list.Any(r => By(r, p, false) || Elsewhere(r, p));
         return report with { Parameters = all.Select(p => p.Required && Idle(p.Name) ? p with { Required = false } : p).ToList() };
     }

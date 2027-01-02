@@ -746,6 +746,65 @@ await Sync("תיאור של קוד מביא איתו את הטבלה של הקו
     var back = JsonSerializer.Deserialize<ReportDefinition>(JsonSerializer.Serialize(name, Json.Options), Json.Options)!; Equal("dbo.Orders", back.Fields[0].Via);
 });
 
+await Sync("CTE כטבלה של הדוח", () =>
+{
+    string Sql(ReportDefinition r) { var x = schema.WithCtes(r.Ctes); return SqlBuilder.Build(x, r, JoinPlanner.Plan(x, r), 100).Sql; }
+    Cte totals = new("סכומים", "SELECT OrderId, SUM(Amount) AS Total FROM dbo.Payments WHERE Amount > @min GROUP BY OrderId;", [new("OrderId", "int"), new("Total", "decimal"), new("g", "geography")]), other = new("other", "SELECT 1 AS סכומים", [new("סכומים", "int")]);
+    var r = new ReportDefinition(null, [F("Orders", "OrderId"), new("CTE.סכומים", "Total")], [new("dbo.Orders", "CTE.סכומים", null, [new("OrderId", "OrderId")], JoinType.Inner)], [new("CTE.סכומים", "Total", FilterOperator.Greater, "5")], Ctes: [other, totals]);
+    var sql = Sql(r); Equal(true, sql.StartsWith("WITH [סכומים] AS (\nSELECT OrderId")); Contains("INNER JOIN [סכומים] AS t1 ON t0.[OrderId] = t1.[OrderId]", sql); Equal(false, sql.Contains("other")); Equal(false, sql.Contains(";"));
+    // CTE שמשתמש בקודם לו, ו-CTE שפונה לעצמו
+    Cte days = new("d", "SELECT 1 AS n UNION ALL SELECT n + 1 FROM d WHERE n < 500", [new("n", "int")]), top = new("top", "SELECT n FROM [d]", [new("n", "int")]);
+    sql = Sql(new(null, [new("CTE.top", "n")], Ctes: [days, top])); Contains("WITH [d] AS (", sql); Contains("),\n[top] AS (", sql); Contains("MAXRECURSION", sql);
+    var s2 = schema.WithCtes(r.Ctes); Contains("WITH [סכומים]", SqlBuilder.BuildCount(s2, r, JoinPlanner.Plan(s2, r)).Sql); Contains("WITH [סכומים]", SqlBuilder.BuildEditable(s2, r, JoinPlanner.Plan(s2, r)).Sql); SqlGuard.Check(SqlBuilder.BuildEditable(s2, r, JoinPlanner.Plan(s2, r)).Sql);
+    Equal(false, Build(new(null, [F("Orders", "OrderId")])).Sql.Contains("WITH"));
+    // הטקסט לא יכול לצאת מהסוגריים שעוטפים אותו
+    foreach (var (bad, why) in new[] { ("SELECT 1 AS Total) SELECT 1 --", "סוגר"), ("SELECT 1 AS Total; SELECT 2", "SELECT אחת"), ("DELETE t", "להתחיל"), ("SELECT 1 AS Total INTO x", "INTO"), ("WITH a AS (SELECT 1 b) SELECT b FROM a", "בלי WITH"), ("SELECT 1 /* ", "ההערה"), ("SELECT 1 AS Total; -- x", "להסיר") })
+        Throws(why, () => Sql(r with { Ctes = [totals with { Sql = bad }] }));
+    Throws("לא תקין", () => schema.WithCtes([new("a]", "SELECT 1 x")])); Throws("שתי", () => schema.WithCtes([new("a", ""), new("A", "")]));
+    Equal(totals.Name, JsonSerializer.Deserialize<ReportDefinition>(JsonSerializer.Serialize(r, Json.Options), Json.Options)!.Ctes![1].Name);
+});
+
+await Sync("סקריפט של כמה פקודות", () =>
+{
+    var (sql, names, calls) = SqlScript.Check("SET NOCOUNT ON\nGO\nDECLARE @a int = @from, @t TABLE (x int);\nINSERT @t SELECT 1; -- GO\n go \nSELECT 'GO\nGO' AS [GO], @A, @to FROM @t\nEXEC dbo.p @name = @x, @@SPID");
+    Equal("from,to,x", string.Join(",", names)); Equal("p", calls.Single().Name); Equal(8, sql.Split('\n').Length); Contains("'GO\nGO'", sql); Equal(false, sql.Contains("\n go "));
+    Equal("", string.Join(",", SqlScript.Check("DECLARE @a int = 1, @b decimal(5, 2) SELECT @a, @b SELECT * INTO #x FROM t; DROP TABLE #x").Parameters));
+    foreach (var (bad, why) in new[] { ("UPDATE dbo.t SET a = 1", "UPDATE dbo.t"), ("SELECT 1\nGO\nDROP TABLE t", "DROP t"), ("BEGIN TRAN; SELECT 1; COMMIT", "ממילא רץ"), ("EXEC('x')", "דינמי"), ("SELECT 1\nGO 5", "חוזרת"), ("DECLARE @a int\nGO\nDECLARE @a int", "פעמיים"), ("  ;", "ריק"), ("USE x; SELECT 1", "USE"), ("SELECT 'x", "חסר") }) Throws(why, () => SqlScript.Check(bad));
+});
+
+await Sync("קריאת קובץ SQL", () =>
+{
+    var f = ScriptReader.Read("\uFEFFUSE [Pay roll]\r\nGO\r\nSET NOCOUNT ON\r\nDECLARE @from date = '20260131', @n int = 5, @r decimal(5,2) = -1.50, @name nvarchar(50) = N'או''ם', @unused int\r\n-- הזמנות לפי עיר\r\nSELECT OrderId FROM dbo.Orders WHERE OrderDate >= @from AND OrderId > @n;\r\n/* תשלומים */\r\nWITH x AS (SELECT 1 a) SELECT a FROM x UNION ALL SELECT @r\r\nGO\r\nSELECT @name, @new;");
+    Equal(null, f.Batch); Equal("Pay roll", f.Database); Equal(3, f.Queries.Count); Equal("הזמנות לפי עיר,תשלומים,", string.Join(",", f.Queries.Select(q => q.Name)));
+    Equal("from=2026-01-31,n=5,r=-1.50,name=או'ם,new=", string.Join(",", f.Parameters.Select(p => $"{p.Name}={p.Default}"))); Equal(FieldKind.Date, f.Parameters[0].Kind); Equal(true, f.Queries[1].Sql.StartsWith("WITH x") && f.Queries[1].Sql.EndsWith("@r"));
+    f = ScriptReader.Read("USE db\nGO\nDECLARE @d date = GETDATE()\nSELECT Id INTO #a FROM t\nSELECT * FROM #a WHERE x = @p"); Contains("DECLARE", f.Batch ?? ""); Equal("db,p", f.Database + "," + f.Parameters.Single().Name); Equal(true, f.Sql.StartsWith("DECLARE"));
+    Contains("INTO", ScriptReader.Read("SELECT 1 a INTO #a; SELECT * FROM #a").Batch ?? ""); Contains("משתנה", ScriptReader.Read("DECLARE @a int; SELECT @a = 1; SELECT @a").Batch ?? "");
+    Throws("UPDATE t", () => ScriptReader.Read("SELECT 1; UPDATE t SET a = 1")); Throws("כמה מסדי", () => ScriptReader.Read("USE a; SELECT 1; USE b; SELECT 2")); Throws("ריק", () => ScriptReader.Read(" -- x"));
+});
+
+await Sync("דוח מתוך שאילתת SQL", () =>
+{
+    ReportDefinition Import(string sql, params ReportParameter[] p) => SqlImport.Build(schema, sql, p);
+    var r = Import("SELECT c.Name AS [שם לקוח], o.OrderDate, SUM(l.LineTotal) total, COUNT(*) FROM dbo.Orders o WITH (NOLOCK) JOIN Customers AS c ON c.CustomerId = o.CustomerId INNER JOIN OrderLines l ON l.OrderId = o.OrderId WHERE o.OrderDate >= '20260101' AND o.OrderDate < @to AND c.Name LIKE N'%א''%' AND l.LineTotal BETWEEN -1.5 AND 10 AND o.CreatedBy IS NOT NULL AND c.City <> 'x' GROUP BY c.Name, o.OrderDate ORDER BY total DESC, 1;", new ReportParameter("to", null, FieldKind.Date, "2026-12-31"));
+    Equal("dbo.Customers.Name:שם לקוח,dbo.Orders.OrderDate:,dbo.OrderLines.LineTotal:total,dbo.Orders.OrderId:מספר OrderId", string.Join(",", r.Fields.Select(f => $"{f.Table}.{f.Column}:{f.Header}")));
+    Equal("GreaterOrEqual:20260101,Less:,Contains:א',GreaterOrEqual:-1.5,LessOrEqual:10,IsNotEmpty:,NotEqual:x", string.Join(",", r.Filters!.Select(f => $"{f.Operator}:{f.Value}"))); Equal(true, r.Parameters![0].Required); Equal("2D,0", string.Join(",", r.Sorts!.Select(s => s.Field + (s.Descending ? "D" : ""))));
+    Equal(true, r.Links!.All(l => l.Type == JoinType.Inner)); Equal(2, r.Links!.Count);
+    // הקישור של ה-SQL גובר על המפתח של המסד
+    r = Import("SELECT OrderId, e.FullName FROM Orders LEFT OUTER JOIN Employees e ON e.EmployeeId = ApprovedBy"); Contains("LEFT JOIN [dbo].[Employees] AS t1 ON t0.[ApprovedBy] = t1.[EmployeeId]", Build(r).Sql);
+    Equal(3, Import("SELECT * FROM dbo.Customers").Fields.Count); Equal(4, Import("SELECT p.Amount, c.* FROM Customers c CROSS JOIN Payments p").Fields.Count); Equal("Odd]Name", Import("SELECT [Odd]]Name] FROM Products").Fields[0].Column);
+    Equal(FieldKind.Integer, Import("SELECT OrderId FROM Orders WHERE OrderId = @x", new ReportParameter("x")).Parameters![0].Kind);
+    foreach (var (sql, why) in new[]
+    {
+        ("SELECT TOP 5 Name FROM Customers", "TOP"), ("SELECT DISTINCT City FROM Customers", "DISTINCT"), ("SELECT City FROM Customers GROUP BY City", "בלי סיכום"), ("SELECT City, COUNT(Name) FROM Customers GROUP BY City, Name", "תואם"), ("SELECT Name FROM Customers UNION SELECT FullName FROM Employees", "UNION"),
+        ("SELECT UPPER(Name) FROM Customers", "UPPER"), ("SELECT OrderId + 1 FROM Orders", "ביטוי"), ("SELECT Name FROM Customers WHERE City = 'a' OR City = 'b'", "OR"), ("SELECT Name FROM Customers WHERE (City = 'a')", "הביטוי"), ("SELECT Name FROM Customers WHERE City IS NULL", "ריק"), ("SELECT Name FROM Customers WHERE City IN ('a')", "IN"),
+        ("SELECT OrderId FROM Orders WHERE OrderDate <= '20260101'", "שעה"), ("SELECT OrderId FROM Orders WHERE OrderId = CustomerId", "לביטוי"), ("SELECT OrderId FROM Orders WHERE OrderId = 5 + 1", "לביטוי"), ("SELECT a.Name FROM Customers a JOIN Customers b ON a.CustomerId = b.CustomerId", "פעמיים"), ("SELECT Name FROM Customers, Orders", "פסיק"),
+        ("SELECT Name FROM Customers c RIGHT JOIN Orders o ON o.CustomerId = c.CustomerId", "RIGHT"), ("SELECT c.Name FROM Customers c JOIN Orders o ON o.CustomerId = c.CustomerId", "שאין ממנה שדה"), ("SELECT o.OrderId, c.Name FROM Customers c LEFT JOIN Orders o ON o.CustomerId = c.CustomerId", "סדר צירוף"), ("SELECT Name FROM nope", "nope"), ("SELECT Nope FROM Customers", "Nope"), ("SELECT CustomerId FROM Customers c JOIN Orders o ON 1 = 1", "הביטוי"),
+        ("SELECT Name FROM Customers ORDER BY City", "מיון"), ("SELECT Name FROM other.dbo.Customers", "אחר"), ("SELECT Name FROM (SELECT 1 a) x", "תת-שאילתה"), ("SELECT AVG(OrderId) FROM Orders", "ממוצע"), ("SELECT CASE WHEN 1 = 1 THEN 1 END FROM Orders", "CASE"), ("SELECT 1", "FROM"), ("SELECT Name FROM Customers WHERE Name LIKE 'a_%'", "LIKE"), ("SELECT Name FROM Customers WHERE", "חתוכה"),
+    }) Throws(why, () => Import(sql));
+    var (ctes, main) = SqlImport.Split("WITH a AS (SELECT (1) AS n), [b c] AS (SELECT n FROM a) SELECT n FROM [b c]"); Equal("a=SELECT (1) AS n,b c=SELECT n FROM a", string.Join(",", ctes.Select(c => $"{c.Name}={c.Sql}"))); Equal("SELECT n FROM [b c]", main);
+    var known = ctes.Select(c => c with { Columns = [new("n", "int")] }).ToList(); Equal("CTE.b c", SqlImport.Build(schema.WithCtes(known), main, [], known).Fields[0].Table);
+});
+
 await Sync("גרפים", () =>
 {
     OutputColumn[] columns = [new("חברה", FieldKind.Text, new()), new("שנה", FieldKind.Integer, new()), new("סכום", FieldKind.Decimal, new()), new("יעד", FieldKind.Decimal, new())];
@@ -1037,6 +1096,45 @@ if (Environment.GetEnvironmentVariable("REPORT_TEST_CONNECTION") is { Length: > 
         Contains("Nope", await database.DescribeAsync(null, "SELECT Nope FROM dbo.Customers", [], default) ?? "");
         Equal(true, await database.DescribeAsync(null, "SELECT FROM WHERE", [], default) is not null);
         var cut = await database.QueryTextAsync(null, "SELECT a.object_id FROM sys.all_columns AS a CROSS JOIN sys.all_columns AS b", [], 10, default); Equal(10, cut.Rows.Count); Equal(true, cut.Truncated);
+    });
+    await Test("CTE, סקריפטים וקובץ SQL על SQL Server", async () =>
+    {
+        var runner = new ReportRunner(database, config, new Microsoft.Extensions.Caching.Memory.MemoryCache(new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions { SizeLimit = 100000 }));
+        Task<RunOutcome> Run(ReportDefinition r, Dictionary<string, string?>? v = null, string? batch = null, bool cachedOnly = false) => runner.RunAsync(UserAccess.Full, r, v, 100, null, cachedOnly, default, batch);
+        static string Text(ReportResult r) => string.Join("; ", r.Rows.Select(x => string.Join(",", x.Select(v => v is null ? "-" : Convert.ToString(v, System.Globalization.CultureInfo.InvariantCulture)))));
+        // העמודות מגיעות מהמסד, ואז ה-CTE מתנהג כמו טבלה: קישור, סינון, סיכום וספירה
+        ReportParameter min = new("מינימום", null, FieldKind.Decimal, "1", Required: true);
+        var cte = new Cte("סכומים", "SELECT OrderId AS [הזמנה], SUM(LineTotal) AS [סכום], GEOGRAPHY::Point(1, 1, 4326) AS g FROM dbo.OrderLines WHERE LineTotal > @מינימום GROUP BY OrderId"); ReportDefinition r = new(null, [], Parameters: [min], Ctes: [cte]);
+        var (columns, skipped) = await runner.CteColumnsAsync(UserAccess.Full, r, cte.Name, default); Equal("הזמנה:int,סכום:decimal", string.Join(",", columns.Select(c => c.Name + ":" + c.SqlType))); Equal("g", skipped.Single());
+        r = r with { Fields = [F("Orders", "OrderId"), new("CTE.סכומים", "סכום")], Links = [new("dbo.Orders", "CTE.סכומים", null, [new("OrderId", "הזמנה")])], Sorts = [new(0)], Ctes = [cte with { Columns = columns }] };
+        const string all = "101,4254.00; 102,-; 103,-; 104,1278.00"; var direct = Text((await Run(new(null, [], Sql: "SELECT o.OrderId, SUM(l.LineTotal) AS s FROM dbo.Orders o LEFT JOIN dbo.OrderLines l ON l.OrderId = o.OrderId AND l.LineTotal > 1 GROUP BY o.OrderId ORDER BY o.OrderId"))).Raw);
+        var o = await Run(r); Equal(direct, Text(o.Raw)); Equal(FieldKind.Decimal, o.Raw.Columns[1].Kind); Equal((long)o.Raw.Rows.Count, (await runner.CountAsync(UserAccess.Full, r, null, default)).Rows!.Value); Equal(all.Split(';').Length, o.Raw.Rows.Count);
+        Equal(0, (await Run(r with { Filters = [new("CTE.סכומים", "סכום", FilterOperator.Greater, "0")] }, new() { ["מינימום"] = "99999999" })).Raw.Rows.Count);
+        // גם אחרי מעבר לעריכה ידנית, וגם CTE שפונה לעצמו יותר מ-100 פעמים
+        var x = real.WithCtes(r.Ctes); Equal(direct, Text((await Run(new(null, [], Parameters: [min], Sql: SqlBuilder.BuildEditable(x, r, JoinPlanner.Plan(x, r)).Sql))).Raw));
+        Equal("365", Text((await Run(new(null, [new("CTE.ימים", "n", Aggregate: Aggregate.Count)], Ctes: [new("ימים", "SELECT 1 AS n UNION ALL SELECT n + 1 FROM [ימים] WHERE n < 365", [new("n", "int")])]))).Raw));
+        foreach (var (sql, why) in new[] { ("SELECT Nope FROM dbo.Orders", "Nope"), ("SELECT COUNT(*) FROM dbo.Orders", "column"), ("DELETE dbo.Orders", "SELECT") }) try { await runner.CteColumnsAsync(UserAccess.Full, new(null, [], Ctes: [new("א", sql)]), "א", default); throw new Exception("לא נכשל: " + sql); } catch (ReportException e) { Contains(why, e.Message); }
+        try { await runner.RunAsync(UserAccess.Full with { Rows = new RowRule("a", [], "b") }, r, null, 10, null, false, default); throw new Exception("CTE עקף הרשאות רוחב"); } catch (ReportException) { }
+        var both = await Run(new(null, [], Combine: new(CombineMode.UnionAll, [new("א", r), new("ב", r)]))); Equal(o.Raw.Rows.Count * 2, both.Raw.Rows.Count);
+
+        // סקריפט: טבלה זמנית, משתנה, GO וכמה תוצאות
+        const string text = "SET NOCOUNT ON\nDECLARE @n int = 100\nSELECT OrderId, OrderId - @n AS d INTO #o FROM dbo.Orders WHERE OrderId <= @עד\nGO\nSELECT COUNT(*) AS c FROM #o\nUPDATE #o SET d = d * 10\nSELECT d FROM #o ORDER BY d DESC\nSELECT NEWID() AS id";
+        ReportDefinition s = new("s", [], Sql: text, Batch: new(), Parameters: [new("עד", null, FieldKind.Integer, "103")]);
+        o = await Run(s); Equal("3", Text(o.Raw)); Equal("1,3,1", string.Join(",", o.Sets!)); Equal("30; 20; 10", Text((await Run(s with { Batch = new(1) })).Raw)); Equal("20; 10", Text((await Run(s with { Batch = new(1) }, new() { ["עד"] = "102" })).Raw));
+        // אותה הרצה לכל התוצאות, והרצה חדשה כשהמזהה אחר
+        var id = Text((await Run(s with { Batch = new(2) }, null, "a")).Raw); Equal(id, Text((await Run(s with { Batch = new(2) }, null, "a", true)).Raw)); Equal("3", Text((await Run(s, null, "a", true)).Raw)); Equal(false, id == Text((await Run(s with { Batch = new(2) }, null, "b")).Raw));
+        var separate = await runner.RunSeparateAsync(UserAccess.Full, new("x", [], Parameters: s.Parameters, Combine: new(CombineMode.Separate, [new("א", s with { Batch = new(2) }), new("ב", s with { Batch = new(2) })])), null, 100, null, false, default); Equal(Text(separate[0].Run.Raw), Text(separate[1].Run.Raw));
+        await runner.CheckAsync(UserAccess.Full, s, default);
+        foreach (var (sql, why) in new[] { ("SELECT 1 AS a\nSELEC 2 FROM", "syntax"), ("UPDATE dbo.Orders SET OrderId = 1", "UPDATE"), ("EXEC dbo.nope", "nope") }) try { await runner.CheckAsync(UserAccess.Full, s with { Sql = sql }, default); throw new Exception("לא נכשל: " + sql); } catch (Exception e) when (e is ReportException or Microsoft.Data.SqlClient.SqlException) { Contains(why, e.Message); }
+        Equal("1", Text((await Run(new(null, [], Sql: "SELECT 1 AS a"))).Raw)); // החיבור חזר למצב רגיל אחרי הבדיקה
+        foreach (var (sql, set, why) in new[] { ("DECLARE @a int = 1", 0, "שום תוצאה"), ("SELECT 1 AS a", 3, "תוצאה אחת") }) try { await Run(new(null, [], Sql: sql, Batch: new(set))); throw new Exception("לא נכשל: " + sql); } catch (ReportException e) { Contains(why, e.Message); }
+
+        // קובץ: דוח שנבנה משדות מחזיר בדיוק מה שהשאילתה מחזירה
+        const string file = "USE nope\nGO\nDECLARE @from date = '2026-11-01'\n-- לפי לקוח\nSELECT c.Name, SUM(l.LineTotal) AS total FROM dbo.Orders o JOIN dbo.Customers c ON c.CustomerId = o.CustomerId JOIN dbo.OrderLines l ON l.OrderId = o.OrderId WHERE o.OrderDate >= @from GROUP BY c.Name ORDER BY total DESC;\n-- עם CTE\nWITH t AS (SELECT OrderId, COUNT(*) AS n FROM dbo.OrderLines GROUP BY OrderId) SELECT o.OrderId, t.n FROM dbo.Orders o LEFT JOIN t ON t.OrderId = o.OrderId ORDER BY o.OrderId;\nSELECT TOP 2 Name FROM dbo.Customers ORDER BY Name;\nSELECT Nope FROM dbo.Customers";
+        var (read, reports) = await runner.ImportAsync(UserAccess.Full, file, null, "דוח", default); Equal("לפי לקוח,עם CTE,דוח 3,דוח 4", string.Join(",", reports.Select(z => z.Report.Name))); Equal("nope", read.Database);
+        Equal("True,True,False,False", string.Join(",", reports.Select(z => z.Why is null))); Equal(null, reports[2].Error); Contains("Nope", reports[3].Error ?? "");
+        foreach (var (i, q) in read.Queries.Index().Take(3)) Equal(Text((await Run(new(null, [], Sql: q.Sql, Parameters: reports[i].Report.Parameters))).Raw), Text((await Run(reports[i].Report)).Raw));
+        (_, reports) = await runner.ImportAsync(UserAccess.Full, text, null, "ס", default); Equal(true, reports.Single().Report.Batch is not null); Equal("עד", reports[0].Report.Parameters!.Single().Name);
     });
     await Test("שילוב שאילתות על SQL Server", async () =>
     {
